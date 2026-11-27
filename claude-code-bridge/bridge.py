@@ -98,13 +98,29 @@ class Session:
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     used: float = field(default_factory=time.time)
     usage: dict = field(default_factory=dict)
+    system: str = ""
+    specs: list = field(default_factory=list)
 
     def pending_ids(self) -> list[str]:
         return [p.id for p in self.calls if p.returned and not p.fut.done()]
 
 
 SESSIONS: dict[int, Session] = {}
+SPARES: list[Session] = []       # connected, unused hand sessions, waiting for the next app step
+SPARE_EXPIRE_S = 120.0
+STARTING: dict[tuple, asyncio.Future] = {}   # spares still connecting, by key
+_bg: set = set()                 # background tasks (asyncio keeps only weak refs)
 _next_sid = 1
+
+
+def bg(coro) -> None:
+    t = asyncio.get_running_loop().create_task(coro)
+    _bg.add(t)
+    t.add_done_callback(_bg.discard)
+
+
+def key_of(role, model, system_h, names) -> tuple:
+    return (role, model, system_h, names)
 
 
 def make_tools(sess: Session, specs: list[dict]) -> list[SdkMcpTool]:
@@ -137,11 +153,11 @@ def make_tools(sess: Session, specs: list[dict]) -> list[SdkMcpTool]:
     return tools
 
 
-async def open_session(role: str, model: str, system: str, specs: list[dict], first_h: str) -> Session:
+async def open_session(role: str, model: str, system: str, specs: list[dict], first_h: str, spare: bool = False) -> Session:
     global _next_sid
     await evict()
     sess = Session(sid=_next_sid, role=role, model=model, system_h=h(system), first_h=first_h,
-                   tool_names=tuple(sorted(s["name"] for s in specs)))
+                   tool_names=tuple(sorted(s["name"] for s in specs)), system=system, specs=specs)
     _next_sid += 1
     server = create_sdk_mcp_server(name="misura", tools=make_tools(sess, specs))
     WORKDIR.mkdir(exist_ok=True)
@@ -162,9 +178,44 @@ async def open_session(role: str, model: str, system: str, specs: list[dict], fi
     sess.client = ClaudeSDKClient(options=opts)
     await sess.client.connect()
     sess.pump = asyncio.create_task(pump(sess))
-    SESSIONS[sess.sid] = sess
-    log(f"[s{sess.sid}] {role} session up in {time.time() - t0:.1f}s ({model}, {len(specs)} tools)")
+    if spare:
+        SPARES.append(sess)
+    else:
+        SESSIONS[sess.sid] = sess
+    log(f"[s{sess.sid}] {role} {'spare' if spare else 'session'} up in {time.time() - t0:.1f}s ({model}, {len(specs)} tools, sys {sess.system_h[:6]})")
     return sess
+
+
+async def take_spare(role, model, system_h, names, first_h) -> Session | None:
+    k = key_of(role, model, system_h, names)
+    if not any(key_of(s.role, s.model, s.system_h, s.tool_names) == k for s in SPARES) and k in STARTING:
+        try:
+            await asyncio.wait_for(asyncio.shield(STARTING[k]), 6.0)   # nearly up: cheaper than starting another
+        except Exception:
+            pass
+    for s in SPARES:
+        if key_of(s.role, s.model, s.system_h, s.tool_names) == key_of(role, model, system_h, names):
+            SPARES.remove(s)
+            s.first_h, s.used = first_h, time.time()
+            SESSIONS[s.sid] = s
+            return s
+    return None
+
+
+async def warm_spare(like: Session) -> None:
+    """Open the next app step's session now, while this step's model call runs."""
+    k = key_of(like.role, like.model, like.system_h, like.tool_names)
+    if k in STARTING or any(key_of(s.role, s.model, s.system_h, s.tool_names) == k for s in SPARES):
+        return
+    fut = asyncio.get_running_loop().create_future()
+    STARTING[k] = fut
+    try:
+        await open_session(like.role, like.model, like.system, like.specs, "", spare=True)
+    except Exception as e:
+        log(f"[spare] failed: {e!r}")
+    finally:
+        STARTING.pop(k, None)
+        fut.set_result(None)
 
 
 async def pump(sess: Session) -> None:
@@ -192,16 +243,21 @@ async def pump(sess: Session) -> None:
 async def close(sess: Session, why: str) -> None:
     sess.state = "dead"
     SESSIONS.pop(sess.sid, None)
+    if sess in SPARES:
+        SPARES.remove(sess)
     for p in sess.calls:
         if not p.fut.done():
             p.fut.set_result({"error": "cancelled"})
-    try:
-        if sess.pump:
-            sess.pump.cancel()
-        if sess.client:
-            await sess.client.disconnect()
-    except Exception:
-        pass
+
+    async def _shut():
+        try:
+            if sess.pump:
+                sess.pump.cancel()
+            if sess.client:
+                await sess.client.disconnect()
+        except Exception:
+            pass
+    bg(_shut())                    # shutting a Claude Code process takes seconds; nobody waits for it
     log(f"[s{sess.sid}] closed: {why}")
 
 
@@ -210,7 +266,13 @@ async def evict() -> None:
     for s in list(SESSIONS.values()):
         if s.state == "holding" and now - s.used > HOLD_EXPIRE_S:
             await close(s, "held too long")
-    while len(SESSIONS) >= MAX_SESSIONS:
+    for s in list(SPARES):
+        if now - s.used > SPARE_EXPIRE_S:
+            await close(s, "spare unused")
+    while len(SESSIONS) + len(SPARES) >= MAX_SESSIONS + 1:
+        if SPARES:
+            await close(SPARES[0], "room for a new session")
+            continue
         # Misura rebuilds each app step's prompt, so hand sessions never continue: drop them before the main conversation.
         oldest = min(SESSIONS.values(), key=lambda s: (s.role != "hand", s.state == "holding", s.used))
         await close(oldest, "room for a new session")
@@ -335,8 +397,12 @@ async def handle_next(request: web.Request) -> web.StreamResponse:
 
     if sess is None:
         # 2. New session. Replay anything before the last message as text.
-        sess = await open_session(role, model, system, specs, first_h)
-        how = "new"
+        sess = await take_spare(role, model, h(system), names, first_h)
+        how = "spare" if sess else "new"
+        if sess is None:
+            sess = await open_session(role, model, system, specs, first_h)
+        if role == "hand":
+            bg(warm_spare(sess))           # the next app step's session starts while this one thinks
         async with sess.lock:
             earlier = transcript(msgs[:-1])
             now = user_text(last)
@@ -365,6 +431,11 @@ async def handle_next(request: web.Request) -> web.StreamResponse:
         return out
     sess.expect = len(msgs) + 1
     sess.used = time.time()
+    if role == "hand" and how in ("new", "spare"):
+        # Misura rebuilds every app step's prompt, so the step before this one will never continue.
+        for s in list(SESSIONS.values()):
+            if s is not sess and s.role == "hand" and s.system_h == sess.system_h:
+                await close(s, "app step done")
     out["usage"] = {"input_tokens": sess.usage.get("input_tokens", 0), "output_tokens": sess.usage.get("output_tokens", 0),
                     "cache_read_input_tokens": sess.usage.get("cache_read_input_tokens", 0)}
     sess.usage = {}
