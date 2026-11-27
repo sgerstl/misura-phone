@@ -1,0 +1,6 @@
+#!/data/data/com.termux/files/usr/bin/sh
+# Termux:Boot script: keep Termux awake and start the Misura bridge inside Ubuntu.
+# Installed to ~/.termux/boot/. Same shape as Argus's termux/start-argus.
+termux-wake-lock
+pkill -f "python bridge.py" 2>/dev/null; sleep 1
+exec proot-distro login ubuntu -- bash -lc 'cd ~/misura-bridge && exec .venv/bin/python bridge.py >> bridge.out 2>&1'

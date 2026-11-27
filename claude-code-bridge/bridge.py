@@ -51,7 +51,7 @@ TOKEN_FILE = Path(os.path.expanduser(os.environ.get("MISURA_CC_TOKEN", "~/.misur
 EFFORT = {"main": os.environ.get("MISURA_CC_EFFORT_MAIN", "medium"),
           "hand": os.environ.get("MISURA_CC_EFFORT_HAND", "low")}
 WAIT_S = {"main": 55.0, "hand": 27.0}        # a little under Misura's own read timeouts (60 s / 30 s)
-MAX_SESSIONS = int(os.environ.get("MISURA_CC_MAX_SESSIONS", "3"))
+MAX_SESSIONS = int(os.environ.get("MISURA_CC_MAX_SESSIONS", "4"))
 HOLD_EXPIRE_S = 180.0                        # Misura went away mid-task: drop the session
 WORKDIR = HERE / "empty-cwd"                 # no project files, no CLAUDE.md
 PREFIX = "mcp__misura__"
@@ -211,7 +211,8 @@ async def evict() -> None:
         if s.state == "holding" and now - s.used > HOLD_EXPIRE_S:
             await close(s, "held too long")
     while len(SESSIONS) >= MAX_SESSIONS:
-        oldest = min(SESSIONS.values(), key=lambda s: (s.state == "holding", s.used))
+        # Misura rebuilds each app step's prompt, so hand sessions never continue: drop them before the main conversation.
+        oldest = min(SESSIONS.values(), key=lambda s: (s.role != "hand", s.state == "holding", s.used))
         await close(oldest, "room for a new session")
 
 
