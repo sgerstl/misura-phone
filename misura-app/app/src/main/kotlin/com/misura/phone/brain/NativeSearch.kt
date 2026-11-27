@@ -30,6 +30,8 @@ internal suspend fun nativeSearch(provider: ModelProvider, key: String?, model: 
                 })
             anthropicSearchResult(r)
         }
+        // Spike: no web search through the bridge yet; Failed falls back to an installed browser.
+        ModelProvider.CLAUDE_CODE -> LookupResult.Failed
         ModelProvider.GEMINI, ModelProvider.VERTEX -> {
             val (url, headers) = if (provider == ModelProvider.GEMINI) {
                 val base = "https://generativelanguage.googleapis.com"

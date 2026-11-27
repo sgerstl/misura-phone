@@ -57,6 +57,7 @@ private fun modelBrain(route: ModelRoute, google: GoogleAccess, hand: Boolean, l
         ModelProvider.GEMINI -> GeminiBrain(requireNotNull(route.apiKey), route.model, timeout, loopbackOrigin ?: GEMINI)
         ModelProvider.OPENAI -> OpenAiBrain(requireNotNull(route.apiKey), route.model, timeout, loopbackOrigin ?: OPENAI)
         ModelProvider.ANTHROPIC -> AnthropicBrain(requireNotNull(route.apiKey), route.model, timeout, loopbackOrigin ?: ANTHROPIC)
+        ModelProvider.CLAUDE_CODE -> ClaudeCodeBrain(requireNotNull(route.apiKey), route.model, if (hand) "hand" else "main", timeout, loopbackOrigin ?: CLAUDE_CODE_BRIDGE)
     }
 }
 

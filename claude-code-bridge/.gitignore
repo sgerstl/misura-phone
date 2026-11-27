@@ -1,0 +1,4 @@
+.venv/
+empty-cwd/
+bridge.log
+__pycache__/

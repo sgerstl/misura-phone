@@ -2,7 +2,9 @@ package com.misura.phone.brain
 
 enum class ModelProvider(val label: String, val defaultModel: String) {
     VERTEX("Vertex", "gemini-3.8-flash"), GEMINI("Gemini", "gemini-3.8-flash"),
-    OPENAI("OpenAI", "gpt-6.2-astra"), ANTHROPIC("Anthropic", "claude-opus-5-5")
+    OPENAI("OpenAI", "gpt-6.2-astra"), ANTHROPIC("Anthropic", "claude-opus-5-5"),
+    /** The user's own Claude Code through claude-code-bridge (spike). Its "key" is the bridge pairing token. */
+    CLAUDE_CODE("Claude Code", "claude-sonnet-5-5")
 }
 
 enum class SearchProvider(val label: String) { NATIVE("Native"), EXA("Exa"), TAVILY("Tavily"), CONTEXT_DEV("Context.dev") }

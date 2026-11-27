@@ -14,7 +14,7 @@
 set +xv
 set -euo pipefail
 : "${ANDROID_SERIAL:?Select the target phone first: export ANDROID_SERIAL=...}"
-kinds="sa token gemini openai anthropic exa tavily contextdev"
+kinds="sa token gemini openai anthropic claudecode exa tavily contextdev"
 kind=${1:?Expected one of: $kinds}
 case " $kinds " in *" $kind "*) ;; *) echo "Expected one of: $kinds" >&2; exit 2 ;; esac
 
@@ -53,6 +53,7 @@ value=$(printf %s "$encoded" | base64 -d) || exit 2
 case "$kind" in
   token) am broadcast -n $r --es cmd token --es value "$value" ;;
   gemini|openai|anthropic) am broadcast -n $r --es cmd apikey --es provider "$kind" --es value "$value" ;;
+  claudecode) am broadcast -n $r --es cmd apikey --es provider claude_code --es value "$value" ;;
   exa|tavily) am broadcast -n $r --es cmd searchkey --es provider "$kind" --es value "$value" ;;
   contextdev) am broadcast -n $r --es cmd searchkey --es provider context_dev --es value "$value" ;;
   *) exit 2 ;;
