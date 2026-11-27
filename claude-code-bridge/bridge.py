@@ -99,6 +99,7 @@ class Session:
     used: float = field(default_factory=time.time)
     usage: dict = field(default_factory=dict)
     system: str = ""
+    busy: int = 0            # the request it's serving right now (0 = none): never evicted while set
     specs: list = field(default_factory=list)
 
     def pending_ids(self) -> list[str]:
@@ -111,6 +112,7 @@ SPARE_EXPIRE_S = 120.0
 STARTING: dict[tuple, asyncio.Future] = {}   # spares still connecting, by key
 _bg: set = set()                 # background tasks (asyncio keeps only weak refs)
 _next_sid = 1
+_next_req = 0
 
 
 def bg(coro) -> None:
@@ -273,8 +275,11 @@ async def evict() -> None:
         if SPARES:
             await close(SPARES[0], "room for a new session")
             continue
+        idle = [s for s in SESSIONS.values() if not s.busy]
+        if not idle:
+            break                    # everything is mid-request: run one over the limit rather than cut one off
         # Misura rebuilds each app step's prompt, so hand sessions never continue: drop them before the main conversation.
-        oldest = min(SESSIONS.values(), key=lambda s: (s.role != "hand", s.state == "holding", s.used))
+        oldest = min(idle, key=lambda s: (s.role != "hand", s.state == "holding", s.used))
         await close(oldest, "room for a new session")
 
 
@@ -381,6 +386,20 @@ async def handle_next(request: web.Request) -> web.StreamResponse:
             sess, how = s, "follow-up"
             break
 
+    global _next_req
+    _next_req += 1
+    req = _next_req
+    if sess is not None:
+        sess.busy = req
+    try:
+        return await serve(sess, how, role, model, system, specs, msgs, names, first_h, last, t0, req)
+    finally:
+        for s in list(SESSIONS.values()):
+            if s.busy == req:
+                s.busy = 0
+
+
+async def serve(sess, how, role, model, system, specs, msgs, names, first_h, last, t0, req):
     if sess is not None and how == "results+follow-up":
         async with sess.lock:
             for p in sess.calls:
@@ -401,6 +420,7 @@ async def handle_next(request: web.Request) -> web.StreamResponse:
         how = "spare" if sess else "new"
         if sess is None:
             sess = await open_session(role, model, system, specs, first_h)
+        sess.busy = req
         if role == "hand":
             bg(warm_spare(sess))           # the next app step's session starts while this one thinks
         async with sess.lock:

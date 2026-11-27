@@ -184,7 +184,7 @@ class ConfiguredBrainTest {
                     ModelProvider.ANTHROPIC -> if (call)
                         """{"stop_reason":"tool_use","content":[{"type":"tool_use","name":"remember","id":"id-$round","input":{"note":"$note"}}]}"""
                         else """{"stop_reason":"end_turn","content":[{"type":"text","text":"done"}]}"""
-                    ModelProvider.VERTEX -> error("unexpected provider")
+                    ModelProvider.VERTEX, ModelProvider.CLAUDE_CODE -> error("unexpected provider")
                 }
                 200 to reply
             }.use { http ->
@@ -213,7 +213,7 @@ class ConfiguredBrainTest {
                     ModelProvider.GEMINI -> "x-goog-api-key" to credential
                     ModelProvider.OPENAI -> "authorization" to "Bearer $credential"
                     ModelProvider.ANTHROPIC -> "x-api-key" to credential
-                    ModelProvider.VERTEX -> error("unexpected provider")
+                    ModelProvider.VERTEX, ModelProvider.CLAUDE_CODE -> error("unexpected provider")
                 }
                 http.requests.forEach { req ->
                     assertEquals(auth.second, req.headers[auth.first])
