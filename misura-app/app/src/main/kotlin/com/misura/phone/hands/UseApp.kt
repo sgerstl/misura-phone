@@ -58,6 +58,7 @@ data class Seen(
     /** A field's own text, uncut; empty when the field shows only its hint. */ val text: String = "",
     /** A field that looks like a search or address box (id, class, hint or label say so): Enter there searches rather than sends. */ val search: Boolean = false,
     /** Has input focus (where Enter goes). */ val focused: Boolean = false,
+    /** Shows words on screen (not only a hidden label, like an icon button's "Collapse alarm"). For question cards. */ val shown: Boolean = false,
 )
 
 // Whole words only, read from the id's own name (after ":id/"), the class, hint and label: "com.research.chat:id/message" is no search box (Codex review).
@@ -65,7 +66,18 @@ private val SEARCH_WORDS = setOf("search", "query", "suche", "suchen", "url", "o
 private fun searchy(x: String) = x.substringAfter(":id/").split(Regex("[^\\p{L}]+|(?<=\\p{Ll})(?=\\p{Lu})")).any { it.lowercase() in SEARCH_WORDS }
 
 /** What a question card calls a gated control: its first words when they say what it does, else the commit word itself ("Submit" behind a long label). */
-fun cardWords(label: String): String = label.take(30).takeIf { commitWord(it) != null } ?: commitWord(label)?.replaceFirstChar { it.uppercase() } ?: label.take(30)
+fun cardWords(label: String): String = cardLabel(label).let { l -> l.take(30).takeIf { commitWord(it) != null } ?: commitWord(l)?.replaceFirstChar { it.uppercase() } ?: l.take(30) }
+
+/** Text and hidden label that only differ in case ("DELETE / Delete") read as one word on a card: the one that isn't all capitals. */
+private fun cardLabel(label: String): String {
+    val parts = label.split(" / ").map { it.trim() }.filter { it.isNotEmpty() }
+    if (parts.size < 2 || parts.map { it.lowercase() }.distinct().size > 1) return label
+    return parts.firstOrNull { it != it.uppercase() } ?: parts.first()
+}
+
+/** Where a gated button sits, in the words beside it on its row ("00h 00m 00s"), so "which Delete?" answers itself. Empty = nothing beside it. */
+internal fun besideWords(row: String): String = row.lines().map { it.trim() }.filter { it.isNotEmpty() }.take(2)
+    .joinToString(" · ") { if (it.length > 30) it.take(29) + "…" else it }
 
 /** The words of everything inside a node (not its own), each as [label]. */
 fun UiNode.labelsInside(): List<String> = children.flatMap { c -> listOfNotNull(c.label().takeIf { it.isNotBlank() }) + c.labelsInside() }
@@ -86,7 +98,8 @@ fun flatten(root: UiNode, width: Int, height: Int, max: Int = 150): List<Seen> {
             val state = when (n.checked) { true -> " on"; false -> " off"; null -> "" }
             val text = if (n.editable && n.showingHint) "" else n.text.orEmpty()
             val search = n.editable && listOfNotNull(n.viewId, n.cls, n.hint, n.desc).any(::searchy)
-            out += Seen(out.size, "[${out.size}] $kind \"${words.take(120)}\"$state", n.bounds, n.editable, words, text, search, n.editable && n.focused)
+            out += Seen(out.size, "[${out.size}] $kind \"${words.take(120)}\"$state", n.bounds, n.editable, words, text, search, n.editable && n.focused,
+                shown = !n.text.isNullOrBlank())
         }
         n.children.forEach(::walk)
     }
@@ -719,7 +732,15 @@ class UseApp(
                             // Typed words without a named chat (a form): the question on top, the exact words below, so a yes never covers unseen text.
                             // No label otherwise: a labelled card can be answered by voice, and a form, a pay or a delete takes a tap (Codex review).
                             if (out.who.isNotEmpty() && fields.size == 1) { put("label", "$app · ${out.who.take(40)}"); put("line", out.text) }
-                            else put("line", "$app${if (out.who.isNotEmpty()) " · ${out.who.take(40)}" else ""}: $what?" + if (out.text.isNotEmpty()) "\n${out.text}" else "")
+                            else {
+                                // Say which one: words shown on the button's row ("00h 00m 00s"), or the label of what holds it (an alarm card's "7:30 AM Alarm"),
+                                // never a neighbouring icon's hidden label ("Collapse alarm"), nor the button's own inner words ("Go" inside "Send invite").
+                                fun holds(o: IntArray, i: IntArray) = o[0] <= i[0] && o[1] <= i[1] && o[2] >= i[2] && o[3] >= i[3]
+                                // Display only: the yes stays bound to the full [row] above.
+                                val rowText = target?.let { t -> now.filter { !it.editable && it.words.isNotBlank() && (it.shown || holds(it.bounds, t.bounds)) && !holds(t.bounds, it.bounds) && it.bounds[1] < t.bounds[3] && it.bounds[3] > t.bounds[1] && !it.bounds.contentEquals(t.bounds) }.sortedBy { it.bounds[0] }.joinToString("\n") { it.words.substringBefore(" / ") } }.orEmpty()
+                                val beside = besideWords(rowText).takeIf { it.isNotEmpty() && out.who.isEmpty() }?.let { " beside “$it”" }.orEmpty()
+                                put("line", "$app${if (out.who.isNotEmpty()) " · ${out.who.take(40)}" else ""}: $what$beside?" + if (out.text.isNotEmpty()) "\n${out.text}" else "")
+                            }
                             put("choices", buildJsonArray { add(JsonPrimitive(short.take(20))); add(JsonPrimitive("Don't")) })
                         })
                     }
