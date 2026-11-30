@@ -38,7 +38,7 @@ internal class HeadsetOut(private val audio: AudioManager, private val linked: (
         .setAudioFormat(AudioFormat.Builder().setSampleRate(VOICE_RATE).setEncoding(AudioFormat.ENCODING_PCM_16BIT).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
         .setBufferSizeInBytes(VOICE_RATE / 5 * 2).setTransferMode(AudioTrack.MODE_STREAM).build().also { t ->
             audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS).firstOrNull { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO }?.let { t.preferredDevice = it }
-            t.setVolume(0f); t.play()
+            t.setVolume(0f); muteOffHeadset(t); t.play()
         }
 
     private fun run() {
@@ -72,6 +72,8 @@ internal class HeadsetOut(private val audio: AudioManager, private val linked: (
     }
 
     companion object {
+        /** What is already in the buffer must not come out of the phone when the headset goes. Android's news may still come a moment late. */
+        fun muteOffHeadset(t: AudioTrack) = t.addOnRoutingChangedListener({ r -> runCatching { if (r.routedDevice?.type != AudioDeviceInfo.TYPE_BLUETOOTH_SCO) t.setVolume(0f) } }, android.os.Handler(android.os.Looper.getMainLooper()))
         val ATTRS: AudioAttributes = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()
     }
 }

@@ -66,7 +66,6 @@ class VoiceDesk(
     private val ours = mutableListOf<String>()
     /** Pieces that went over before their item was complete: what still comes for that item must not go over twice. */
     private val sent = HashMap<String, String>()
-    private var ready: String? = null
 
     fun on(e: VoiceEvent) { work.trySend { take(e) } }
 
@@ -78,9 +77,9 @@ class VoiceDesk(
     private suspend fun take(e: VoiceEvent) {
         when (e) {
             // A start without a stop (noise, a lost event) must not hold a result for good.
-            is VoiceEvent.SpeechStarted -> { talking = true; settling = false; val n = ++speech; scope.launch { delay(TALK_MAX_MS); work.trySend { if (speech == n) { talking = false; settling = false; flush() } } } }
-            is VoiceEvent.SpeechStopped -> if (talking) { talking = false; settling = true; val n = speech; scope.launch { delay(SETTLE_MS); work.trySend { if (speech == n && settling) { settling = false; flush() } } } }
-            is VoiceEvent.SpeechDone -> if (!talking && settling) { settling = false; flush() }
+            is VoiceEvent.SpeechStarted -> { talking = true; settling = false; val n = ++speech; scope.launch { delay(TALK_MAX_MS); work.trySend { if (speech == n) { talking = false; settling = false; look() } } } }
+            is VoiceEvent.SpeechStopped -> if (talking) { talking = false; settling = true; val n = speech; scope.launch { delay(SETTLE_MS); work.trySend { if (speech == n && settling) { settling = false; look() } } } }
+            is VoiceEvent.SpeechDone -> if (!talking && settling) { settling = false; look() }
             is VoiceEvent.Heard -> {
                 val b = heard.getOrPut(e.itemId) { StringBuilder() }
                 if (e.final) { b.setLength(0); open -= e.itemId; b.append(rest(e.text.trim(), sent.remove(e.itemId))) }
@@ -90,11 +89,11 @@ class VoiceDesk(
             }
             is VoiceEvent.HandOver -> {
                 waiting?.let { old -> reply(old, MERGED) }
-                waiting = e.callId; ready = null
+                waiting = e.callId
                 if (words().isNotEmpty() && open.isEmpty()) handOver(e.callId)
                 else { held = e.callId; scope.launch { delay(holdMs); work.trySend { if (held == e.callId) handOver(e.callId) } } }
             }
-            is VoiceEvent.Cancelled -> if (waiting in e.callIds) { waiting = null; ready = null; held = null }
+            is VoiceEvent.Cancelled -> if (waiting in e.callIds) { waiting = null; held = null }
             else -> Unit
         }
     }
@@ -102,15 +101,18 @@ class VoiceDesk(
     private var held: String? = null
     private fun words() = heard.values.joinToString(" ") { it.toString().trim() }.trim()
 
-    /** What of a complete item is new. Cut inside a word, the whole comes again: a repeated sentence is better than half a number. */
+    /** What of a complete item is new. Cut inside a word or a number, the whole comes again: a repeated sentence is better than half a number. */
     private fun rest(whole: String, went: String?): String = when {
         went == null || !whole.startsWith(went) -> whole
         whole.length == went.length -> ""
         whole[went.length].isLetterOrDigit() -> whole
+        // "1" then "1.5" or "10:30": the number was not over (Codex P2).
+        went.lastOrNull()?.isDigit() == true && whole[went.length] in ".,:" && whole.getOrNull(went.length + 1)?.isDigit() == true -> whole
         else -> whole.substring(went.length)
     }
 
-    /** The last thing said in the session is what went over from here: one hand-over, or several a running step took together. */
+    /** The last thing said in the session is what went over from here: one hand-over, or several a running step took together.
+     * ponytail: by their text, so the very same words typed on Home count as ours; carry an id with the turn if that ever matters. */
     private fun isOurs(latest: String) = ours.indices.any { i -> ours.subList(i, ours.size).joinToString(" ") == latest }
 
     private suspend fun handOver(call: String) {
@@ -129,22 +131,18 @@ class VoiceDesk(
         catch (e: Exception) { onStep("hand-over failed ${e.javaClass.simpleName}"); if (waiting == call) waiting = null; reply(call, FAILED) }
     }
 
-    /** A turn ended somewhere: speak only when nothing newer is still on its way, so an older turn's result never answers a newer request. */
+    /**
+     * A turn ended somewhere, or the owner fell silent: speak only when nothing newer is still on its way, so an older turn's result never
+     * answers a newer request. Read afresh each time: while a result waited for silence, the owner may have gone on from the phone (Codex P2).
+     */
     private suspend fun look() {
         val call = waiting ?: return
-        if (held != null || jobs > 0) return
+        if (held != null || jobs > 0 || talking || settling) return
         val s = load(session ?: return) ?: return
         if (s.status == SessionStatus.THINKING) return
         // The owner went on from the phone in this session: that answer is theirs there, not this call's.
-        ready = if (latestWords(s.id)?.let { !isOurs(it.trim()) } == true) TAKEN_OVER else spoken(s)
-        flush()
-    }
-
-    private fun flush() {
-        val text = ready ?: return
-        if (talking || settling) return
-        val call = waiting ?: return
-        waiting = null; ready = null
+        val text = if (latestWords(s.id)?.let { !isOurs(it.trim()) } == true) TAKEN_OVER else spoken(s)
+        waiting = null
         onStep("result to the voice (${text.length} chars)")
         reply(call, text)
     }

@@ -97,6 +97,18 @@ class VoiceDeskTest {
         heard("set a timer for 1", "i", final = false); call("a"); scope.advanceTimeBy(3_001); heard("set a timer for 10 minutes", "i"); call("b"); step()
         asked shouldBe listOf("start:set a timer for 1", "more:set a timer for 10 minutes")
     }
+    /** Codex second re-check: a decimal cut at its point comes again whole too. */
+    @Test fun aDecimalCutAtItsPointComesAgainWhole() = rig {
+        heard("set a timer for 1", "i", final = false); call("a"); scope.advanceTimeBy(3_001); heard("set a timer for 1.5 minutes", "i"); call("b"); step()
+        asked shouldBe listOf("start:set a timer for 1", "more:set a timer for 1.5 minutes")
+    }
+    /** Codex second re-check: Home went on while a finished result waited for the owner's silence; that result is no longer this call's. */
+    @Test fun aHeldResultIsCheckedAgainBeforeItIsSpoken() = rig {
+        heard("coffee"); call("a"); step(); desk.on(VoiceEvent.SpeechStarted); settle("Cafe A"); step()
+        typed = "and Anna's letter"; sessions["s"] = sessions["s"]!!.copy(status = SessionStatus.THINKING)
+        desk.on(VoiceEvent.SpeechStopped); step(); desk.on(VoiceEvent.SpeechDone); go(); replies shouldBe emptyList()
+        settle("Private answer"); go(); replies shouldBe listOf("a" to VoiceDesk.TAKEN_OVER)
+    }
     /** Codex re-check: typed words that happen to end like the spoken ones are still the phone's. */
     @Test fun typedWordsEndingLikeTheSpokenOnesAreStillTyped() = rig {
         heard("coffee"); call("a"); step(); typed = "compare coffee"; settle("Private answer"); go(); replies shouldBe listOf("a" to VoiceDesk.TAKEN_OVER)

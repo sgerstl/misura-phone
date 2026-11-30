@@ -208,7 +208,7 @@ class VoiceService : Service() {
         runCatching {
             val t = AudioTrack.Builder().setAudioAttributes(HeadsetOut.ATTRS).setTransferMode(AudioTrack.MODE_STATIC).setBufferSizeInBytes(pcm.size * 2)
                 .setAudioFormat(AudioFormat.Builder().setSampleRate(VOICE_RATE).setEncoding(AudioFormat.ENCODING_PCM_16BIT).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build()).build()
-            t.preferredDevice = device; t.setVolume(0f); t.write(pcm, 0, pcm.size); t.play()
+            t.preferredDevice = device; t.setVolume(0f); HeadsetOut.muteOffHeadset(t); t.write(pcm, 0, pcm.size); t.play()
             main.postDelayed({ runCatching { if (t.routedDevice?.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO) t.setVolume(1f) } }, 60)
             main.postDelayed({ t.release() }, 1_000)
         }

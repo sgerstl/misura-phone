@@ -24,5 +24,7 @@ internal object ScreenHold {
         l.acquire(MAX_MS)
     }
 
+    internal val held @Synchronized get() = lock?.isHeld == true
+
     @Synchronized fun closed() { lock?.let { if (it.isHeld) it.release() } }
 }

@@ -791,6 +791,21 @@ class HiddenChatTest {
         hand.parkedSession shouldBe null
     }
 
+    /** A voice conversation's light is for work: while a screen waits for your yes nothing keeps the phone lit (Codex second re-check). */
+    @Test fun aParkedScreenLetsTheLightGo(): Unit = runBlocking {
+        seedChat()
+        val before = ScreenHold.wanted
+        try {
+            ScreenHold.wanted = { true }
+            var lit = false
+            val hand = parkHand(openFriend, { t -> lit = ScreenHold.held; typeText("hello there")(t) }, tapSend)
+            hand.run(parkGoal("send hello there to FriendB"))["askUser"].shouldNotBeNull()
+            lit shouldBe true
+            hand.parkedSession.shouldNotBeNull()
+            ScreenHold.held shouldBe false
+        } finally { ScreenHold.wanted = before; ScreenHold.closed() }
+    }
+
     /** After your yes the follow-up run goes on on the same screen: no second launch, the typed words are there, one tap, one message. */
     @Test fun afterYesTheSendRunGoesOnWhereItStopped(): Unit = runBlocking {
         seedChat()

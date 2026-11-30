@@ -125,4 +125,18 @@ class DeniedToolsTest {
         agent.followUp(id, "typed"); advanceUntilIdle()
         steered shouldBe 0; hand.runs shouldBe 1
     }
+
+    /** Codex second re-check: a choice tapped on the card of a limited request goes on with that request, limit included, and so does its retry. */
+    @Test fun aChoiceOnALimitedRequestKeepsTheLimit() = runTest {
+        val hand = hand()
+        val store = InMemorySessionStore()
+        val down: suspend () -> BrainReply = { throw BrainError("down", code = "500") }
+        val brain = ScriptedBrain(text("hi"), call("use_app"), text("no"), down, down, down, call("use_app"), text("no"))
+        val agent = Agent(store, brain, listOf(hand), { testScheduler.currentTime }, this)
+        val id = agent.start("x", TurnOrigin.OWNER, deny = noHand); advanceUntilIdle()
+        suspend fun pick() { val s = store.load(id)!!.copy(say = Say.Question("Which?", listOf("A", "B"))); store.save(s); agent.choose(id, 0, s.revision).await(); advanceUntilIdle() }
+        pick(); hand.runs shouldBe 0
+        pick(); agent.retry(id); advanceUntilIdle() // the choice failed and is tried again
+        hand.runs shouldBe 0
+    }
 }

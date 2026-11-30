@@ -360,9 +360,11 @@ class Agent(
 
     private class TooManySteps : Exception()
 
-    private suspend fun turn(id: String, content: JsonObject, origin: TurnOrigin?, deny: Set<String> = emptySet(), direct: (suspend (String, Int) -> Unit)? = null) {
+    private suspend fun turn(id: String, content: JsonObject, origin: TurnOrigin?, limit: Set<String> = emptySet(), direct: (suspend (String, Int) -> Unit)? = null) {
         if (queues[id]?.stopping == true) return
         store.load(id)?.let { store.save(it.copy(status = SessionStatus.THINKING, dismissedAt = null)) } ?: return
+        // A tap on the card goes on with the owner's last request, so that request's limit goes with it (Codex P2).
+        val deny = if (origin == TurnOrigin.APP) store.turns(id).lastOrNull { it.origin == TurnOrigin.OWNER }?.deny.orEmpty() else limit
         store.append(id, Turn("user", content, origin, deny))
         val chars = (content["parts"] as? JsonArray).orEmpty().sumOf { ((it as? JsonObject)?.get("text") as? JsonPrimitive)?.content?.length ?: 0 }
         val turnNo = turnNumber(store.turns(id))
