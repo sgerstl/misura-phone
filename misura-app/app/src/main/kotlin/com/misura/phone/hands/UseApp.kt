@@ -734,10 +734,10 @@ class UseApp(
                             if (out.who.isNotEmpty() && fields.size == 1) { put("label", "$app · ${out.who.take(40)}"); put("line", out.text) }
                             else {
                                 // Say which one: words shown on the button's row ("00h 00m 00s"), or the label of what holds it (an alarm card's "7:30 AM Alarm"),
-                                // never a neighbouring icon's hidden label ("Collapse alarm").
+                                // never a neighbouring icon's hidden label ("Collapse alarm"), nor the button's own inner words ("Go" inside "Send invite").
                                 fun holds(o: IntArray, i: IntArray) = o[0] <= i[0] && o[1] <= i[1] && o[2] >= i[2] && o[3] >= i[3]
                                 // Display only: the yes stays bound to the full [row] above.
-                                val rowText = target?.let { t -> now.filter { !it.editable && it.words.isNotBlank() && (it.shown || holds(it.bounds, t.bounds)) && it.bounds[1] < t.bounds[3] && it.bounds[3] > t.bounds[1] && !it.bounds.contentEquals(t.bounds) }.sortedBy { it.bounds[0] }.joinToString("\n") { it.words.substringBefore(" / ") } }.orEmpty()
+                                val rowText = target?.let { t -> now.filter { !it.editable && it.words.isNotBlank() && (it.shown || holds(it.bounds, t.bounds)) && !holds(t.bounds, it.bounds) && it.bounds[1] < t.bounds[3] && it.bounds[3] > t.bounds[1] && !it.bounds.contentEquals(t.bounds) }.sortedBy { it.bounds[0] }.joinToString("\n") { it.words.substringBefore(" / ") } }.orEmpty()
                                 val beside = besideWords(rowText).takeIf { it.isNotEmpty() && out.who.isEmpty() }?.let { " beside “$it”" }.orEmpty()
                                 put("line", "$app${if (out.who.isNotEmpty()) " · ${out.who.take(40)}" else ""}: $what$beside?" + if (out.text.isNotEmpty()) "\n${out.text}" else "")
                             }

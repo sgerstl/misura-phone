@@ -1203,6 +1203,7 @@ class HiddenChatTest {
         val del = { t: String -> "tap" to args("i" to nth(t, "Delete", 0)) }
         val hand = parkHand(page("Gate page"), del, del)
         val first = hand.run(parkGoal("delete item a"))
+        prim(first["askUser"] as JsonObject, "line") shouldBe "testapp: tap “Delete” beside “Item A”?" // the card says which Delete
         hand.answered(askId(first), yes = true)
         shell("am broadcast -a com.misura.testapp.FLIP -p $TEST_PKG --ez swap true")
         val d = screen.taskDisplayOf(TEST_PKG).shouldNotBeNull()
