@@ -157,6 +157,8 @@ class Agent(
         val items = Channel<suspend () -> Unit>(Channel.UNLIMITED); val running = AtomicBoolean(false); @Volatile var turn: Job? = null; @Volatile var stopping = false
         /** The tool running right now, and what the user said that it took ([Tool.steer]). Both under [steering]. */
         var tool: Tool? = null; val said = mutableListOf<String>()
+        /** Tools the running turn may not use. Under [steering]. */
+        var deny: Set<String> = emptySet()
     }
     /** One lock for every task's running tool: tools are shared between tasks, so "who is running it" is a question across all of them. */
     private val steering = Any()
@@ -183,19 +185,16 @@ class Agent(
         }
     }
 
-    /** Tools a session may not use until its first turn settles (a scheduled routine run): hidden from the model and refused if called. */
-    private val denied = ConcurrentHashMap<String, Set<String>>()
-
     /**
-     * New conversation. Returns at once with the session id; the card shows THINKING until the turn ends. [deny]: tools this first turn may not use.
+     * New conversation. Returns at once with the session id; the card shows THINKING until the turn ends. [deny]: tools this first turn may not use (hidden from
+     * the model and refused if called). It travels with the queued turn itself, so nothing said or tapped meanwhile can lift it (Codex P1).
      * [origin]: where [text] came from, stored on the turn outside its content ([TurnOrigin]). No default: every caller says it.
      */
     suspend fun start(text: String, origin: TurnOrigin, deny: Set<String> = emptySet()): String {
         val id = UUID.randomUUID().toString()
-        if (deny.isNotEmpty()) denied[id] = deny // before the turn is queued, so its first call already sees it
         live += id
         store.save(Session(id, SessionStatus.THINKING, 0, clock()))
-        enqueue(id) { turn(id, userText(text), origin) }
+        enqueue(id) { turn(id, userText(text), origin, deny) }
         return id
     }
 
@@ -203,17 +202,18 @@ class Agent(
     /** [lookingAt] = the card in front when the user started typing; the model gets it as a note so "it" means that place or item. */
     /** Said while Misura is still working: that work stops (its step reads stopped, nothing half-done is shown) and these words go next. A send already tapped is the controller's and carries on. */
     /** Unless the step that is running can take the words itself (a hand at work in an app): then nothing stops, it adjusts from where it is, and the words join the thread when that step ends. */
-    fun followUp(sessionId: String, text: String, lookingAt: Looking? = null): Job {
+    fun followUp(sessionId: String, text: String, lookingAt: Looking? = null, deny: Set<String> = emptySet()): Job {
         val q = queues[sessionId]
         // Only when no other task is in the same tool right now: the tool could not tell whose words they are (Codex P1).
+        // Words that may not use some tools never join a turn that may (its remaining steps would run unlimited): they stop it instead.
         if (q != null && synchronized(steering) { val t = q.tool
-                (t != null && queues.values.none { it !== q && it.tool === t } && t.steer(text)).also { if (it) q.said += text } }) {
+                (t != null && q.deny.containsAll(deny) && queues.values.none { it !== q && it.tool === t } && t.steer(text)).also { if (it) q.said += text } }) {
             onStep("session $sessionId user words (${text.length} chars) taken by the running step")
             return CompletableDeferred(Unit)
         }
         q?.turn?.cancel()
-        denied.remove(sessionId) // the owner's own words: every tool
-        return enqueue(sessionId) { turn(sessionId, userText(text, lookingAt?.let { "(Looking at: ${it.kind} id ${it.id})" }), TurnOrigin.OWNER) }
+        // No [deny] = the owner's own words on the phone: every tool.
+        return enqueue(sessionId) { turn(sessionId, userText(text, lookingAt?.let { "(Looking at: ${it.kind} id ${it.id})" }), TurnOrigin.OWNER, deny) }
     }
 
     /** Stop through the same cancellation path as new words, then archive without touching a waiting draft. */
@@ -223,7 +223,6 @@ class Agent(
     fun delete(sessionId: String): Deferred<Unit> = remove(sessionId, delete = true)
 
     private fun remove(sessionId: String, delete: Boolean): Deferred<Unit> {
-        denied.remove(sessionId)
         val queue = queues.computeIfAbsent(sessionId) { Queue() }
         queue.stopping = true
         queue.turn?.cancel()
@@ -266,7 +265,6 @@ class Agent(
     /** A choice tap on a question card. Refused when the card changed since the user saw it (design-system §9.2). */
     /** Runs on the agent's scope, so a screen going away mid-turn can't leave the session stuck on THINKING. */
     fun choose(sessionId: String, index: Int, seenRevision: Int): Deferred<Boolean> = enqueue(sessionId) {
-        denied.remove(sessionId) // the owner's own tap
         val s = store.load(sessionId) ?: return@enqueue false
         if (s.revision != seenRevision) return@enqueue false
         val q = s.say as? Say.Question ?: return@enqueue false
@@ -290,7 +288,7 @@ class Agent(
         val text = userText("Open the item with id ${item.id} on my screen: call use_app with show = true and item = ${item.id}, in the app that item came from. Pass a short goal such as \"open it\"; the app adds the title and price itself.", PICK_NOTE)
         // The open runs in code (owner list item 4): no model call before or after it, each 2-14 s. Without the app or its package, the model does it.
         val t = tools[USE_APP]; val pkg = item.pkg
-        if (t == null || pkg == null) turn(sessionId, text, TurnOrigin.APP) else turn(sessionId, text, TurnOrigin.APP) { id, turnNo -> openDirect(id, turnNo, t, pkg, item) }
+        if (t == null || pkg == null) turn(sessionId, text, TurnOrigin.APP) else turn(sessionId, text, TurnOrigin.APP, direct = { id, turnNo -> openDirect(id, turnNo, t, pkg, item) })
     }
 
     /** A card tap's open, as its own step (Stop works as on any step). The model sees what happened as plain text: no made-up function call in its history. */
@@ -359,7 +357,7 @@ class Agent(
 
     private class TooManySteps : Exception()
 
-    private suspend fun turn(id: String, content: JsonObject, origin: TurnOrigin?, direct: (suspend (String, Int) -> Unit)? = null) {
+    private suspend fun turn(id: String, content: JsonObject, origin: TurnOrigin?, deny: Set<String> = emptySet(), direct: (suspend (String, Int) -> Unit)? = null) {
         if (queues[id]?.stopping == true) return
         store.load(id)?.let { store.save(it.copy(status = SessionStatus.THINKING, dismissedAt = null)) } ?: return
         store.append(id, Turn("user", content, origin))
@@ -372,9 +370,10 @@ class Agent(
             if (pending != null && pending.started > 0) return " Check the recorded outcomes before repeating a step."
             return if (SENT_NOTE in Turn("user", content).texts()) " The rest is still to do." else ""
         }
+        queues[id]?.let { q -> synchronized(steering) { q.deny = deny } }
         try {
             // The turn runs as its own job so the user's next words can stop it without stopping this session's queue.
-            coroutineScope { async { withTimeout(turnTimeoutMs) { withContext(turnContext().minusKey(Job)) { if (direct != null) direct(id, turnNo) else loop(id, turnNo) } } }.also { job -> queues[id]?.let { q -> q.turn = job; if (q.stopping) job.cancel() } }.await() }
+            coroutineScope { async { withTimeout(turnTimeoutMs) { withContext(turnContext().minusKey(Job)) { if (direct != null) direct(id, turnNo) else loop(id, turnNo, deny) } } }.also { job -> queues[id]?.let { q -> q.turn = job; if (q.stopping) job.cancel() } }.await() }
         } catch (e: TimeoutCancellationException) {
             fail(id, "Misura took too long to answer.${status()}")
         } catch (e: CancellationException) {
@@ -419,8 +418,8 @@ class Agent(
         queues[id]?.let { q -> synchronized(steering) { q.said.subList(0, words.size).clear() } }
     }
 
-    private suspend fun loop(id: String, firstTurnNo: Int) {
-        val disabled = unavailableTools().toSet() + denied[id].orEmpty()
+    private suspend fun loop(id: String, firstTurnNo: Int, deny: Set<String> = emptySet()) {
+        val disabled = unavailableTools().toSet() + deny
         var sourcedThisTurn = false
         var turnNo = firstTurnNo
         var calls = 0
@@ -643,7 +642,6 @@ class Agent(
     private suspend fun setSay(id: String, say: Say) { val s = store.load(id)!!; store.save(s.copy(say = say, revision = s.revision + 1)) }
     private suspend fun idle(id: String) {
         val s = store.load(id)!!.copy(status = SessionStatus.IDLE); store.save(s)
-        denied.remove(id) // the user's own follow-ups get every tool again
         runCatching { onSettled(s) } // after persistence; an alert failing never fails the turn
     }
     /** A model step whose calls never got answers (the turn failed midway) gets error answers, so the next turn's history is valid. */
@@ -723,7 +721,6 @@ class Agent(
         store.save(failed)
         runCatching { onStopped() }
         onStep("session $id failed: $line")
-        denied.remove(id)
         runCatching { onProblem(failed, line) }
         runCatching { onSettled(failed) }
     }
