@@ -76,6 +76,8 @@ class DebugReceiver : BroadcastReceiver() {
                         Log.i("MisuraAgent", "switch $cmd = ${if (v.isEmpty() || v.equals("off", true)) "off (default)" else v}")
                     }
                     "exa" -> ctx.getSharedPreferences("brain", Context.MODE_PRIVATE).putPrivateString(EXA_KEY, i.getStringExtra("value").orEmpty())
+                    // An OpenAI key for the voice only: the model that does the work stays as it is. Fixed words in the log, never the value.
+                    "voicekey" -> Log.i("MisuraDebug", "voicekey: " + if (runCatching { com.misura.phone.setup.CredentialSettings(ctx.getSharedPreferences("brain", Context.MODE_PRIVATE)).importVoiceKey(i.getStringExtra("value").orEmpty()) }.isSuccess) "saved" else "rejected, nothing changed")
                     "apikey", "searchkey" -> {
                         val cmd = i.getStringExtra("cmd")!!
                         val name = i.getStringExtra("provider").orEmpty().uppercase()

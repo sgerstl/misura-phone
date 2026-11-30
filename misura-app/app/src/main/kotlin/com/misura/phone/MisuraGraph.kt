@@ -45,6 +45,12 @@ object MisuraGraph {
     /** The launcher's published shortcuts and target checks (the app list's Home items). */
     lateinit var shortcutTargets: com.misura.phone.shortcut.ShortcutTargets; private set
     private lateinit var credentials: com.misura.phone.setup.CredentialSettings
+    /** Who speaks, with the keys stored now; null = no voice key. Reads the Google sign-in lazily ([com.misura.phone.voice.live.VoiceCodec.headers]). */
+    internal fun voiceCodec(): com.misura.phone.voice.live.VoiceCodec? = when (credentials.voice()) {
+        com.misura.phone.setup.VoiceProvider.OPENAI -> credentials.voiceKey()?.let { com.misura.phone.voice.live.OpenAiVoice(it) }
+        com.misura.phone.setup.VoiceProvider.GEMINI -> { val google = credentials.googleAccess(); runCatching { com.misura.phone.voice.live.GeminiVoice({ checkNotNull(google.tokens.token()) { "no token" } }, google.project) }.getOrNull() }
+        null -> null
+    }
     /** Place photos sized for the 3a's cards. */
     val photoLoader: com.misura.phone.screen.PhotoLoader = { place, photo ->
         kotlinx.coroutines.withContext(Dispatchers.IO) { credentials.googleAccess().photos.bitmap(place.id, photo, 800) }

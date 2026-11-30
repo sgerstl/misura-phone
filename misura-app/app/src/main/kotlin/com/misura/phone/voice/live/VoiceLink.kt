@@ -24,6 +24,9 @@ internal class VoiceLink(
     /** When either side last spoke or the voice last handed over. */
     @Volatile var lastActivity = System.currentTimeMillis(); private set
 
+    /** A hand-over is still being worked on: silence is not the end. */
+    val busy get() = desk.busy
+
     fun opened(s: VoiceSocket) { synchronized(lock) { if (!closed) { socket = s; if (!s.send(codec.setup())) end("connection closed"); return } }; s.close() }
 
     /** 100 ms of headset audio. Held (at most 5 s) until the provider is ready. */

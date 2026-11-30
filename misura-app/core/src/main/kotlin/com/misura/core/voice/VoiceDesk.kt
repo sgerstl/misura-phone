@@ -54,7 +54,8 @@ class VoiceDesk(
     private val heard = LinkedHashMap<String, StringBuilder>()
     private val open = mutableSetOf<String>()
     private var session: String? = null
-    private var waiting: String? = null
+    @Volatile private var waiting: String? = null
+    val busy get() = waiting != null
     private var jobs = 0
     private var talking = false
     private var ready: String? = null

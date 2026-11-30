@@ -22,5 +22,9 @@ internal class VoiceWork(private val scope: CoroutineScope, private val agent: (
     companion object {
         /** Misheard words must not become memory, a routine or a shortcut. Everything else keeps its card and its tap on the phone. */
         val DENIED = setOf("remember", "routine", "shortcut")
+        /** What a conversation on headphones needs from the owner; asked for in Misura settings (debug builds). */
+        val NEEDED = listOf(android.Manifest.permission.RECORD_AUDIO, android.Manifest.permission.BLUETOOTH_CONNECT)
+        /** A conversation is on: the hidden hand may light a dark screen for its work. */
+        @Volatile var running = false
     }
 }

@@ -195,6 +195,9 @@ fun SetupScreen(activity: ComponentActivity, settings: CredentialSettings, onDon
                 val roles = activity.getSystemService(RoleManager::class.java)
                 open(if (roles.isRoleAvailable(RoleManager.ROLE_HOME)) roles.createRequestRoleIntent(RoleManager.ROLE_HOME) else Intent(Settings.ACTION_HOME_SETTINGS))
             }
+            if (com.misura.phone.BuildConfig.DEBUG) MButton("Allow headphone conversations", Kind.Forward, Modifier.fillMaxWidth()) {
+                permissions.launch(com.misura.phone.voice.live.VoiceWork.NEEDED.toTypedArray())
+            }
             MButton(if (phone.voiceAlerts) "Voice and alerts · On" else "Allow voice and alerts", Kind.Forward, Modifier.fillMaxWidth()) {
                 permissions.launch(arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.POST_NOTIFICATIONS))
             }
