@@ -78,6 +78,16 @@ class VoiceRouteTest {
         val r = Rig(this); r.cuts = mapOf("o1" to 900L); r.link.message("""{"type":"input_audio_buffer.speech_started"}""")
         r.sent.last() shouldContain "\"audio_end_ms\":900"; r.link.close(); advanceUntilIdle()
     }
+    /** The microphone's frames are the clock: what became due is sent with the next one. */
+    @Test fun whatIsDueGoesOutWithTheNextFrame() = runTest {
+        val sent = mutableListOf<String>(); var due = listOf("LATER")
+        val codec = object : VoiceCodec by OpenAiVoice("k") { override fun due() = due.also { due = emptyList() } }
+        val link = VoiceLink(codec, object : VoiceOut { override fun play(itemId: String, pcm: ByteArray) = Unit; override fun interrupt() = emptyMap<String, Long>() },
+            { reply -> VoiceWork(this, { error("no agent") }, { null }, { emptyList() }).open(reply) }, {})
+        link.opened(object : VoiceSocket { override fun send(text: String): Boolean { sent += text; return true }; override fun close() = Unit })
+        due = emptyList(); link.message("""{"type":"session.updated"}"""); due = listOf("LATER"); link.mic(byteArrayOf(1)); sent.last() shouldBe "LATER"
+        link.close(); advanceUntilIdle()
+    }
     @Test fun onlyServiceFailuresEndIt() = runTest {
         val r = Rig(this); r.link.message("{"); r.link.message("""{"type":"error","error":{"code":"something_small"}}"""); r.ends.shouldBeEmpty()
         r.link.message("""{"type":"error","error":{"code":"insufficient_quota"}}"""); r.ends shouldBe listOf("service insufficient_quota"); r.sent.last() shouldBe "CLOSE"

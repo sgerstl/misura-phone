@@ -30,7 +30,7 @@ internal interface VoiceCodec {
     fun interrupted(itemId: String, playedMs: Long): List<String>
     /** A message no codec knows is no event; one that cannot be read is Failed("message"). */
     fun parse(message: String): List<VoiceEvent>
-    /** Messages the last [parse] made due. */
+    /** Messages that are due now: asked after every [parse] and with every audio frame. */
     fun due(): List<String>
 }
 

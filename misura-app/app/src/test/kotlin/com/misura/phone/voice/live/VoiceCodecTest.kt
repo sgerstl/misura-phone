@@ -66,6 +66,13 @@ class OpenAiVoiceTest {
         c.parse("""{"type":"input_audio_buffer.speech_started"}"""); c.parse("""{"type":"input_audio_buffer.speech_stopped"}""")
         now += 4_001; c.result("c1", "Rain").last() shouldBe create
     }
+    /** Codex re-check: queued while a response ran, which was then cut by a noise the server never answered. */
+    @Test fun aQueuedResultIsSpokenOnceTheGuardIsOver() {
+        c.parse("""{"type":"response.created"}"""); c.result("c1", "Rain").size shouldBe 1
+        c.parse("""{"type":"input_audio_buffer.speech_started"}"""); c.parse("""{"type":"input_audio_buffer.speech_stopped"}""")
+        c.parse("""{"type":"response.done","response":{"status":"cancelled","output":[]}}"""); c.due().shouldBeEmpty()
+        now += 4_001; c.due() shouldBe listOf(create); c.due().shouldBeEmpty()
+    }
     @Test fun aRefusedAskIsTriedAgainAfterTheOtherResponse() {
         c.parse("""{"type":"error","error":{"type":"invalid_request_error","code":"conversation_already_has_active_response","message":"private"}}""").shouldBeEmpty()
         c.parse("""{"type":"response.done","response":{"status":"completed","output":[]}}"""); c.due() shouldBe listOf(create)

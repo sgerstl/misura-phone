@@ -63,7 +63,7 @@ class VoiceDesk(
     /** The owner just stopped: what they said may be a correction on its way, so a result waits until the voice has dealt with it. */
     private var settling = false
     private var speech = 0
-    private var last = ""
+    private val ours = mutableListOf<String>()
     /** Pieces that went over before their item was complete: what still comes for that item must not go over twice. */
     private val sent = HashMap<String, String>()
     private var ready: String? = null
@@ -83,7 +83,7 @@ class VoiceDesk(
             is VoiceEvent.SpeechDone -> if (!talking && settling) { settling = false; flush() }
             is VoiceEvent.Heard -> {
                 val b = heard.getOrPut(e.itemId) { StringBuilder() }
-                if (e.final) { b.setLength(0); open -= e.itemId; b.append(sent.remove(e.itemId)?.let { e.text.trim().removePrefix(it) } ?: e.text) }
+                if (e.final) { b.setLength(0); open -= e.itemId; b.append(rest(e.text.trim(), sent.remove(e.itemId))) }
                 else { open += e.itemId; b.append(e.text) }
                 // Every item has to be complete: a first final must not send a second one half said.
                 if (e.final && open.isEmpty() && words().isNotEmpty()) held?.let { handOver(it) }
@@ -102,6 +102,17 @@ class VoiceDesk(
     private var held: String? = null
     private fun words() = heard.values.joinToString(" ") { it.toString().trim() }.trim()
 
+    /** What of a complete item is new. Cut inside a word, the whole comes again: a repeated sentence is better than half a number. */
+    private fun rest(whole: String, went: String?): String = when {
+        went == null || !whole.startsWith(went) -> whole
+        whole.length == went.length -> ""
+        whole[went.length].isLetterOrDigit() -> whole
+        else -> whole.substring(went.length)
+    }
+
+    /** The last thing said in the session is what went over from here: one hand-over, or several a running step took together. */
+    private fun isOurs(latest: String) = ours.indices.any { i -> ours.subList(i, ours.size).joinToString(" ") == latest }
+
     private suspend fun handOver(call: String) {
         held = null
         val text = words()
@@ -109,7 +120,7 @@ class VoiceDesk(
         heard.clear(); open.clear()
         if (text.isEmpty()) { onStep("hand-over without words"); if (waiting == call) waiting = null; reply(call, NO_WORDS); return }
         onStep("hand-over (${text.length} chars)")
-        last = text
+        ours += text
         val id = session
         try {
             if (id == null) { jobs++; try { session = start(text) } finally { jobs-- } ; look() }
@@ -125,7 +136,7 @@ class VoiceDesk(
         val s = load(session ?: return) ?: return
         if (s.status == SessionStatus.THINKING) return
         // The owner went on from the phone in this session: that answer is theirs there, not this call's.
-        ready = if (latestWords(s.id)?.trim()?.endsWith(last) == false) TAKEN_OVER else spoken(s)
+        ready = if (latestWords(s.id)?.let { !isOurs(it.trim()) } == true) TAKEN_OVER else spoken(s)
         flush()
     }
 

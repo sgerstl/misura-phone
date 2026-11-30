@@ -59,7 +59,7 @@ internal class OpenAiVoice(private val key: String, private val clock: () -> Lon
         put("type", "conversation.item.truncate"); put("item_id", itemId); put("content_index", 0); put("audio_end_ms", playedMs)
     }.toString())
 
-    override fun due() = due.toList().also { due.clear() }
+    override fun due(): List<String> { speakIfFree()?.let { due += it }; return due.toList().also { due.clear() } }
 
     override fun parse(message: String) = readVoice(message) { m ->
         when (m.str("type")) {
@@ -79,7 +79,6 @@ internal class OpenAiVoice(private val key: String, private val clock: () -> Lon
                 val whole = r?.str("status") == "completed"
                 val calls = if (!whole) emptyList() else r?.arr("output").orEmpty().mapNotNull { it as? JsonObject }
                     .filter { it.str("type") == "function_call" && it.str("name") == DO_WORK }.mapNotNull { it.str("call_id") }
-                speakIfFree()?.let { due += it }
                 // A response cut short is not an answer to what the owner said last.
                 calls.map { VoiceEvent.HandOver(it) } + listOfNotNull(VoiceEvent.SpeechDone.takeIf { whole })
             }

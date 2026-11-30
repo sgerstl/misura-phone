@@ -32,7 +32,7 @@ internal class VoiceLink(
     /** 100 ms of headset audio. Held (at most 5 s) until the provider is ready. */
     fun mic(pcm: ByteArray) = synchronized(lock) {
         if (closed) return@synchronized
-        if (!ready) { early.addLast(pcm); while (early.size > EARLY) early.removeFirst() } else if (socket?.send(codec.audio(pcm)) == false) end("connection closed")
+        if (!ready) { early.addLast(pcm); while (early.size > EARLY) early.removeFirst() } else { if (socket?.send(codec.audio(pcm)) == false) end("connection closed"); for (m in codec.due()) socket?.send(m) }
     }
 
     fun message(text: String) {

@@ -92,6 +92,20 @@ class VoiceDeskTest {
         heard("play jazz", "i", final = false); call("a"); scope.advanceTimeBy(3_001); heard("play jazz now", "i"); step(); heard("tea", "j"); call("b"); step()
         asked shouldBe listOf("start:play jazz", "more:now tea")
     }
+    /** Codex re-check: a number cut in two must not become another number; the whole sentence comes again instead. */
+    @Test fun aWordCutInTwoComesAgainWhole() = rig {
+        heard("set a timer for 1", "i", final = false); call("a"); scope.advanceTimeBy(3_001); heard("set a timer for 10 minutes", "i"); call("b"); step()
+        asked shouldBe listOf("start:set a timer for 1", "more:set a timer for 10 minutes")
+    }
+    /** Codex re-check: typed words that happen to end like the spoken ones are still the phone's. */
+    @Test fun typedWordsEndingLikeTheSpokenOnesAreStillTyped() = rig {
+        heard("coffee"); call("a"); step(); typed = "compare coffee"; settle("Private answer"); go(); replies shouldBe listOf("a" to VoiceDesk.TAKEN_OVER)
+    }
+    /** Two corrections one running step took are stored as one line. */
+    @Test fun correctionsAStepTookTogetherAreOurs() = rig {
+        heard("coffee"); call("a"); step(); heard("quiet"); call("b"); step(); heard("open late"); call("c"); step(); typed = "quiet open late"
+        jobs.forEach { it.complete(Unit) }; settle("Place"); go(); replies.last() shouldBe ("c" to "Place")
+    }
     /** Codex review: Home went on in the same session; its answer must not be spoken as this call's. */
     @Test fun anAnswerToWordsTypedOnThePhoneIsNotSpoken() = rig {
         heard("coffee"); call("a"); step(); typed = "and what about Anna's letter"; settle("Private answer"); go()
