@@ -36,6 +36,8 @@ object MisuraGraph {
     lateinit var controller: Controller; private set
     lateinit var router: Router; private set
     lateinit var agent: Agent; private set
+    /** The realtime voice's way to the agent (debug builds declare the service). */
+    internal val voice = com.misura.phone.voice.live.VoiceWork(scope, { agent }, { sessions.load(it) })
     /** Kept Home shortcuts: one store, shared by the shortcut tool and Home. */
     lateinit var shortcuts: com.misura.phone.shortcut.ShortcutStore; private set
     /** The one owner of every shortcut mutation (store write + pins). */
@@ -136,7 +138,7 @@ object MisuraGraph {
         val gates = cardGates(calendar, routineTool, shortcutTool, useApp)
         agent = Agent(sessions, ConfiguredBrain, listOf(com.misura.phone.notify.ReadNotifications(app), places, lookup, com.misura.phone.brain.Remember(brainPrefs), useApp, com.misura.phone.hands.OpenApp(app, { apps }) { bringParked(it) }, calendar, com.misura.phone.hands.Clock(app, useApp::beforeHiddenOpen), com.misura.phone.hands.Contacts(app), com.misura.core.agent.Directions({ url -> openDirections(app, url) }), routineTool, shortcutTool), System::currentTimeMillis, scope, turnTimeoutMs = 300_000, callTimeoutMs = 60_000, // the call after a long app run carries its items and was timing out at 30 s on a slow evening
             turnContext = routes::capture,
-            onSettled = settled, onAllSent = allSent, // result / needs-you alerts (SYSTEM §5 M3)
+            onSettled = voice.joined(settled), onAllSent = allSent, // result / needs-you alerts (SYSTEM §5 M3)
             unavailableTools = { if (ModelRouteContext.current().route.googleAvailable) emptySet() else setOf("find_places", "show_places", "directions") },
             // Route to the card's owner by its id prefix (CardGates): use_app's no also drops its parked screen.
             onChoose = gates.onChoose, onStopped = gates.onStopped, chooseNote = gates.chooseNote,

@@ -1,0 +1,55 @@
+package com.misura.phone.voice.live
+
+import com.misura.core.voice.VoiceDesk
+import com.misura.core.voice.VoiceEvent
+
+internal interface VoiceSocket { fun send(text: String): Boolean; fun close() }
+/** The owner's ears. [interrupt] drops what is queued and tells how much of each item was heard, in ms. */
+internal interface VoiceOut { fun play(itemId: String, pcm: ByteArray); fun interrupt(): Map<String, Long> }
+
+/** One conversation: the provider's socket on one side, the desk and the headset on the other. Safe from any thread. */
+internal class VoiceLink(
+    private val codec: VoiceCodec, private val out: VoiceOut,
+    deskFor: ((callId: String, text: String) -> Unit) -> VoiceDesk,
+    /** Ends the conversation, with a word for the log. Called at most once. */
+    private val ended: (String) -> Unit,
+    private val onStep: (String) -> Unit = {},
+) {
+    private val lock = Any()
+    private var socket: VoiceSocket? = null
+    private var ready = false
+    private var closed = false
+    private val early = ArrayDeque<ByteArray>()
+    private val desk = deskFor { call, text -> send { codec.result(call, text) } }
+    /** When either side last spoke or the voice last handed over. */
+    @Volatile var lastActivity = System.currentTimeMillis(); private set
+
+    fun opened(s: VoiceSocket) { synchronized(lock) { if (!closed) { socket = s; if (!s.send(codec.setup())) end("connection closed"); return } }; s.close() }
+
+    /** 100 ms of headset audio. Held (at most 5 s) until the provider is ready. */
+    fun mic(pcm: ByteArray) = synchronized(lock) {
+        if (closed) return@synchronized
+        if (!ready) { early.addLast(pcm); while (early.size > EARLY) early.removeFirst() } else if (socket?.send(codec.audio(pcm)) == false) end("connection closed")
+    }
+
+    fun message(text: String) {
+        val events = synchronized(lock) { if (closed) return; codec.parse(text).also { for (m in codec.due()) socket?.send(m) } }
+        for (e in events) when (e) {
+            is VoiceEvent.Ready -> synchronized(lock) { if (!ready && !closed) { ready = true; onStep("ready"); early.forEach { socket?.send(codec.audio(it)) }; early.clear() } }
+            is VoiceEvent.Audio -> { lastActivity = System.currentTimeMillis(); if (!isClosed()) out.play(e.itemId, e.pcm) }
+            is VoiceEvent.Interrupted -> { val cut = out.interrupt(); if (cut.isNotEmpty()) { onStep("talked over"); cut.forEach { (id, ms) -> send { codec.interrupted(id, ms) } } } }
+            is VoiceEvent.Failed -> { onStep("provider: ${e.code}"); if (FATAL.containsMatchIn(e.code)) synchronized(lock) { end("service ${e.code}") } }
+            else -> { if (e !is VoiceEvent.SpeechDone) lastActivity = System.currentTimeMillis(); desk.on(e) }
+        }
+    }
+    private fun isClosed() = synchronized(lock) { closed }
+    fun failed(why: String) = synchronized(lock) { end(why) }
+
+    private fun send(make: () -> List<String>) = synchronized(lock) { if (!closed) { lastActivity = System.currentTimeMillis(); for (m in make()) if (socket?.send(m) == false) { end("connection closed"); break } } }
+    private fun end(why: String) { if (!closed) { shut(); ended(why) } }
+    private fun shut() { closed = true; early.clear(); desk.close(); runCatching { socket?.close() }; socket = null }
+    /** The conversation is over; running work goes on to its card. */
+    fun close() = synchronized(lock) { if (!closed) shut() }
+
+    private companion object { const val EARLY = 50; val FATAL = Regex("key|quota|expired|auth|permission|billing") }
+}
