@@ -64,7 +64,7 @@ class RoutineStore(ctx: Context) {
  */
 object Routines {
     /** A run is unattended: nothing that takes over the screen, operates an app, writes memory or schedules more. */
-    val DENIED = setOf("use_app", "open_app", "directions", "remember", "routine")
+    val DENIED = setOf("use_app", "open_app", "directions", "remember", "routine", "clock")
     private const val TAG = "MisuraRoutine"
     private const val ACTION_TICK = "com.misura.phone.ROUTINE_TICK"
     /** Covers the longest turn (300 s) plus its final call; released earlier when the run settles. */
