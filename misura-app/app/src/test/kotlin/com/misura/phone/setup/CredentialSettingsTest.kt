@@ -363,4 +363,28 @@ class CredentialSettingsTest {
             }.toString()
         }
     }
+
+    /** Any service account shape is fine here: voice only asks whether one is stored with a project. */
+    private fun putAccount() { prefs.putPrivateString(SA_KEY, "fixture-account", cipher); prefs.edit().putString(CredentialSettings.PROJECT, "proj-1").commit() }
+    @Test fun voiceFollowsTheKeysThatExist() {
+        val c = CredentialSettings(prefs, cipher)
+        assertEquals(emptyList<VoiceProvider>(), c.voiceOptions()); assertNull(c.voice())
+        putAccount()
+        assertEquals(VoiceProvider.GEMINI, c.voice())
+        c.importVoiceKey("fixture-openai-key")
+        assertEquals(listOf(VoiceProvider.OPENAI, VoiceProvider.GEMINI), c.voiceOptions()); assertEquals(VoiceProvider.OPENAI, c.voice())
+        c.saveVoice(VoiceProvider.GEMINI); assertEquals(VoiceProvider.GEMINI, c.voice())
+        prefs.edit().remove(SA_KEY).commit() // the chosen one's key is gone: the other one speaks
+        assertEquals(VoiceProvider.OPENAI, c.voice())
+    }
+    @Test fun addingAVoiceKeyLeavesTheAgentsModelAlone() {
+        val c = CredentialSettings(prefs, cipher); putAccount()
+        c.importVoiceKey("fixture-openai-key")
+        assertEquals(ModelProvider.VERTEX, c.provider())
+        c.saveVoice(VoiceProvider.OPENAI)
+        assertEquals(ModelProvider.VERTEX, c.provider())
+        assertFalse(prefs.all.values.any { it == "fixture-openai-key" })
+        assertEquals("fixture-openai-key", c.voiceKey())
+    }
+    @Test fun aVoiceWithoutItsKeyIsRefused() { assertThrows(IllegalArgumentException::class.java) { CredentialSettings(prefs, cipher).saveVoice(VoiceProvider.GEMINI) } }
 }
