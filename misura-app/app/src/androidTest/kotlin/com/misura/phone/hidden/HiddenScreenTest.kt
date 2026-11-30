@@ -131,6 +131,17 @@ class HiddenScreenTest {
             repeat(40) { if (root == null) { root = ScreenReader.read(s); if (root == null) delay(250) } }
             (root != null) shouldBe true
             keyguard.isDeviceLocked shouldBe true
+            // A parked screen: dark again by the time a later run carries on (Codex review).
+            shell("input keyevent KEYCODE_SLEEP"); repeat(25) { if (power.isInteractive) delay(200) }
+            power.isInteractive shouldBe false
+            // The old tree stays readable while the app is stopped, so its state is what counts.
+            fun resumed() = shell("dumpsys activity activities").substringAfter("Display #${s.displayId} ", "").substringBefore("\nDisplay #").contains("state=RESUMED")
+            repeat(25) { if (resumed()) delay(200) }
+            resumed() shouldBe false
+            screen.again(s)
+            repeat(25) { if (!resumed()) delay(200) }
+            resumed() shouldBe true
+            keyguard.isDeviceLocked shouldBe true
             screen.close(s)
         } finally {
             ScreenHold.wanted = before

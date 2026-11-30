@@ -12,7 +12,8 @@ import org.junit.Test
 
 /** Message shapes as both services sent them on 30 Nov 2026 (probe and voice eval). */
 class OpenAiVoiceTest {
-    private val c = OpenAiVoice("fixture-key")
+    private var now = 10_000L
+    private val c = OpenAiVoice("fixture-key") { now }
     private fun json(s: String) = voiceJson.parseToJsonElement(s).jsonObject
     private val create = """{"type":"response.create"}"""
 
@@ -42,7 +43,7 @@ class OpenAiVoiceTest {
     @Test fun aFinishedCallHandsOverAndACancelledOneDoesNot() {
         fun done(status: String, name: String = "do_work") = """{"type":"response.done","response":{"status":"$status","output":[{"type":"message"},{"type":"function_call","name":"$name","call_id":"c1","arguments":"{\"x\":\"buy\"}"}]}}"""
         c.parse(done("completed")) shouldBe listOf(VoiceEvent.HandOver("c1"), VoiceEvent.SpeechDone)
-        c.parse(done("cancelled")) shouldBe listOf(VoiceEvent.SpeechDone)
+        c.parse(done("cancelled")).shouldBeEmpty()
         c.parse(done("completed", "other")) shouldBe listOf(VoiceEvent.SpeechDone)
     }
     @Test fun aResultAsksForSpeechOnlyWhenNothingIsBeingSaid() {
@@ -56,8 +57,14 @@ class OpenAiVoiceTest {
     @Test fun aResultNeverTalksOverTheOwner() {
         c.parse("""{"type":"input_audio_buffer.speech_started"}"""); c.result("c1", "Rain").size shouldBe 1
         c.parse("""{"type":"response.done","response":{"status":"cancelled","output":[]}}"""); c.due().shouldBeEmpty()
-        c.parse("""{"type":"input_audio_buffer.speech_stopped"}"""); c.parse("""{"type":"response.created"}""")
+        c.parse("""{"type":"input_audio_buffer.speech_stopped"}"""); c.result("c2", "Sun").size shouldBe 1 // Codex review: the server's own response is on its way
+        c.parse("""{"type":"response.created"}""")
         c.parse("""{"type":"response.done","response":{"status":"completed","output":[]}}"""); c.due() shouldBe listOf(create)
+    }
+    /** The server never answered those words (noise): the result is spoken after all. */
+    @Test fun aResultIsNotHeldForAResponseThatNeverComes() {
+        c.parse("""{"type":"input_audio_buffer.speech_started"}"""); c.parse("""{"type":"input_audio_buffer.speech_stopped"}""")
+        now += 4_001; c.result("c1", "Rain").last() shouldBe create
     }
     @Test fun aRefusedAskIsTriedAgainAfterTheOtherResponse() {
         c.parse("""{"type":"error","error":{"type":"invalid_request_error","code":"conversation_already_has_active_response","message":"private"}}""").shouldBeEmpty()
@@ -90,18 +97,19 @@ class GeminiVoiceTest {
     }
     @Test fun wordsCloseBeforeTheCallThatIsAboutThem() {
         c.parse("""{"setupComplete":{}}""") shouldBe listOf(VoiceEvent.Ready)
-        c.parse("""{"serverContent":{"inputTranscription":{"text":"play "}}}""") shouldBe listOf(VoiceEvent.Heard("g0", "play ", false))
+        c.parse("""{"serverContent":{"inputTranscription":{"text":"play "}}}""") shouldBe listOf(VoiceEvent.SpeechStarted, VoiceEvent.Heard("g0", "play ", false))
         c.parse("""{"serverContent":{"inputTranscription":{"text":"jazz"}}}""") shouldBe listOf(VoiceEvent.Heard("g0", "jazz", false))
-        c.parse("""{"toolCall":{"functionCalls":[{"id":"f1","name":"do_work","args":{"x":"buy"}}]}}""") shouldBe listOf(VoiceEvent.Heard("g0", "play jazz", true), VoiceEvent.HandOver("f1"))
-        c.parse("""{"serverContent":{"inputTranscription":{"text":"and tea"}}}""") shouldBe listOf(VoiceEvent.Heard("g1", "and tea", false))
+        c.parse("""{"toolCall":{"functionCalls":[{"id":"f1","name":"do_work","args":{"x":"buy"}}]}}""") shouldBe listOf(VoiceEvent.Heard("g0", "play jazz", true), VoiceEvent.SpeechStopped, VoiceEvent.HandOver("f1"))
+        c.parse("""{"serverContent":{"inputTranscription":{"text":"and tea"}}}""") shouldBe listOf(VoiceEvent.SpeechStarted, VoiceEvent.Heard("g1", "and tea", false))
     }
     @Test fun aCallWithoutWordsClosesNothing() { c.parse("""{"toolCall":{"functionCalls":[{"id":"f1","name":"do_work"}]}}""") shouldBe listOf(VoiceEvent.HandOver("f1")) }
     @Test fun otherToolsAreIgnored() { c.parse("""{"toolCall":{"functionCalls":[{"id":"f1","name":"other"}]}}""").shouldBeEmpty() }
     @Test fun audioInterruptionTurnEndAndCancellation() {
         val a = c.parse("""{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"AQI="}}]}}}""").single() as VoiceEvent.Audio
         a.pcm.toList() shouldBe listOf<Byte>(1, 2)
-        c.parse("""{"serverContent":{"interrupted":true}}""") shouldBe listOf(VoiceEvent.Interrupted)
-        c.parse("""{"serverContent":{"turnComplete":true}}""") shouldBe listOf(VoiceEvent.SpeechDone)
+        c.parse("""{"serverContent":{"interrupted":true}}""") shouldBe listOf(VoiceEvent.SpeechStarted, VoiceEvent.Interrupted)
+        c.parse("""{"serverContent":{"turnComplete":true}}""").shouldBeEmpty() // the cut turn's own end: the owner is still talking
+        c.parse("""{"serverContent":{"turnComplete":true}}""") shouldBe listOf(VoiceEvent.SpeechStopped, VoiceEvent.SpeechDone)
         c.parse("""{"toolCallCancellation":{"ids":["f1","f2"]}}""") shouldBe listOf(VoiceEvent.Cancelled(listOf("f1", "f2")))
         c.parse("nope") shouldBe listOf(VoiceEvent.Failed("message")); c.parse("""{"usageMetadata":{}}""").shouldBeEmpty()
     }

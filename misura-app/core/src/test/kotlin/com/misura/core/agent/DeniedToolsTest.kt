@@ -88,4 +88,41 @@ class DeniedToolsTest {
         agent.followUp(id, "by voice", deny = noHand); gate.complete(Unit); advanceUntilIdle()
         steered shouldBe 1
     }
+
+    /** Codex P1: trying failed voice words again must not give them the tools they were denied. */
+    @Test fun tryingLimitedWordsAgainKeepsTheLimit() = runTest {
+        val hand = hand()
+        val brain = ScriptedBrain({ throw BrainError("down", code = "500") }, { throw BrainError("down", code = "500") }, { throw BrainError("down", code = "500") }, call("use_app"), text("no"))
+        val agent = Agent(InMemorySessionStore(), brain, listOf(hand), { testScheduler.currentTime }, this)
+        val id = agent.start("x", TurnOrigin.OWNER, deny = noHand); advanceUntilIdle()
+        agent.retry(id); advanceUntilIdle()
+        hand.runs shouldBe 0
+    }
+
+    /** A routine's retry tap is the owner's: every tool, as before. */
+    @Test fun tryingARoutineAgainGivesEveryTool() = runTest {
+        val hand = hand()
+        val brain = ScriptedBrain({ throw BrainError("bad", code = "400") }, call("use_app"), text("done"))
+        val agent = Agent(InMemorySessionStore(), brain, listOf(hand), { testScheduler.currentTime }, this)
+        val id = agent.start("x", TurnOrigin.ROUTINE, deny = noHand); advanceUntilIdle()
+        agent.retry(id); advanceUntilIdle()
+        hand.runs shouldBe 1
+    }
+
+    /** Codex P2: words typed on Home while a limited turn's step runs start their own turn with every tool. */
+    @Test fun plainWordsDuringALimitedStepAreNotLimited() = runTest {
+        var steered = 0
+        val slow = object : Tool {
+            override val spec = ToolSpec("slow", "takes a while", JsonObject(emptyMap()))
+            override suspend fun run(args: JsonObject): JsonObject { kotlinx.coroutines.awaitCancellation() }
+            override fun label(args: JsonObject) = "Working"
+            override fun summary(result: JsonObject): String? = null
+            override fun steer(text: String): Boolean { steered++; return true }
+        }
+        val hand = hand()
+        val agent = Agent(InMemorySessionStore(), ScriptedBrain(call("slow"), call("use_app"), text("done")), listOf(slow, hand), { testScheduler.currentTime }, this, turnTimeoutMs = 1_000_000)
+        val id = agent.start("x", TurnOrigin.OWNER, deny = noHand); testScheduler.runCurrent()
+        agent.followUp(id, "typed"); advanceUntilIdle()
+        steered shouldBe 0; hand.runs shouldBe 1
+    }
 }

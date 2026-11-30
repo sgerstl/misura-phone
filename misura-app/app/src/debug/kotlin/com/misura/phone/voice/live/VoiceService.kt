@@ -146,8 +146,13 @@ class VoiceService : Service() {
     /** Owns the microphone and the socket until something ends the conversation. */
     private fun listen(): String {
         val codec = MisuraGraph.voiceCodec() ?: return "no voice key"
-        // The sign-in may ask the network; done here, off the main thread.
-        val request = Request.Builder().url(codec.url).apply { codec.headers().forEach { (k, v) -> header(k, v) } }.build()
+        // The sign-in may ask the network: on its own thread, so a click ends the conversation at once and nothing opens afterwards.
+        val signIn = java.util.concurrent.FutureTask { codec.headers() }
+        Thread(signIn, "misura-voice-key").apply { isDaemon = true }.start()
+        while (!signIn.isDone) { stopWhy?.let { return it }; Thread.sleep(50) }
+        val headers = try { signIn.get() } catch (e: java.util.concurrent.ExecutionException) { return "sign-in ${e.cause?.javaClass?.simpleName}" }
+        stopWhy?.let { return it }
+        val request = Request.Builder().url(codec.url).apply { headers.forEach { (k, v) -> header(k, v) } }.build()
         val out = HeadsetOut(audio, { active && linked }) { why -> if (active && stopWhy == null) stopWhy = why }
         val client = OkHttpClient.Builder().connectTimeout(10, TimeUnit.SECONDS).pingInterval(15, TimeUnit.SECONDS).followRedirects(false).followSslRedirects(false).build()
         val link = VoiceLink(codec, out, { reply -> MisuraGraph.voice.open(reply, ::log) }, { why -> if (active && stopWhy == null) stopWhy = why }, ::log)

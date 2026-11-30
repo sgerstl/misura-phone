@@ -16,10 +16,10 @@ class VoiceDeskTest {
     private class Rig(val scope: TestScope) {
         val asked = mutableListOf<String>(); val replies = mutableListOf<Pair<String, String>>()
         val jobs = mutableListOf<CompletableDeferred<Unit>>()
-        val sessions = mutableMapOf<String, Session>()
+        val sessions = mutableMapOf<String, Session>(); var typed: String? = null
         val desk = VoiceDesk(scope, { t -> asked += "start:$t"; sessions["s"] = Session("s", SessionStatus.THINKING, 0, 0); "s" },
             { id, t -> asked += "more:$t"; sessions[id] = sessions[id]!!.copy(status = SessionStatus.THINKING); CompletableDeferred<Unit>().also { jobs += it } },
-            { sessions[it] }, { c, t -> replies += c to t })
+            { sessions[it] }, { typed ?: asked.last().substringAfter(":") }, { c, t -> replies += c to t })
         fun heard(t: String, id: String = t, final: Boolean = true) = desk.on(VoiceEvent.Heard(id, t, final))
         fun call(id: String) = desk.on(VoiceEvent.HandOver(id))
         fun settle(line: String, id: String = "s") { val s = (sessions[id] ?: Session(id, SessionStatus.IDLE, 0, 0)).copy(status = SessionStatus.IDLE, say = Say.Answer(line)); if (id == "s") sessions[id] = s; desk.settled(s) }
@@ -66,10 +66,36 @@ class VoiceDeskTest {
         replies shouldBe listOf("a" to VoiceDesk.MERGED)
         settle("Quiet place"); go(); replies.last() shouldBe ("b" to "Quiet place")
     }
-    @Test fun aResultWaitsUntilTheOwnerStopsTalking() = rig {
-        heard("x"); call("a"); step(); desk.on(VoiceEvent.SpeechStarted); settle("Done."); go(); replies shouldBe emptyList()
-        desk.on(VoiceEvent.SpeechDone); go(); replies shouldBe emptyList() // the voice's own end is not the owner's silence (Codex audit)
-        desk.on(VoiceEvent.SpeechStopped); go(); replies shouldBe listOf("a" to "Done.")
+    /** The voice's own end is not the owner's silence (Codex audit), and the owner's silence is not yet "nothing new was asked" (Codex review). */
+    @Test fun aResultWaitsUntilTheOwnersWordsAreDealtWith() = rig {
+        heard("x"); call("a"); step(); desk.on(VoiceEvent.SpeechStarted); settle("Done."); step(); replies shouldBe emptyList()
+        desk.on(VoiceEvent.SpeechDone); step(); replies shouldBe emptyList()
+        desk.on(VoiceEvent.SpeechStopped); step(); replies shouldBe emptyList()
+        desk.on(VoiceEvent.SpeechDone); step(); replies shouldBe listOf("a" to "Done.")
+    }
+    @Test fun aResultIsNotHeldForeverByALostEvent() = rig {
+        heard("x"); call("a"); step(); desk.on(VoiceEvent.SpeechStarted); desk.on(VoiceEvent.SpeechStopped); settle("Done."); go(); replies shouldBe listOf("a" to "Done.")
+        heard("y"); call("b"); step(); desk.on(VoiceEvent.SpeechStarted); settle("More."); jobs.single().complete(Unit); go(); replies.last() shouldBe ("b" to "More.")
+    }
+    /** Codex review: the work ended while the owner was correcting it. */
+    @Test fun aCorrectionSpokenWhileTheResultArrivedReplacesIt() = rig {
+        heard("coffee"); call("a"); step(); desk.on(VoiceEvent.SpeechStarted); settle("Coffee place"); desk.on(VoiceEvent.SpeechStopped); step()
+        heard("no, tea"); call("b"); desk.on(VoiceEvent.SpeechDone); step(); replies shouldBe listOf("a" to VoiceDesk.MERGED)
+        settle("Tea place"); jobs.single().complete(Unit); go(); replies.last() shouldBe ("b" to "Tea place")
+    }
+    @Test fun everyItemHasToBeCompleteBeforeItGoesOver() = rig {
+        heard("", "1", final = false); heard("", "2", final = false); call("a"); heard("play", "1"); step(); asked shouldBe emptyList()
+        heard("jazz", "2"); step(); asked shouldBe listOf("start:play jazz")
+    }
+    /** Codex review: pieces went over when the wait was up; the complete item that came later must not repeat them. */
+    @Test fun wordsThatWentOverAreNotSentAgain() = rig {
+        heard("play jazz", "i", final = false); call("a"); scope.advanceTimeBy(3_001); heard("play jazz now", "i"); step(); heard("tea", "j"); call("b"); step()
+        asked shouldBe listOf("start:play jazz", "more:now tea")
+    }
+    /** Codex review: Home went on in the same session; its answer must not be spoken as this call's. */
+    @Test fun anAnswerToWordsTypedOnThePhoneIsNotSpoken() = rig {
+        heard("coffee"); call("a"); step(); typed = "and what about Anna's letter"; settle("Private answer"); go()
+        replies shouldBe listOf("a" to VoiceDesk.TAKEN_OVER)
     }
     /** Held while talking, then a newer request came: the old result is dropped, not spoken for the new call. */
     @Test fun aHeldResultIsDroppedByANewerRequest() = rig {
@@ -93,7 +119,7 @@ class VoiceDeskTest {
     }
     @Test fun aFailedHandOverSaysSo() = runTest {
         val replies = mutableListOf<String>()
-        val desk = VoiceDesk(this, { error("store down") }, { _, _ -> Job() }, { null }, { _, t -> replies += t })
+        val desk = VoiceDesk(this, { error("store down") }, { _, _ -> Job() }, { null }, { null }, { _, t -> replies += t })
         desk.on(VoiceEvent.Heard("i", "x", true)); desk.on(VoiceEvent.HandOver("a")); advanceUntilIdle()
         replies shouldBe listOf(VoiceDesk.FAILED); desk.close()
     }
@@ -102,7 +128,7 @@ class VoiceDeskTest {
         val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default)
         repeat(200) {
             val asked = CompletableDeferred<String>()
-            val desk = VoiceDesk(scope, { t -> asked.complete(t); "s" }, { _, _ -> Job() }, { null }, { _, _ -> }, holdMs = 10_000)
+            val desk = VoiceDesk(scope, { t -> asked.complete(t); "s" }, { _, _ -> Job() }, { null }, { null }, { _, _ -> }, holdMs = 10_000)
             repeat(20) { i -> desk.on(VoiceEvent.Heard("$i", "$i", true)) }; desk.on(VoiceEvent.HandOver("a"))
             kotlinx.coroutines.withTimeout(5_000) { asked.await() } shouldBe (0..19).joinToString(" ")
             desk.close()

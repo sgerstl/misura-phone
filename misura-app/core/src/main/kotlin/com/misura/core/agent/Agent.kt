@@ -205,9 +205,10 @@ class Agent(
     fun followUp(sessionId: String, text: String, lookingAt: Looking? = null, deny: Set<String> = emptySet()): Job {
         val q = queues[sessionId]
         // Only when no other task is in the same tool right now: the tool could not tell whose words they are (Codex P1).
-        // Words that may not use some tools never join a turn that may (its remaining steps would run unlimited): they stop it instead.
+        // Words join a running turn only under the same limit: otherwise they stop it and start their own (limited words must not run unlimited,
+        // and the owner's plain words must not stay limited).
         if (q != null && synchronized(steering) { val t = q.tool
-                (t != null && q.deny.containsAll(deny) && queues.values.none { it !== q && it.tool === t } && t.steer(text)).also { if (it) q.said += text } }) {
+                (t != null && q.deny == deny && queues.values.none { it !== q && it.tool === t } && t.steer(text)).also { if (it) q.said += text } }) {
             onStep("session $sessionId user words (${text.length} chars) taken by the running step")
             return CompletableDeferred(Unit)
         }
@@ -338,7 +339,9 @@ class Agent(
         // Only the words: said while a step worked, they share a turn with that step's results, which must not be sent twice (Codex P2).
         val texts = (last.content["parts"] as JsonArray).filter { (it as? JsonObject)?.containsKey("text") == true }
         // The same words keep the same origin: a saved prompt tried again is still not the owner's words (legacy null stays null).
-        turn(sessionId, buildJsonObject { put("role", "user"); put("parts", JsonArray(texts)) }, last.origin)
+        turn(sessionId, buildJsonObject { put("role", "user"); put("parts", JsonArray(texts)) }, last.origin,
+            // The owner's words keep the limit they were said under (Codex P1); a routine's retry tap gives every tool, as before.
+            if (last.origin == TurnOrigin.OWNER) last.deny else emptySet())
     }
 
     /** At app start: a turn the process died in can't resume; it says so. (Old Places content is hidden at render time, not here.) */
@@ -360,7 +363,7 @@ class Agent(
     private suspend fun turn(id: String, content: JsonObject, origin: TurnOrigin?, deny: Set<String> = emptySet(), direct: (suspend (String, Int) -> Unit)? = null) {
         if (queues[id]?.stopping == true) return
         store.load(id)?.let { store.save(it.copy(status = SessionStatus.THINKING, dismissedAt = null)) } ?: return
-        store.append(id, Turn("user", content, origin))
+        store.append(id, Turn("user", content, origin, deny))
         val chars = (content["parts"] as? JsonArray).orEmpty().sumOf { ((it as? JsonObject)?.get("text") as? JsonPrimitive)?.content?.length ?: 0 }
         val turnNo = turnNumber(store.turns(id))
         onStep("session $id user turn ($chars chars)") // never the text itself: logs end up in bug reports
@@ -412,9 +415,9 @@ class Agent(
         }
     }
 
-    /** Words a running step took ([followUp]): the owner's own, so [TurnOrigin.OWNER]. */
+    /** Words a running step took ([followUp]): the owner's own, so [TurnOrigin.OWNER], under the turn's own limit. */
     private suspend fun appendSteering(id: String, words: List<String>, content: JsonObject) {
-        store.append(id, Turn("user", content, TurnOrigin.OWNER))
+        store.append(id, Turn("user", content, TurnOrigin.OWNER, queues[id]?.let { q -> synchronized(steering) { q.deny } }.orEmpty()))
         queues[id]?.let { q -> synchronized(steering) { q.said.subList(0, words.size).clear() } }
     }
 

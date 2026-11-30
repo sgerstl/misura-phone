@@ -38,7 +38,7 @@ class VoiceRouteTest {
         private fun tool(n: String) = object : Tool { override val spec = ToolSpec(n, n, JsonObject(emptyMap())); override suspend fun run(args: JsonObject): JsonObject { ran += n; return JsonObject(emptyMap()) }
             override fun label(args: JsonObject) = n; override fun summary(result: JsonObject): String? = null }
         private lateinit var agent: Agent
-        val work = VoiceWork(scope, { agent }, store::load)
+        val work = VoiceWork(scope, { agent }, store::load, store::turns)
         init { agent = Agent(store, brain, listOf(tool("look"), tool("remember"), tool("routine"), tool("shortcut")), { 0 }, scope, onSettled = work.joined { others += it.id }) }
         val link = VoiceLink(OpenAiVoice("k"), object : VoiceOut { override fun play(itemId: String, pcm: ByteArray) { played += itemId }; override fun interrupt() = cuts }, { reply -> work.open(reply) }, { ends += it })
         init { link.opened(object : VoiceSocket { override fun send(text: String): Boolean { sent += text; return true }; override fun close() { sent += "CLOSE" } }) }

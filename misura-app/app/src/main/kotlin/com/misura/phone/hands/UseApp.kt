@@ -415,7 +415,7 @@ class UseApp(
         var s = use?.s ?: runCatching { hidden.open(W, H, DPI) }.getOrNull()?.also { opened++ } ?: run { synchronized(lock) { if (added === heard) added = null }; return err("no hidden screen (Shizuku not running?)") }
         var keep: Parked? = null // set on the two exits that keep the screen open
         try {
-            if (use != null) log("use_app $pkg: resumed kind=${use.kind} age_ms=${use.ageMs}")
+            if (use != null) { runCatching { hidden.again(s) }; log("use_app $pkg: resumed kind=${use.kind} age_ms=${use.ageMs}") }
             else {
                 runCatching { hidden.allowNotifications(pkg) }
                 if (!hidden.launch(s, pkg)) return err("could not open $pkg. Installed apps: ${hidden.launchable().joinToString()}")

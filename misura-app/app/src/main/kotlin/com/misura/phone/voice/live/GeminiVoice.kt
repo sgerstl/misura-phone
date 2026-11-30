@@ -19,6 +19,12 @@ internal class GeminiVoice(private val token: () -> String, private val project:
     override fun headers() = mapOf("Authorization" to "Bearer ${token()}", "x-goog-user-project" to project)
     private var item = 0
     private val words = StringBuilder()
+    private var speaking = false
+    private var cut = false
+    /** The server tells no start or end of the owner's speech: the first transcript piece or an interruption starts it, the voice's own move ends it.
+     *  Words not yet transcribed while the voice is silent stay unseen (limit). */
+    private fun started() = if (speaking) emptyList() else { speaking = true; listOf(VoiceEvent.SpeechStarted) }
+    private fun stopped() = if (!speaking) emptyList() else { speaking = false; listOf(VoiceEvent.SpeechStopped) }
 
     override fun setup() = buildJsonObject {
         putJsonObject("setup") {
@@ -54,15 +60,17 @@ internal class GeminiVoice(private val token: () -> String, private val project:
     override fun parse(message: String) = readVoice(message) { m -> buildList {
         if ("setupComplete" in m) add(VoiceEvent.Ready)
         m.obj("serverContent")?.let { s ->
-            s.obj("inputTranscription")?.str("text")?.let { words.append(it); add(VoiceEvent.Heard("g$item", it, false)) }
-            if (s.flag("interrupted")) add(VoiceEvent.Interrupted)
+            s.obj("inputTranscription")?.str("text")?.let { addAll(started()); words.append(it); add(VoiceEvent.Heard("g$item", it, false)) }
+            if (s.flag("interrupted")) { cut = true; addAll(started()); add(VoiceEvent.Interrupted) }
             s.obj("modelTurn")?.arr("parts").orEmpty().forEach { p ->
-                (p as? JsonObject)?.obj("inlineData")?.str("data")?.let { add(VoiceEvent.Audio("g", unb64(it))) }
+                (p as? JsonObject)?.obj("inlineData")?.str("data")?.let { cut = false; add(VoiceEvent.Audio("g", unb64(it))) }
             }
-            if (s.flag("turnComplete")) { addAll(closeWords()); add(VoiceEvent.SpeechDone) }
+            // The end of a turn that was cut short is not an answer to the words that cut it.
+            if (s.flag("turnComplete")) { if (cut) cut = false else { addAll(closeWords()); addAll(stopped()); add(VoiceEvent.SpeechDone) } }
         }
         m.obj("toolCall")?.arr("functionCalls")?.mapNotNull { it as? JsonObject }?.filter { it.str("name") == DO_WORK }?.mapNotNull { it.str("id") }?.takeIf { it.isNotEmpty() }?.let { ids ->
-            addAll(closeWords()); ids.forEach { add(VoiceEvent.HandOver(it)) }
+            cut = false
+            addAll(closeWords()); addAll(stopped()); ids.forEach { add(VoiceEvent.HandOver(it)) }
         }
         m.obj("toolCallCancellation")?.arr("ids")?.let { ids -> add(VoiceEvent.Cancelled(ids.mapNotNull { (it as? kotlinx.serialization.json.JsonPrimitive)?.content })) }
     } }

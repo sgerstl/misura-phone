@@ -37,7 +37,7 @@ object MisuraGraph {
     lateinit var router: Router; private set
     lateinit var agent: Agent; private set
     /** The realtime voice's way to the agent (debug builds declare the service). */
-    internal val voice = com.misura.phone.voice.live.VoiceWork(scope, { agent }, { sessions.load(it) })
+    internal val voice = com.misura.phone.voice.live.VoiceWork(scope, { agent }, { sessions.load(it) }, { sessions.turns(it) })
     /** Kept Home shortcuts: one store, shared by the shortcut tool and Home. */
     lateinit var shortcuts: com.misura.phone.shortcut.ShortcutStore; private set
     /** The one owner of every shortcut mutation (store write + pins). */

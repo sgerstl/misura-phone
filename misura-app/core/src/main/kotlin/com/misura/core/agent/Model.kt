@@ -43,7 +43,9 @@ fun Session.upgraded(): Session {
 enum class TurnOrigin { OWNER, SHORTCUT, ROUTINE, DEBUG, APP }
 
 /** One Gemini `Content` object, kept verbatim (thoughtSignature included). [origin]: see [TurnOrigin]; null on model turns, tool responses and turns stored before it existed. */
-@Serializable data class Turn(val role: String, val content: JsonObject, val origin: TurnOrigin? = null)
+@Serializable data class Turn(val role: String, val content: JsonObject, val origin: TurnOrigin? = null,
+    /** Tools the turn these words began may not use (said by voice); kept so trying the same words again is limited the same way. */
+    val deny: Set<String> = emptySet())
 
 data class ToolSpec(val name: String, val description: String, val parameters: JsonObject)
 /** [id] is the model's own call id; null when the model gave none (then none goes back on the wire). */

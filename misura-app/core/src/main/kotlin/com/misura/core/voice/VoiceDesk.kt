@@ -40,6 +40,8 @@ class VoiceDesk(
     /** Says these words to the session; the job ends when the turn they began has ended (at once when a running step took them). */
     private val followUp: suspend (String, String) -> Job,
     private val load: suspend (String) -> Session?,
+    /** The owner's latest words in that session, wherever they were said. */
+    private val latestWords: suspend (String) -> String?,
     /** The tool's result back to the voice. */
     private val reply: (callId: String, text: String) -> Unit,
     /** How long a hand-over waits for the owner's words: the transcript may come after the tool call. */
@@ -58,6 +60,12 @@ class VoiceDesk(
     val busy get() = waiting != null
     private var jobs = 0
     private var talking = false
+    /** The owner just stopped: what they said may be a correction on its way, so a result waits until the voice has dealt with it. */
+    private var settling = false
+    private var speech = 0
+    private var last = ""
+    /** Pieces that went over before their item was complete: what still comes for that item must not go over twice. */
+    private val sent = HashMap<String, String>()
     private var ready: String? = null
 
     fun on(e: VoiceEvent) { work.trySend { take(e) } }
@@ -69,13 +77,16 @@ class VoiceDesk(
 
     private suspend fun take(e: VoiceEvent) {
         when (e) {
-            is VoiceEvent.SpeechStarted -> talking = true
-            is VoiceEvent.SpeechStopped -> { talking = false; flush() }
+            // A start without a stop (noise, a lost event) must not hold a result for good.
+            is VoiceEvent.SpeechStarted -> { talking = true; settling = false; val n = ++speech; scope.launch { delay(TALK_MAX_MS); work.trySend { if (speech == n) { talking = false; settling = false; flush() } } } }
+            is VoiceEvent.SpeechStopped -> if (talking) { talking = false; settling = true; val n = speech; scope.launch { delay(SETTLE_MS); work.trySend { if (speech == n && settling) { settling = false; flush() } } } }
+            is VoiceEvent.SpeechDone -> if (!talking && settling) { settling = false; flush() }
             is VoiceEvent.Heard -> {
                 val b = heard.getOrPut(e.itemId) { StringBuilder() }
-                if (e.final) { b.setLength(0); open -= e.itemId } else open += e.itemId
-                b.append(e.text)
-                if (e.final) held?.let { handOver(it) }
+                if (e.final) { b.setLength(0); open -= e.itemId; b.append(sent.remove(e.itemId)?.let { e.text.trim().removePrefix(it) } ?: e.text) }
+                else { open += e.itemId; b.append(e.text) }
+                // Every item has to be complete: a first final must not send a second one half said.
+                if (e.final && open.isEmpty() && words().isNotEmpty()) held?.let { handOver(it) }
             }
             is VoiceEvent.HandOver -> {
                 waiting?.let { old -> reply(old, MERGED) }
@@ -93,9 +104,12 @@ class VoiceDesk(
 
     private suspend fun handOver(call: String) {
         held = null
-        val text = words(); heard.clear(); open.clear()
+        val text = words()
+        for (id in open) sent[id] = (sent[id].orEmpty() + heard[id]?.toString().orEmpty()).trim()
+        heard.clear(); open.clear()
         if (text.isEmpty()) { onStep("hand-over without words"); if (waiting == call) waiting = null; reply(call, NO_WORDS); return }
         onStep("hand-over (${text.length} chars)")
+        last = text
         val id = session
         try {
             if (id == null) { jobs++; try { session = start(text) } finally { jobs-- } ; look() }
@@ -110,13 +124,14 @@ class VoiceDesk(
         if (held != null || jobs > 0) return
         val s = load(session ?: return) ?: return
         if (s.status == SessionStatus.THINKING) return
-        ready = spoken(s)
+        // The owner went on from the phone in this session: that answer is theirs there, not this call's.
+        ready = if (latestWords(s.id)?.trim()?.endsWith(last) == false) TAKEN_OVER else spoken(s)
         flush()
     }
 
     private fun flush() {
         val text = ready ?: return
-        if (talking) return
+        if (talking || settling) return
         val call = waiting ?: return
         waiting = null; ready = null
         onStep("result to the voice (${text.length} chars)")
@@ -127,6 +142,9 @@ class VoiceDesk(
         const val MERGED = "Taken together with the newer request; say nothing about it."
         const val NO_WORDS = "Nothing was understood. Ask them to say it again."
         const val FAILED = "That could not be handed over. Say so."
+        const val TAKEN_OVER = "They went on with this on the phone; the answer is there."
+        private const val SETTLE_MS = 5_000L
+        private const val TALK_MAX_MS = 30_000L
         const val NEEDS_OK = "It is waiting for your OK on the phone."
 
         /** What the voice is told a session came to. Code says it from what is on the card; nothing is added. */
