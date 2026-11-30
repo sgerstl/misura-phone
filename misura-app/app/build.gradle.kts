@@ -36,6 +36,7 @@ dependencies {
     implementation(libs.compose.ui)
     implementation(libs.compose.material3)
     implementation(libs.maplibre)
+    implementation(libs.okhttp) // voice socket; already in the app through MapLibre
     implementation(libs.serialization.json)
     implementation(libs.coroutines.android)
     implementation(libs.room.runtime)
