@@ -108,4 +108,33 @@ class HiddenScreenTest {
         const val TEST_PKG = "com.misura.testapp"
         const val SERVICE_PROC = "com.misura.phone:shell"
     }
+
+    /** The phone is locked with a PIN and dark (a voice conversation from the pocket): the app on the hidden screen can be read, and the lock stays. */
+    @Test fun readsAnAppBehindALockedDarkScreen(): Unit = runBlocking {
+        // The default UiAutomation would switch Misura's accessibility off, and reading goes through it.
+        fun shell(cmd: String) = inst.getUiAutomation(android.app.UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES).executeShellCommand(cmd)
+            .use { android.os.ParcelFileDescriptor.AutoCloseInputStream(it).bufferedReader().readText() }
+        if (!ScreenReader.connected()) { shell("settings put secure enabled_accessibility_services null"); delay(300); shell("settings put secure enabled_accessibility_services com.misura.phone/com.misura.phone.hidden.MisuraAccessibility"); shell("settings put secure accessibility_enabled 1") }
+        repeat(50) { if (!ScreenReader.connected()) delay(100) }
+        check(ScreenReader.connected()) { "accessibility service not connected" }
+        val keyguard = ctx.getSystemService(android.app.KeyguardManager::class.java); val power = ctx.getSystemService(android.os.PowerManager::class.java)
+        val before = ScreenHold.wanted
+        shell("locksettings set-pin 4711")
+        try {
+            shell("input keyevent KEYCODE_SLEEP")
+            repeat(50) { if (power.isInteractive || !keyguard.isDeviceLocked) delay(200) }
+            power.isInteractive shouldBe false; keyguard.isDeviceLocked shouldBe true
+            ScreenHold.wanted = { true }
+            val s = open()
+            screen.launch(s, "com.misura.testapp") shouldBe true
+            var root: UiNode? = null
+            repeat(40) { if (root == null) { root = ScreenReader.read(s); if (root == null) delay(250) } }
+            (root != null) shouldBe true
+            keyguard.isDeviceLocked shouldBe true
+            screen.close(s)
+        } finally {
+            ScreenHold.wanted = before
+            shell("locksettings clear --old 4711"); shell("input keyevent KEYCODE_WAKEUP"); shell("wm dismiss-keyguard")
+        }
+    }
 }
