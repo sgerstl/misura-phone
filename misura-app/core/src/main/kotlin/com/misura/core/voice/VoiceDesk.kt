@@ -1,0 +1,144 @@
+package com.misura.core.voice
+
+import com.misura.core.agent.Say
+import com.misura.core.agent.Session
+import com.misura.core.agent.SessionStatus
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.channels.Channel
+
+/** What a realtime voice reports, whichever provider speaks it. */
+sealed interface VoiceEvent {
+    data object Ready : VoiceEvent
+    /** The owner began / stopped talking, as far as the provider says. */
+    data object SpeechStarted : VoiceEvent
+    data object SpeechStopped : VoiceEvent
+    /** The provider dropped what the voice was saying (talked over): playback stops, work does not. */
+    data object Interrupted : VoiceEvent
+    /** The owner's transcribed words. [final] = this item is complete; a provider without finals sends pieces. */
+    data class Heard(val itemId: String, val text: String, val final: Boolean) : VoiceEvent
+    class Audio(val itemId: String, val pcm: ByteArray) : VoiceEvent
+    /** The voice finished a turn of its own. Says nothing about whether the owner is quiet. */
+    data object SpeechDone : VoiceEvent
+    /** The voice called its one tool. */
+    data class HandOver(val callId: String) : VoiceEvent
+    data class Cancelled(val callIds: List<String>) : VoiceEvent
+    data class Failed(val code: String) : VoiceEvent
+}
+
+/**
+ * The one door between a realtime voice and the Agent. The voice only says "hand this over"; what goes to the Agent is the owner's own
+ * transcribed words since the last hand-over, never the voice model's wording. The Agent and its session own the work: this keeps no
+ * history, approves nothing and cancels nothing. Closing it leaves running work to its card.
+ */
+class VoiceDesk(
+    private val scope: CoroutineScope,
+    /** Opens a session with these words and returns its id. */
+    private val start: suspend (String) -> String,
+    /** Says these words to the session; the job ends when the turn they began has ended (at once when a running step took them). */
+    private val followUp: suspend (String, String) -> Job,
+    private val load: suspend (String) -> Session?,
+    /** The tool's result back to the voice. */
+    private val reply: (callId: String, text: String) -> Unit,
+    /** How long a hand-over waits for the owner's words: the transcript may come after the tool call. */
+    private val holdMs: Long = 3_000,
+    /** Counts and states only, never words. */
+    private val onStep: (String) -> Unit = {},
+) {
+    @Volatile private var closed = false
+    /** Everything runs one at a time in the order it came: a tool call must never overtake the words it is about. */
+    private val work = Channel<suspend () -> Unit>(Channel.UNLIMITED)
+    init { scope.launch { for (w in work) if (!closed) w() } }
+    private val heard = LinkedHashMap<String, StringBuilder>()
+    private val open = mutableSetOf<String>()
+    private var session: String? = null
+    private var waiting: String? = null
+    private var jobs = 0
+    private var talking = false
+    private var ready: String? = null
+
+    fun on(e: VoiceEvent) { work.trySend { take(e) } }
+
+    /** Every settled session of the app passes here; only this conversation's own counts. */
+    fun settled(s: Session) { work.trySend { if (s.id == session) look() } }
+
+    fun close() { closed = true; work.close() }
+
+    private suspend fun take(e: VoiceEvent) {
+        when (e) {
+            is VoiceEvent.SpeechStarted -> talking = true
+            is VoiceEvent.SpeechStopped -> { talking = false; flush() }
+            is VoiceEvent.Heard -> {
+                val b = heard.getOrPut(e.itemId) { StringBuilder() }
+                if (e.final) { b.setLength(0); open -= e.itemId } else open += e.itemId
+                b.append(e.text)
+                if (e.final) held?.let { handOver(it) }
+            }
+            is VoiceEvent.HandOver -> {
+                waiting?.let { old -> reply(old, MERGED) }
+                waiting = e.callId; ready = null
+                if (words().isNotEmpty() && open.isEmpty()) handOver(e.callId)
+                else { held = e.callId; scope.launch { delay(holdMs); work.trySend { if (held == e.callId) handOver(e.callId) } } }
+            }
+            is VoiceEvent.Cancelled -> if (waiting in e.callIds) { waiting = null; ready = null; held = null }
+            else -> Unit
+        }
+    }
+
+    private var held: String? = null
+    private fun words() = heard.values.joinToString(" ") { it.toString().trim() }.trim()
+
+    private suspend fun handOver(call: String) {
+        held = null
+        val text = words(); heard.clear(); open.clear()
+        if (text.isEmpty()) { onStep("hand-over without words"); if (waiting == call) waiting = null; reply(call, NO_WORDS); return }
+        onStep("hand-over (${text.length} chars)")
+        val id = session
+        try {
+            if (id == null) { jobs++; try { session = start(text) } finally { jobs-- } ; look() }
+            else { val job = followUp(id, text); jobs++; scope.launch { job.join(); work.trySend { jobs--; look() } } }
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (e: Exception) { onStep("hand-over failed ${e.javaClass.simpleName}"); if (waiting == call) waiting = null; reply(call, FAILED) }
+    }
+
+    /** A turn ended somewhere: speak only when nothing newer is still on its way, so an older turn's result never answers a newer request. */
+    private suspend fun look() {
+        val call = waiting ?: return
+        if (held != null || jobs > 0) return
+        val s = load(session ?: return) ?: return
+        if (s.status == SessionStatus.THINKING) return
+        ready = spoken(s)
+        flush()
+    }
+
+    private fun flush() {
+        val text = ready ?: return
+        if (talking) return
+        val call = waiting ?: return
+        waiting = null; ready = null
+        onStep("result to the voice (${text.length} chars)")
+        reply(call, text)
+    }
+
+    companion object {
+        const val MERGED = "Taken together with the newer request; say nothing about it."
+        const val NO_WORDS = "Nothing was understood. Ask them to say it again."
+        const val FAILED = "That could not be handed over. Say so."
+        const val NEEDS_OK = "It is waiting for your OK on the phone."
+
+        /** What the voice is told a session came to. Code says it from what is on the card; nothing is added. */
+        fun spoken(s: Session): String {
+            val found = s.places?.placeIds?.size?.takeIf { it > 0 }?.let { "$it ${if (it == 1) "place" else "places"} on the phone's card." }
+                ?: s.items?.itemIds?.size?.takeIf { it > 0 }?.let { "$it ${if (it == 1) "thing" else "things"} on the phone's card." }
+            return when (val say = s.say) {
+                is Say.Answer -> listOfNotNull(say.line.trim().takeIf { it.isNotEmpty() }, found).joinToString(" ").ifEmpty { "No result." }
+                is Say.Question -> if (say.gate != null) NEEDS_OK else (listOf(say.line) + if (say.choices.isEmpty()) emptyList() else listOf("Choices: " + say.choices.joinToString(", ") + ".")).joinToString(" ")
+                is Say.Approve -> NEEDS_OK
+                is Say.Problem -> say.line
+                null -> found ?: "No result."
+            }
+        }
+    }
+}
