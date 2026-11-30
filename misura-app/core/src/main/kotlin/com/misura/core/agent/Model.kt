@@ -99,6 +99,14 @@ interface Tool {
     val app: String? get() = null
     /** For a tool that works through whichever app the call names. */
     fun appFor(args: JsonObject): String? = app
+    /** This tool hands things over that nobody can confirm ([doneLine]): an answer in the same model reply was written before the outcome and is not shown. */
+    val handsOver: Boolean get() = false
+    /** Set when [result] handed something over that nobody can confirm: code says this line, the model never words it, and the same call is refused for the rest of the turn. */
+    fun doneLine(result: JsonObject): String? = null
+    /** What makes two calls the same hand-over, however the model wrote them. */
+    fun effectKey(args: JsonObject): String = args.toString()
+    /** The app that got it: unless the model said more is left, use_app on it is refused for the rest of the turn. */
+    fun effectApp(result: JsonObject): String? = null
     /** Acts only on the user's own word (it writes memory): refused once another tool brought outside text into the same turn. */
     val userOnly: Boolean get() = false
     /**
