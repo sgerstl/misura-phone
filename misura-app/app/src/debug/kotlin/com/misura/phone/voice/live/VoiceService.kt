@@ -231,10 +231,12 @@ class VoiceService : Service() {
             val t = AudioTrack.Builder().setAudioAttributes(attrs).setTransferMode(AudioTrack.MODE_STATIC).setBufferSizeInBytes(pcm.size * 2)
                 .setAudioFormat(AudioFormat.Builder().setSampleRate(VOICE_RATE).setEncoding(AudioFormat.ENCODING_PCM_16BIT).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build()).build()
             t.preferredDevice = device; t.setVolume(0f)
-            t.addOnRoutingChangedListener({ r -> runCatching { if (r.routedDevice?.type !in types) t.setVolume(0f) } }, main)
+            // Loud only while Android says it is on the headphones: the music route reports its device late (1 Dec: still unrouted at 60 ms).
+            val loud = { runCatching { t.setVolume(if (t.routedDevice?.type in types) 1f else 0f) } }
+            t.addOnRoutingChangedListener({ _ -> loud() }, main)
             t.write(pcm, 0, pcm.size); t.play()
-            main.postDelayed({ runCatching { if (t.routedDevice?.type in types) t.setVolume(1f) } }, 60)
-            main.postDelayed({ t.release() }, 1_000)
+            main.postDelayed({ loud() }, 60)
+            main.postDelayed({ t.release() }, if (onLink) 1_000L else 1_600L) // the music route adds ~0.5 s of latency
         }
     }
 
@@ -255,7 +257,7 @@ class VoiceService : Service() {
         focus?.let { audio.abandonAudioFocusRequest(it) }; focus = null
         val r = run
         // After the end tone has played and been released (onDestroy drops pending callbacks).
-        main.postDelayed({ if (r == run && !active && !waiting) { if (wake.isHeld) wake.release(); stopSelf() } }, 2_000)
+        main.postDelayed({ if (r == run && !active && !waiting) { if (wake.isHeld) wake.release(); stopSelf() } }, 2_600)
     }
 
     override fun onDestroy() {
