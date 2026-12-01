@@ -78,7 +78,11 @@ Notes and learned notes stay separate: a note is what he said; a learned note is
 - So the note writer needs the conversation, **both sides**: today `VoiceDesk` only hands the Agent the owner's speech, and the voice model's replies never reach it. v1 keeps a rolling transcript of the voice session (owner + voice replies, labelled) and gives it to the `note` call. Ideas the voice suggested may end up in a note when he asks for that; that is fine because notes are not facts: they never feed `remember` or the provenance path.
 - Tool `note` (owner turns only, allowed in voice): `add`, `find`, `edit`, `delete`. Misura reads the saved note back ("Noted: …") so he can correct it on the spot ("no, make it about X"); "delete that" removes it.
 - If it cannot tell which point he means, it asks one short question instead of guessing.
-- Screen: a Notes view reachable from Home (newest first, project tag shown, tap to edit, delete). Look per the design system; mockup first (`docs/design/flow-mockup.html` styles).
+- Screen (owner approved the pattern 1 Dec; mockup `misura-venture/plans/memory-2026-12-01/notes-mockup.html`): a "Notes ›" link next to "Earlier ›" on Home. The Notes screen reuses the native Earlier screen's parts (nav line, list lines, the same swipe-to-delete as Earlier/Home task lines), not new components.
+  - List: newest first, each note as plain text with project tag and origin underneath; tap opens it, editable in place (Save / Delete).
+  - Many notes: section labels by time (Today, Yesterday, This week, Earlier), so a long list stays readable.
+  - Search: on the Notes screen the bottom field becomes "Search notes" (like the existing "Search apps" mode), matching text and project tag ("Hula" shows every Hula note).
+  - Empty state: one plain line on how to add one ("Say or type: make a note of …").
 - Export: Markdown (one file per note, frontmatter = the record fields) through Android's share sheet.
 
 ### 3. Getting memory into a turn
