@@ -222,12 +222,15 @@ class VoiceService : Service() {
     private fun tone(from: Double, to: Double, onLink: Boolean = true) {
         val types = if (onLink) setOf(AudioDeviceInfo.TYPE_BLUETOOTH_SCO) else setOf(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, AudioDeviceInfo.TYPE_BLE_HEADSET)
         val device = audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS).firstOrNull { it.type in types } ?: return
-        val n = VOICE_RATE * 3 / 10; val lead = VOICE_RATE / 10
+        // On the music route a longer lead: headphones swallow the first moment while that route comes back.
+        val n = VOICE_RATE * 3 / 10; val lead = if (onLink) VOICE_RATE / 10 else VOICE_RATE * 4 / 10
         val pcm = ShortArray(n + lead)
         var phase = 0.0
         for (i in 0 until n) { phase += 2 * PI * (from + (to - from) * i / n) / VOICE_RATE; pcm[lead + i] = (6000 * sin(phase) * min(1.0, min(i, n - i) / 80.0)).toInt().toShort() }
         runCatching {
-            val attrs = if (onLink) HeadsetOut.ATTRS else android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_ASSISTANCE_SONIFICATION).build()
+            // The assistant's own sound, not a system sound: a phone on silent mutes system sounds (1 Dec: tone played, ringer stream muted).
+            val attrs = if (onLink) HeadsetOut.ATTRS else android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_ASSISTANT)
+                .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION).build()
             val t = AudioTrack.Builder().setAudioAttributes(attrs).setTransferMode(AudioTrack.MODE_STATIC).setBufferSizeInBytes(pcm.size * 2)
                 .setAudioFormat(AudioFormat.Builder().setSampleRate(VOICE_RATE).setEncoding(AudioFormat.ENCODING_PCM_16BIT).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build()).build()
             t.preferredDevice = device; t.setVolume(0f)
