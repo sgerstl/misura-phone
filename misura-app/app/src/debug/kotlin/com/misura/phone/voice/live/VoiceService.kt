@@ -215,28 +215,47 @@ class VoiceService : Service() {
     }
 
     /** A short tone in the headset, never elsewhere: silent unless Android routed it there. */
-    private fun tone(from: Double, to: Double) {
-        val device = audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS).firstOrNull { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO } ?: return
+    /**
+     * A short tone in the headphones, never elsewhere: silent unless Android routed it there. On the headset link (SCO) while it is open,
+     * else on the headphones' music route (the link is already closed when the owner's click ends the conversation).
+     */
+    private fun tone(from: Double, to: Double, onLink: Boolean = true) {
+        val types = if (onLink) setOf(AudioDeviceInfo.TYPE_BLUETOOTH_SCO) else setOf(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, AudioDeviceInfo.TYPE_BLE_HEADSET)
+        val device = audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS).firstOrNull { it.type in types } ?: return
         val n = VOICE_RATE * 3 / 10; val lead = VOICE_RATE / 10
         val pcm = ShortArray(n + lead)
         var phase = 0.0
         for (i in 0 until n) { phase += 2 * PI * (from + (to - from) * i / n) / VOICE_RATE; pcm[lead + i] = (6000 * sin(phase) * min(1.0, min(i, n - i) / 80.0)).toInt().toShort() }
         runCatching {
-            val t = AudioTrack.Builder().setAudioAttributes(HeadsetOut.ATTRS).setTransferMode(AudioTrack.MODE_STATIC).setBufferSizeInBytes(pcm.size * 2)
+            val attrs = if (onLink) HeadsetOut.ATTRS else android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_ASSISTANCE_SONIFICATION).build()
+            val t = AudioTrack.Builder().setAudioAttributes(attrs).setTransferMode(AudioTrack.MODE_STATIC).setBufferSizeInBytes(pcm.size * 2)
                 .setAudioFormat(AudioFormat.Builder().setSampleRate(VOICE_RATE).setEncoding(AudioFormat.ENCODING_PCM_16BIT).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build()).build()
-            t.preferredDevice = device; t.setVolume(0f); HeadsetOut.muteOffHeadset(t); t.write(pcm, 0, pcm.size); t.play()
-            main.postDelayed({ runCatching { if (t.routedDevice?.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO) t.setVolume(1f) } }, 60)
+            t.preferredDevice = device; t.setVolume(0f)
+            t.addOnRoutingChangedListener({ r -> runCatching { if (r.routedDevice?.type !in types) t.setVolume(0f) } }, main)
+            t.write(pcm, 0, pcm.size); t.play()
+            main.postDelayed({ runCatching { if (t.routedDevice?.type in types) t.setVolume(1f) } }, 60)
             main.postDelayed({ t.release() }, 1_000)
         }
     }
 
     private fun end(why: String) {
         log("conversation $run ended: $why")
+        val talked = active
         active = false; VoiceWork.running = false; waiting = false
-        runCatching { device?.let { headset?.stopVoiceRecognition(it) } }
+        // The falling tone mirrors the rising one at the start (owner, 1 Dec: no sound at the end). On the link while it is open, then the
+        // link closes; after the owner's click the link is gone, so on the music route once Android has switched back to it.
+        // Both delayed steps belong to this conversation only: a new one started meanwhile keeps its link and gets no tone (Codex P2).
+        val d = device; val ended = run
+        val mine = { ended == run && !active && !waiting }
+        if (talked && linked) { tone(1000.0, 500.0); main.postDelayed({ if (mine()) runCatching { d?.let { headset?.stopVoiceRecognition(it) } } }, 450) }
+        else {
+            runCatching { d?.let { headset?.stopVoiceRecognition(it) } }
+            if (talked) main.postDelayed({ if (mine()) tone(1000.0, 500.0, onLink = false) }, 700)
+        }
         focus?.let { audio.abandonAudioFocusRequest(it) }; focus = null
         val r = run
-        main.postDelayed({ if (r == run && !active && !waiting) { if (wake.isHeld) wake.release(); stopSelf() } }, 900)
+        // After the end tone has played and been released (onDestroy drops pending callbacks).
+        main.postDelayed({ if (r == run && !active && !waiting) { if (wake.isHeld) wake.release(); stopSelf() } }, 2_000)
     }
 
     override fun onDestroy() {

@@ -28,7 +28,7 @@ DEBUG_EXPORTED = {
     ("activity", ".nav.NavTermsActivity"): "android.permission.DUMP",
 }
 # Debug components nothing outside the app can reach.
-DEBUG_INTERNAL = {("service", ".voice.live.VoiceService"), ("provider", ".nav.PocketGuideInit")}
+DEBUG_INTERNAL = {("service", ".voice.live.VoiceService"), ("provider", ".nav.PocketGuideInit"), ("service", ".nav.NavFeedService")}
 
 # SHA-256 of NFKC/casefolded ASCII words joined by one space. Known values only;
 # this cannot discover arbitrary names or certify private Git history.

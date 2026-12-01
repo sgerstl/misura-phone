@@ -22,6 +22,7 @@
         <!-- Pocket navigation: Google's Navigation SDK. Key from local.properties (MISURA_NAV_KEY), never in git; empty = Maps takes over. -->
         <meta-data android:name="com.google.android.geo.API_KEY" android:value="${navKey}" />
         <provider android:name=".nav.PocketGuideInit" android:authorities="${applicationId}.pocketguide" android:exported="false" />
+        <service android:name=".nav.NavFeedService" android:exported="false" />
         <activity android:name=".nav.NavTermsActivity" android:exported="true" android:permission="android.permission.DUMP" android:label="Misura navigation terms" />
         <service android:name=".voice.live.VoiceService" android:exported="false" android:foregroundServiceType="microphone|mediaPlayback|location" />
     </application>

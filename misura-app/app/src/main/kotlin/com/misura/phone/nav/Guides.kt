@@ -9,4 +9,5 @@ object Guides : Guide {
     @Volatile var engine: Guide? = null
     override suspend fun start(place: PlaceFact, mode: String) = engine?.start(place, mode) ?: GuideStart.Unavailable("not in this build")
     override suspend fun stop() = engine?.stop() ?: false
+    override suspend fun status() = engine?.status()
 }

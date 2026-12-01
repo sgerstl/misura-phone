@@ -48,6 +48,8 @@ class DebugReceiver : BroadcastReceiver() {
                         "start" -> Log.i("MisuraNav", "start: " + com.misura.phone.nav.Guides.start(com.misura.core.agent.PlaceFact(i.getStringExtra("place").orEmpty(), i.getStringExtra("label") ?: "place",
                             lat = i.getStringExtra("lat")?.toDoubleOrNull(), lng = i.getStringExtra("lng")?.toDoubleOrNull()), i.getStringExtra("mode") ?: "walking"))
                         "stop" -> Log.i("MisuraNav", "stop: " + com.misura.phone.nav.Guides.stop())
+                        "say" -> com.misura.phone.nav.PocketGuide.instance?.say(i.getStringExtra("text") ?: "In 200 metres, turn right.")
+                        "status" -> Log.i("MisuraNav", "status: " + com.misura.phone.nav.Guides.status())
                         "at" -> Log.i("MisuraNav", "at: " + com.misura.phone.nav.PocketGuide.instance?.simulateAt(i.getStringExtra("lat")!!.toDouble(), i.getStringExtra("lng")!!.toDouble()))
                         "sim" -> kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { com.misura.phone.nav.PocketGuide.instance?.simulate(i.getStringExtra("speed")?.toFloatOrNull() ?: 5f) }
                         else -> Log.i("MisuraNav", "engine: " + (com.misura.phone.nav.Guides.engine != null))

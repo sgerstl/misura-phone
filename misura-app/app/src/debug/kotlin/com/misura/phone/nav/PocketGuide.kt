@@ -14,6 +14,8 @@ import com.google.android.libraries.navigation.Waypoint
 import com.misura.core.agent.Guide
 import com.misura.core.agent.GuideStart
 import com.misura.core.agent.PlaceFact
+import com.misura.core.agent.TurnNarrator
+import com.misura.core.agent.spokenDistance
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -21,14 +23,38 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
 
 /**
- * Turn-by-turn with Google's Navigation SDK, headless: no map, Google's own voice on the headphones, running in the SDK's own
- * foreground service after the conversation ends. The voice conversation pauses while it speaks (VoiceService audio focus).
+ * Turn-by-turn with Google's Navigation SDK, headless: no map, running in the SDK's own foreground service after the conversation ends.
+ * Misura says the turns itself (the SDK's step feed through [TurnNarrator] and [NavVoice]; Google's voice is off): Google's voice was
+ * silent while standing (1 Dec phone test) and the owner wants one voice. The conversation pauses while a turn is said (audio focus).
  */
 class PocketGuide(private val app: Application) : Guide {
     private var nav: Navigator? = null
     /** Main thread only. Every start and stop moves it on, so a start that finishes after a newer start or a stop does nothing (Codex P1). */
     private var gen = 0
-    private val arrived = Navigator.ArrivalListener { e: ArrivalEvent -> if (e.isFinalDestination) { log("arrived"); nav?.let { it.stopGuidance(); it.clearDestinations() } } }
+    private val voice by lazy { NavVoice(app) }
+    private var narrator: TurnNarrator? = null
+    private var going: String? = null
+    private var mode = "walking"
+    private var last: com.google.android.libraries.mapsplatform.turnbyturn.model.NavInfo? = null
+    private val arrived = Navigator.ArrivalListener { e: ArrivalEvent ->
+        if (e.isFinalDestination) { log("arrived"); val to = going; end(); to?.let { voice.say("You've arrived at $it.") } }
+    }
+
+    /** Main thread: the feed's handler. Speaks what the narrator says; keeps the latest for [status]. */
+    fun onNavInfo(info: com.google.android.libraries.mapsplatform.turnbyturn.model.NavInfo) {
+        last = info
+        if (info.navState != com.google.android.libraries.mapsplatform.turnbyturn.model.NavState.ENROUTE) return
+        // A new route may reuse step numbers: its turns are new, so the narrator starts over (Codex P2).
+        if (info.routeChanged && going != null) { voice.clear(); narrator = TurnNarrator.forMode(mode) }
+        val step = info.currentStep ?: return
+        narrator?.next(step.stepNumber ?: return, step.fullInstructionText.orEmpty(), info.distanceToCurrentStepMeters)?.let { voice.say(it) }
+    }
+
+    private fun end() {
+        nav?.let { it.stopGuidance(); it.clearDestinations(); runCatching { it.unregisterServiceForNavUpdates() } }
+        narrator = null; going = null; last = null
+        voice.clear()
+    }
 
     private fun key() = runCatching {
         app.packageManager.getApplicationInfo(app.packageName, PackageManager.GET_META_DATA).metaData?.getString("com.google.android.geo.API_KEY")
@@ -50,7 +76,7 @@ class PocketGuide(private val app: Application) : Guide {
         if (g != gen) return@withContext GuideStart.Failed("cancelled by a newer request")
         // Not set up (terms, key) falls back to Maps; anything else is a failure the owner hears about.
         if (n == null) return@withContext if (why == TERMS || why == KEY) GuideStart.Unavailable(why) else GuideStart.Failed(why ?: "navigation unavailable")
-        n.setAudioGuidance(Navigator.AudioGuidance.VOICE_ALERTS_AND_GUIDANCE or Navigator.AudioGuidance.BLUETOOTH_AUDIO)
+        n.setAudioGuidance(Navigator.AudioGuidance.SILENT)
         // Place ids only: a blank id, and on 7.9.1 even a lat/lng waypoint, comes back as NETWORK_ERROR (1 Dec, emulator and phone).
         val to = place.id.takeIf { it.isNotBlank() }?.let { id -> runCatching { Waypoint.builder().setPlaceIdString(id).setTitle(place.label).build() }.getOrNull() }
             ?: return@withContext GuideStart.Failed("this place has no Google place id")
@@ -62,8 +88,14 @@ class PocketGuide(private val app: Application) : Guide {
         log("route $status ($mode)")
         if (g != gen) return@withContext GuideStart.Failed("cancelled by a newer request")
         when (status) {
-            Navigator.RouteStatus.OK -> { n.startGuidance(); if (n.isGuidanceRunning) GuideStart.Started else GuideStart.Failed("guidance did not start") }
-            null -> GuideStart.Failed("no route within 30 seconds")
+            Navigator.RouteStatus.OK -> {
+                voice.clear(); this@PocketGuide.mode = mode
+                narrator = TurnNarrator.forMode(mode); going = place.label; last = null
+                runCatching { n.registerServiceForNavUpdates(app.packageName, NavFeedService::class.java.name, 1) }
+                n.startGuidance()
+                if (n.isGuidanceRunning) GuideStart.Started else { end(); GuideStart.Failed("guidance did not start") }
+            }
+            null -> GuideStart.Failed("no route within 30 seconds; the phone may not know where it is yet")
             Navigator.RouteStatus.NO_ROUTE_FOUND -> GuideStart.Failed("no $mode route found")
             Navigator.RouteStatus.NETWORK_ERROR -> GuideStart.Failed("no connection")
             Navigator.RouteStatus.LOCATION_DISABLED, Navigator.RouteStatus.LOCATION_UNKNOWN -> GuideStart.Failed("the phone doesn't know where it is")
@@ -75,10 +107,21 @@ class PocketGuide(private val app: Application) : Guide {
         gen++
         val n = nav ?: return@withContext false
         val was = n.isGuidanceRunning
-        n.stopGuidance(); n.clearDestinations()
+        end()
         log("stopped (was running: $was)")
         was
     }
+
+    override suspend fun status(): String? = withContext(Dispatchers.Main) {
+        val n = nav?.takeIf { it.isGuidanceRunning } ?: return@withContext null
+        val info = last
+        val next = info?.currentStep?.fullInstructionText?.takeIf { it.isNotBlank() }?.let { t -> "Next: $t" + (info.distanceToCurrentStepMeters?.let { " in ${spokenDistance(it)}" } ?: "") + "." }
+        val left = n.currentTimeAndDistance?.let { td -> "${spokenDistance(td.meters)} and about ${maxOf(1, (td.seconds + 59) / 60)} minutes to ${going ?: "the destination"}." }
+        listOfNotNull(next, left).joinToString(" ").ifEmpty { "Navigating to ${going ?: "the destination"}." }
+    }
+
+    /** Debug: one line in the navigation voice. */
+    fun say(line: String) = voice.say(line)
 
     /** Debug: puts the SDK's own position at [lat],[lng] (emulator), returning why not when there is no Navigator. */
     suspend fun simulateAt(lat: Double, lng: Double): String? = withContext(Dispatchers.Main) {

@@ -5,6 +5,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonObject
 
 /**
  * Without [mode], Maps' route preview (a card's Directions button: the owner is looking). With [mode], Maps starts navigation from where
@@ -38,20 +39,27 @@ interface Guide {
     suspend fun start(place: PlaceFact, mode: String): GuideStart
     /** True when navigation was running. */
     suspend fun stop(): Boolean
+    /** Where a running navigation stands (next turn, distance and time left), or null when none runs. */
+    suspend fun status(): String? = null
 }
 
 /** Only the session's find_places facts can name a navigation destination. */
-class Directions(private val open: (String) -> Unit, private val places: Map<String, PlaceFact> = emptyMap(), private val guide: Guide? = null) : Tool {
+class Directions(
+    private val open: (String) -> Unit, private val places: Map<String, PlaceFact> = emptyMap(), private val guide: Guide? = null,
+    /** Minutes from where the phone is now to a place for each way of travel, or null when they can't be had (no location, no Google). */
+    private val times: (suspend (PlaceFact) -> Map<String, Int>?)? = null,
+) : Tool {
     override val spec = ToolSpec("directions", "Navigate to a place from this session's find_places results. placeId = its returned id. " +
-        "mode = walking, driving, bicycling or transit, from what the user said or what you know about them; if you don't know, ask instead of calling. " +
-        "stop = true (no place) ends navigation.",
-        schema("placeId" to "string", "mode" to "string", "stop" to "boolean"))
-    internal fun withPlaces(facts: Map<String, PlaceFact>) = Directions(open, facts, guide)
+        "mode = walking, driving, bicycling or transit, from what the user said or what you know about them; without mode it returns the travel time for each way instead, so the user can choose. " +
+        "stop = true (no place) ends navigation; status = true (no place) says where a running navigation stands.",
+        schema("placeId" to "string", "mode" to "string", "stop" to "boolean", "status" to "boolean"))
+    internal fun withPlaces(facts: Map<String, PlaceFact>) = Directions(open, facts, guide, times)
     private fun place(args: JsonObject) = (args["placeId"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.let { places[it] }
     private fun mode(args: JsonObject) = (args["mode"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.lowercase()?.takeIf { it in MODES }
     private fun stop(args: JsonObject) = (args["stop"] as? JsonPrimitive)?.content == "true"
+    private fun status(args: JsonObject) = (args["status"] as? JsonPrimitive)?.content == "true"
     // The label is written before the outcome is known; the summary says what happened (Codex: never "Navigating" when Maps got it).
-    override fun label(args: JsonObject) = if (stop(args)) "Stopping navigation" else "Directions: ${mode(args) ?: "directions"} to ${place(args)?.label ?: "place"}"
+    override fun label(args: JsonObject) = if (stop(args)) "Stopping navigation" else if (status(args)) "Checking navigation" else "Directions: ${mode(args) ?: "directions"} to ${place(args)?.label ?: "place"}"
     override fun summary(result: JsonObject): String? = when {
         result.containsKey("navigating") -> "Navigating"
         result.containsKey("sent") -> "Sent to Maps"
@@ -59,11 +67,19 @@ class Directions(private val open: (String) -> Unit, private val places: Map<Str
     }
     override suspend fun run(args: JsonObject): JsonObject {
         if (stop(args)) return buildJsonObject { put("stopped", if (guide?.stop() == true) "navigation ended" else "no navigation was running") }
+        if (status(args)) return buildJsonObject { put("navigation", guide?.status() ?: "no navigation is running") }
         val mode = mode(args)
         val place = place(args)
         val url = place?.let { directionsUrl(it, mode) }
         if (place == null || url == null) return buildJsonObject { put("error", "placeId must come from this session's find_places results") }
-        if (mode == null) return buildJsonObject { put("error", "mode is required: walking, driving, bicycling or transit; ask the user if you don't know") }
+        if (mode == null) {
+            // Nobody can choose between walking and the tram without knowing how long each takes (owner, 1 Dec): the times, not an error.
+            val t = times?.invoke(place)?.takeIf { it.isNotEmpty() }
+            return buildJsonObject {
+                if (t == null) put("error", "mode is required: walking, driving, bicycling or transit; ask the user if you don't know")
+                else putJsonObject("travelTimes") { MODES.forEach { m -> t[m]?.let { put(m, "$it min") } } }
+            }
+        }
         val own = if (mode in GUIDED) guide?.start(place, mode) else null
         return buildJsonObject {
             when (own) {
