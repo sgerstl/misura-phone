@@ -384,6 +384,9 @@ class UseApp(
         }
     }
 
+    /** Its own method: work() sits at the JVM method-size limit. */
+    private fun dropOldItemPhotos() { File(filesDir, "items").listFiles()?.filter { it.lastModified() < System.currentTimeMillis() - WEEK_MS }?.forEach { it.delete() } }
+
     private suspend fun work(pkg: String?, args: JsonObject, note: suspend (String) -> Unit, near: Near?): JsonObject {
         if (pkg == null) return err("use_app needs app")
         // Covers fresh runs, parked resumes, show=true transfers and card taps: all start here, under the operation lock.
@@ -429,7 +432,7 @@ class UseApp(
             val found = mutableListOf<String>() // what it wrote down on the way: goes back even when it runs out of actions
             val things = mutableListOf<Thing>()
             // ponytail: photos of shown items older than a week disappear from old threads; fine for now, keep them with their thread if it matters.
-            File(filesDir, "items").listFiles()?.filter { it.lastModified() < System.currentTimeMillis() - WEEK_MS }?.forEach { it.delete() }
+            dropOldItemPhotos()
             // Whatever ends the run carries what it recorded.
             fun out(o: JsonObject) = withItems(o, things, near, app, pkg)
             var confused = 0
