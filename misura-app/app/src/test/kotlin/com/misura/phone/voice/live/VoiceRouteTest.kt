@@ -1,0 +1,96 @@
+package com.misura.phone.voice.live
+
+import com.misura.core.agent.*
+import io.kotest.matchers.collections.shouldBeEmpty
+import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldContain
+import io.kotest.matchers.string.shouldNotContain
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.*
+import org.junit.Test
+
+/** The whole road: a provider's messages, the link, the desk, the wiring MisuraGraph uses, a real Agent with a tool, and the message that goes back. */
+@OptIn(ExperimentalCoroutinesApi::class)
+class VoiceRouteTest {
+    private class Mem : SessionStore {
+        val s = LinkedHashMap<String, Session>(); val t = HashMap<String, MutableList<Turn>>()
+        override suspend fun load(id: String) = s[id]
+        override suspend fun save(x: Session) { s[x.id] = x }
+        override suspend fun turns(id: String) = t[id].orEmpty().toList()
+        override suspend fun append(id: String, x: Turn) { t.getOrPut(id) { mutableListOf() } += x }
+        override suspend fun delete(id: String) { s -= id }
+        override suspend fun recent(limit: Int) = s.values.toList()
+    }
+    private fun part(p: JsonObjectBuilder.() -> Unit) = buildJsonObject { put("role", "model"); putJsonArray("parts") { addJsonObject(p) } }
+    private fun says(t: String): BrainReply = BrainReply.Text(part { put("text", t) }, t)
+    private fun calls(n: String): BrainReply = BrainReply.Calls(part { putJsonObject("functionCall") { put("name", n); putJsonObject("args") {} } }, listOf(ToolCall(null, n, JsonObject(emptyMap()))))
+
+    private inner class Rig(scope: TestScope, vararg replies: BrainReply) {
+        val store = Mem(); val sent = mutableListOf<String>(); val ends = mutableListOf<String>(); val others = mutableListOf<String>(); var ran = mutableListOf<String>(); var cuts = emptyMap<String, Long>()
+        val played = mutableListOf<String>(); var offered = listOf<String>()
+        private val queue = ArrayDeque(replies.toList())
+        private val brain = object : Brain { override suspend fun next(system: String, turns: List<Turn>, tools: List<ToolSpec>): BrainReply { offered = tools.map { it.name }; return queue.removeFirst() } }
+        private fun tool(n: String) = object : Tool { override val spec = ToolSpec(n, n, JsonObject(emptyMap())); override suspend fun run(args: JsonObject): JsonObject { ran += n; return JsonObject(emptyMap()) }
+            override fun label(args: JsonObject) = n; override fun summary(result: JsonObject): String? = null }
+        private lateinit var agent: Agent
+        val work = VoiceWork(scope, { agent }, store::load, store::turns)
+        init { agent = Agent(store, brain, listOf(tool("look"), tool("remember"), tool("routine"), tool("shortcut")), { 0 }, scope, onSettled = work.joined { others += it.id }) }
+        val link = VoiceLink(OpenAiVoice("k"), object : VoiceOut { override fun play(itemId: String, pcm: ByteArray) { played += itemId }; override fun interrupt() = cuts }, { reply -> work.open(reply) }, { ends += it })
+        init { link.opened(object : VoiceSocket { override fun send(text: String): Boolean { sent += text; return true }; override fun close() { sent += "CLOSE" } }) }
+        fun heard(t: String) { link.message("""{"type":"input_audio_buffer.committed","item_id":"$t"}"""); link.message("""{"type":"conversation.item.input_audio_transcription.completed","item_id":"$t","transcript":"$t"}""") }
+        fun call(id: String) = link.message("""{"type":"response.done","response":{"status":"completed","output":[{"type":"function_call","name":"do_work","call_id":"$id","arguments":"{\"request\":\"buy a car\"}"}]}}""")
+        fun results() = sent.filter { "function_call_output" in it }.map { Json.parseToJsonElement(it).jsonObject["item"]!!.jsonObject.let { i -> i["call_id"]!!.jsonPrimitive.content to i["output"]!!.jsonPrimitive.content } }
+    }
+
+    @Test fun ownWordsGoInAndTheResultComesBackOnce() = runTest {
+        val r = Rig(this, calls("look"), says("Closes at seven."))
+        r.heard("when does it close"); r.call("c1"); advanceUntilIdle()
+        r.ran shouldBe listOf("look"); r.results() shouldBe listOf("c1" to "Closes at seven.")
+        r.sent.last() shouldBe """{"type":"response.create"}"""
+        val turn = r.store.t.values.single().first()
+        turn.origin shouldBe TurnOrigin.OWNER; turn.content.toString() shouldContain "when does it close"; turn.content.toString() shouldNotContain "buy a car"
+        r.others.size shouldBe 1 // alerts and routines still hear it
+        r.link.close(); advanceUntilIdle()
+    }
+    @Test fun deniedToolsAreNeitherOfferedNorRunOnTheFirstOrALaterTurn() = runTest {
+        val r = Rig(this, calls("remember"), says("no"), calls("shortcut"), says("no again"))
+        r.heard("remember my pin"); r.call("c1"); advanceUntilIdle(); r.offered.none { it in VoiceWork.DENIED } shouldBe true
+        r.heard("make a shortcut"); r.call("c2"); advanceUntilIdle(); r.offered.none { it in VoiceWork.DENIED } shouldBe true
+        r.ran.shouldBeEmpty(); r.store.s.size shouldBe 1 // the same session carries on
+        r.link.close(); advanceUntilIdle()
+    }
+    @Test fun endingTheConversationLeavesTheSessionAndSaysNothing() = runTest {
+        val r = Rig(this, calls("look"), says("Done."))
+        r.heard("x"); r.call("c1"); r.link.failed("HEADSET LOST"); advanceUntilIdle()
+        r.ends shouldBe listOf("HEADSET LOST"); r.results().shouldBeEmpty()
+    }
+    @Test fun audioBeforeReadyIsHeldAndSentInOrder() = runTest {
+        val r = Rig(this); r.link.mic(byteArrayOf(1)); r.link.mic(byteArrayOf(2)); r.sent.size shouldBe 1 // only the setup
+        r.link.message("""{"type":"session.updated"}"""); r.sent.drop(1).map { Json.parseToJsonElement(it).jsonObject["audio"]!!.jsonPrimitive.content } shouldBe listOf("AQ==", "Ag==")
+        r.link.close(); advanceUntilIdle()
+    }
+    @Test fun talkingOverStopsSpeechAndTellsWhatWasHeard() = runTest {
+        val r = Rig(this); r.cuts = mapOf("o1" to 900L); r.link.message("""{"type":"input_audio_buffer.speech_started"}""")
+        r.sent.last() shouldContain "\"audio_end_ms\":900"; r.link.close(); advanceUntilIdle()
+    }
+    /** The microphone's frames are the clock: what became due is sent with the next one. */
+    @Test fun whatIsDueGoesOutWithTheNextFrame() = runTest {
+        val sent = mutableListOf<String>(); var due = listOf("LATER")
+        val codec = object : VoiceCodec by OpenAiVoice("k") { override fun due() = due.also { due = emptyList() } }
+        val link = VoiceLink(codec, object : VoiceOut { override fun play(itemId: String, pcm: ByteArray) = Unit; override fun interrupt() = emptyMap<String, Long>() },
+            { reply -> VoiceWork(this, { error("no agent") }, { null }, { emptyList() }).open(reply) }, {})
+        link.opened(object : VoiceSocket { override fun send(text: String): Boolean { sent += text; return true }; override fun close() = Unit })
+        due = emptyList(); link.message("""{"type":"session.updated"}"""); due = listOf("LATER"); link.mic(byteArrayOf(1)); sent.last() shouldBe "LATER"
+        link.close(); advanceUntilIdle()
+    }
+    @Test fun onlyServiceFailuresEndIt() = runTest {
+        val r = Rig(this); r.link.message("{"); r.link.message("""{"type":"error","error":{"code":"something_small"}}"""); r.ends.shouldBeEmpty()
+        r.link.message("""{"type":"error","error":{"code":"insufficient_quota"}}"""); r.ends shouldBe listOf("service insufficient_quota"); r.sent.last() shouldBe "CLOSE"
+        r.link.message("""{"type":"session.updated"}"""); r.link.mic(byteArrayOf(1)); r.sent.last() shouldBe "CLOSE"; advanceUntilIdle()
+    }
+}

@@ -36,6 +36,8 @@ object MisuraGraph {
     lateinit var controller: Controller; private set
     lateinit var router: Router; private set
     lateinit var agent: Agent; private set
+    /** The realtime voice's way to the agent (debug builds declare the service). */
+    internal val voice = com.misura.phone.voice.live.VoiceWork(scope, { agent }, { sessions.load(it) }, { sessions.turns(it) })
     /** Kept Home shortcuts: one store, shared by the shortcut tool and Home. */
     lateinit var shortcuts: com.misura.phone.shortcut.ShortcutStore; private set
     /** The one owner of every shortcut mutation (store write + pins). */
@@ -43,6 +45,14 @@ object MisuraGraph {
     /** The launcher's published shortcuts and target checks (the app list's Home items). */
     lateinit var shortcutTargets: com.misura.phone.shortcut.ShortcutTargets; private set
     private lateinit var credentials: com.misura.phone.setup.CredentialSettings
+    /** Who speaks, with the keys stored now; null = no voice key. Reads the Google sign-in lazily ([com.misura.phone.voice.live.VoiceCodec.headers]). */
+    /** The OpenAI key the voice conversation uses, for speaking outside a conversation (navigation turns); null when the voice is not OpenAI. */
+    internal fun openAiVoiceKey(): String? = if (credentials.voice() == com.misura.phone.setup.VoiceProvider.OPENAI) credentials.voiceKey() else null
+    internal fun voiceCodec(): com.misura.phone.voice.live.VoiceCodec? = when (credentials.voice()) {
+        com.misura.phone.setup.VoiceProvider.OPENAI -> credentials.voiceKey()?.let { com.misura.phone.voice.live.OpenAiVoice(it) }
+        com.misura.phone.setup.VoiceProvider.GEMINI -> { val google = credentials.googleAccess(); runCatching { com.misura.phone.voice.live.GeminiVoice({ checkNotNull(google.tokens.token()) { "no token" } }, google.project) }.getOrNull() }
+        null -> null
+    }
     /** Place photos sized for the 3a's cards. */
     val photoLoader: com.misura.phone.screen.PhotoLoader = { place, photo ->
         kotlinx.coroutines.withContext(Dispatchers.IO) { credentials.googleAccess().photos.bitmap(place.id, photo, 800) }
@@ -134,9 +144,9 @@ object MisuraGraph {
             com.misura.phone.shortcut.controllerSteps(sessions, tasks::load, controller::isChecking), appLabel,
             targets = shortcutLauncher, ownerWords = { id -> com.misura.core.agent.ownerUtterances(sessions.turns(id)) }, installedApps = { apps })
         val gates = cardGates(calendar, routineTool, shortcutTool, useApp)
-        agent = Agent(sessions, ConfiguredBrain, listOf(com.misura.phone.notify.ReadNotifications(app), places, lookup, com.misura.phone.brain.Remember(brainPrefs), useApp, com.misura.phone.hands.OpenApp(app, { apps }) { bringParked(it) }, calendar, com.misura.phone.hands.Clock(app, useApp::beforeHiddenOpen), com.misura.phone.hands.Contacts(app), com.misura.core.agent.Directions({ url -> openDirections(app, url) }), routineTool, shortcutTool), System::currentTimeMillis, scope, turnTimeoutMs = 300_000, callTimeoutMs = 60_000, // the call after a long app run carries its items and was timing out at 30 s on a slow evening
+        agent = Agent(sessions, ConfiguredBrain, listOf(com.misura.phone.notify.ReadNotifications(app), places, lookup, com.misura.phone.brain.Remember(brainPrefs), useApp, com.misura.phone.hands.OpenApp(app, { apps }) { bringParked(it) }, calendar, com.misura.phone.hands.Clock(app, useApp::beforeHiddenOpen), com.misura.phone.hands.Contacts(app), com.misura.core.agent.Directions({ url -> openDirections(app, url) }, guide = com.misura.phone.nav.Guides, times = com.misura.phone.brain.routedTravelTimes(app)), routineTool, shortcutTool), System::currentTimeMillis, scope, turnTimeoutMs = 300_000, callTimeoutMs = 60_000, // the call after a long app run carries its items and was timing out at 30 s on a slow evening
             turnContext = routes::capture,
-            onSettled = settled, onAllSent = allSent, // result / needs-you alerts (SYSTEM §5 M3)
+            onSettled = voice.joined(settled), onAllSent = allSent, // result / needs-you alerts (SYSTEM §5 M3)
             unavailableTools = { if (ModelRouteContext.current().route.googleAvailable) emptySet() else setOf("find_places", "show_places", "directions") },
             // Route to the card's owner by its id prefix (CardGates): use_app's no also drops its parked screen.
             onChoose = gates.onChoose, onStopped = gates.onStopped, chooseNote = gates.chooseNote,

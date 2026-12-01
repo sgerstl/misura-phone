@@ -29,6 +29,8 @@ print(f'{(int(m[1])+int(m[3]))//2} {(int(m[2])+int(m[4]))//2}' if m else '')")
 row() { printf '| %s | %s | %s |\n' "$1" "$2" "$3" >> "$out"; }
 # ask <prompt> [home]: Home first unless "keep"; waits for the agent's last tool, max ~2 min
 ask() {
+  # A locked phone hides the front app and the screen: every row would be CHECK for the wrong reason (1 Dec run). Stop instead.
+  a dumpsys window | grep -q 'isKeyguardShowing=true' && { echo "M0 stopped before \"$1\": the phone is locked. Unlock it and run again." >&2; exit 3; }
   [ "${2:-}" = keep ] || { a input keyevent KEYCODE_HOME; sleep 2; }
   a logcat -c
   local q=${1//\'/}; qlen=${#q}; a "am broadcast -n com.misura.phone/.debug.DebugReceiver --es cmd ask --es text '$q'" >/dev/null

@@ -68,13 +68,94 @@ class AgentTest {
         captures shouldBe 2
     }
 
+    /** Records what the agent asked of Misura's own navigation; answers as the phone would. */
+    private class FakeGuide(var answer: GuideStart = GuideStart.Started) : Guide {
+        val started = mutableListOf<Pair<String, String>>(); var stops = 0
+        override suspend fun start(place: PlaceFact, mode: String): GuideStart { started += place.id to mode; return answer }
+        override suspend fun stop(): Boolean { stops++; return true }
+    }
+
+    @Test fun walkingAndCyclingNavigateOnThePhoneItselfAndFallBackToMaps() = runTest {
+        val opened = mutableListOf<String>()
+        val guide = FakeGuide()
+        // Walking with the phone's own navigation: nothing opens in Maps, the model learns it is navigating.
+        val r = agent(ScriptedBrain(call("find_places"), call("directions", obj("placeId" to JsonPrimitive("A"), "mode" to JsonPrimitive("walking"))), text("Navigating.")), places(), Directions({ opened += it }, guide = guide))
+        val id = r.agent.start("navigate me there", TurnOrigin.OWNER); advanceUntilIdle()
+        guide.started shouldBe listOf("A" to "walking")
+        opened shouldBe emptyList()
+        r.store.turns(id).toString() shouldContain "navigating"
+        r.session(id).steps.last().label shouldBe "Directions: walking to Taberna"
+        r.session(id).steps.last().result shouldBe "Navigating"
+        // Transit is not the phone's own: Maps gets it, unconfirmed as before.
+        val transit = agent(ScriptedBrain(call("find_places"), call("directions", obj("placeId" to JsonPrimitive("A"), "mode" to JsonPrimitive("transit"))), text("Sent.")), places(), Directions({ opened += it }, guide = guide))
+        transit.agent.start("by train", TurnOrigin.OWNER); advanceUntilIdle()
+        guide.started.size shouldBe 1
+        opened.single() shouldContain "travelmode=transit"
+        guide.stops shouldBe 1 // the walk to the old place stops when Maps takes over
+        // Own navigation unavailable here (no key, terms not accepted): Maps, unconfirmed.
+        guide.answer = GuideStart.Unavailable("terms not accepted")
+        val off = agent(ScriptedBrain(call("find_places"), call("directions", obj("placeId" to JsonPrimitive("A"), "mode" to JsonPrimitive("bicycling"))), text("Sent.")), places(), Directions({ opened += it }, guide = guide))
+        val offId = off.agent.start("by bike", TurnOrigin.OWNER); advanceUntilIdle()
+        opened.size shouldBe 2
+        off.store.turns(offId).toString() shouldContain "cannot see whether navigation started"
+        // A failure of the phone's own navigation is reported, not hidden behind Maps.
+        guide.answer = GuideStart.Failed("no walking route found")
+        val failed = agent(ScriptedBrain(call("find_places"), call("directions", obj("placeId" to JsonPrimitive("A"), "mode" to JsonPrimitive("walking"))), text("No route.")), places(), Directions({ opened += it }, guide = guide))
+        val failedId = failed.agent.start("navigate", TurnOrigin.OWNER); advanceUntilIdle()
+        opened.size shouldBe 2
+        failed.store.turns(failedId).toString() shouldContain "no walking route found"
+        // "Stop navigation" needs no place.
+        val stop = agent(ScriptedBrain(call("directions", obj("stop" to JsonPrimitive(true))), text("Stopped.")), Directions({ opened += it }, guide = guide))
+        stop.agent.start("stop navigation", TurnOrigin.OWNER); advanceUntilIdle()
+        guide.stops shouldBe 3
+    }
+
+    @Test fun withoutAWayOfTravelTheTimesForEachComeBackInsteadOfAnError() = runTest {
+        val opened = mutableListOf<String>()
+        val guide = FakeGuide()
+        val asked = mutableListOf<String>()
+        val times: suspend (PlaceFact) -> Map<String, Int>? = { p -> asked += p.id; mapOf("walking" to 37, "bicycling" to 10, "transit" to 11, "driving" to 10) }
+        val r = agent(ScriptedBrain(call("find_places"), call("directions", obj("placeId" to JsonPrimitive("A"))), text("37 minutes on foot, 10 by bike. How?")), places(), Directions({ opened += it }, guide = guide, times = times))
+        val id = r.agent.start("navigate me there", TurnOrigin.OWNER); advanceUntilIdle()
+        asked shouldBe listOf("A")
+        opened shouldBe emptyList()
+        guide.started shouldBe emptyList()
+        val turns = r.store.turns(id).toString()
+        turns shouldContain "travelTimes"
+        turns shouldContain "37 min"
+        // No times to be had (no location, no Google): the old question.
+        val none = agent(ScriptedBrain(call("find_places"), call("directions", obj("placeId" to JsonPrimitive("A"))), text("Walking or driving?")), places(), Directions({ opened += it }, guide = guide, times = { null }))
+        val noneId = none.agent.start("navigate me there", TurnOrigin.OWNER); advanceUntilIdle()
+        none.store.turns(noneId).toString() shouldContain "mode is required"
+    }
+
+    @Test fun howFarAsksTheRunningNavigation() = runTest {
+        val guide = object : Guide {
+            override suspend fun start(place: PlaceFact, mode: String) = GuideStart.Started
+            override suspend fun stop() = true
+            override suspend fun status() = "Next: turn right onto Station Road in 120 metres. 1.2 kilometres, 14 minutes to Taberna."
+        }
+        val r = agent(ScriptedBrain(call("directions", obj("status" to JsonPrimitive(true))), text("120 metres, then right.")), Directions({}, guide = guide))
+        val id = r.agent.start("how far is it still?", TurnOrigin.OWNER); advanceUntilIdle()
+        r.store.turns(id).toString() shouldContain "14 minutes to Taberna"
+    }
+
     @Test fun directionsUsesOnlyThisSessionsPlaces() = runTest {
         val opened = mutableListOf<String>()
-        val r = agent(ScriptedBrain(call("find_places"), call("directions", obj("placeId" to JsonPrimitive("A"))), text("Opened.")), places(), Directions({ opened += it }))
+        val r = agent(ScriptedBrain(call("find_places"), call("directions", obj("placeId" to JsonPrimitive("A"), "mode" to JsonPrimitive("walking"))), text("Sent walking directions to Maps. Unlock to start.")), places(), Directions({ opened += it }))
         val id = r.agent.start("navigate me there", TurnOrigin.OWNER); advanceUntilIdle()
-        opened shouldBe listOf(directionsUrl(PlaceFact("A", "Taberna")))
-        r.session(id).steps.last().label shouldBe "Maps: directions to Taberna"
-        r.session(id).say shouldBe Say.Answer("Opened.")
+        // Opening Maps is not navigating: the model learns it cannot see whether navigation started (Maps waits for an unlocked phone).
+        r.store.turns(id).toString() shouldContain "cannot see whether navigation started"
+        opened shouldBe listOf(directionsUrl(PlaceFact("A", "Taberna"), "walking"))
+        opened.single() shouldContain "dir_action=navigate"
+        r.session(id).steps.last().label shouldBe "Directions: walking to Taberna"
+        r.session(id).steps.last().result shouldBe "Sent to Maps"
+        r.session(id).say shouldBe Say.Answer("Sent walking directions to Maps. Unlock to start.")
+        // No way of travel: nothing opens, the model is told to ask (headphones imply neither walking nor driving).
+        val noMode = agent(ScriptedBrain(call("find_places"), call("directions", obj("placeId" to JsonPrimitive("A"))), text("Walking or driving?")), places(), Directions({ opened += it }))
+        val asked = noMode.agent.start("navigate me there", TurnOrigin.OWNER); advanceUntilIdle()
+        opened.size shouldBe 1
+        noMode.store.turns(asked).toString() shouldContain "mode is required"
         val unknown = agent(ScriptedBrain(call("directions", obj("placeId" to JsonPrimitive("A"))), text("Unknown place.")), Directions({ opened += it }))
         val other = unknown.agent.start("directions", TurnOrigin.OWNER); advanceUntilIdle()
         opened.size shouldBe 1

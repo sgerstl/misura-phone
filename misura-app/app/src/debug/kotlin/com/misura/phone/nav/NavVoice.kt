@@ -1,0 +1,120 @@
+package com.misura.phone.nav
+
+import android.content.Context
+import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
+import android.media.AudioFocusRequest
+import android.media.AudioFormat
+import android.media.AudioManager
+import android.media.AudioTrack
+import android.speech.tts.TextToSpeech
+import android.util.Log
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import java.util.concurrent.TimeUnit
+
+/**
+ * Says navigation lines in Misura's voice (OpenAI's speech in the conversation's voice), else the phone's own text-to-speech. One line at
+ * a time; a line that waits while a newer one comes is dropped (a turn already passed must never be said). Asks transient focus with the
+ * navigation-guidance usage, so a running conversation pauses for it and comes back (VoiceService).
+ */
+class NavVoice(private val app: Context) {
+    private val lines = Channel<Pair<Int, String>>(Channel.CONFLATED)
+    /** Moves on with every [clear]: a line from an older epoch is never started, and one playing stops (Codex P1: no turn after stop). */
+    @Volatile private var epoch = 0
+    private val audio = app.getSystemService(AudioManager::class.java)
+    private val client = OkHttpClient.Builder().callTimeout(8, TimeUnit.SECONDS).build()
+    private var tts: TextToSpeech? = null
+    private val attrs = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()
+
+    init { CoroutineScope(SupervisorJob() + Dispatchers.IO).launch { for ((e, line) in lines) if (e == epoch) runCatching { speak(e, line) }.onFailure { Log.i(TAG, "speak failed ${it.javaClass.simpleName}") } } }
+
+    fun say(line: String) { lines.trySend(epoch to line) }
+
+    /** Drops what waits and stops what plays. */
+    fun clear() { epoch++; tts?.stop() }
+
+    private suspend fun speak(e: Int, line: String) {
+        val pcm = com.misura.phone.MisuraGraph.openAiVoiceKey()?.let { key -> runCatching { openAi(key, line) }.getOrNull() }
+        if (e != epoch) return
+        val focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK).setAudioAttributes(attrs).build()
+        audio.requestAudioFocus(focus)
+        try {
+            if (pcm != null) play(e, pcm) else phoneVoice(e, line)
+            Log.i(TAG, "${if (e == epoch) "said" else "cut off"} ${line.length} chars (${if (pcm != null) "Misura's voice" else "phone voice"})")
+        } finally { audio.abandonAudioFocusRequest(focus) }
+    }
+
+    /** 24 kHz 16-bit mono PCM in the conversation's voice. */
+    private fun openAi(key: String, line: String): ByteArray? {
+        val body = buildJsonObject {
+            put("model", "gpt-4o-mini-tts"); put("voice", "cedar"); put("input", line); put("response_format", "pcm")
+            put("instructions", "A calm, clear walking-navigation prompt. Brisk, no pauses before the street name.")
+        }.toString().toRequestBody("application/json".toMediaType())
+        val req = Request.Builder().url("https://api.openai.com/v1/audio/speech").header("Authorization", "Bearer $key").post(body).build()
+        return client.newCall(req).execute().use { r -> if (r.isSuccessful) r.body?.bytes() else null }
+    }
+
+    private suspend fun play(e: Int, pcm: ByteArray) {
+        val t = AudioTrack.Builder().setAudioAttributes(attrs).setTransferMode(AudioTrack.MODE_STATIC).setBufferSizeInBytes(pcm.size)
+            .setAudioFormat(AudioFormat.Builder().setSampleRate(24_000).setEncoding(AudioFormat.ENCODING_PCM_16BIT).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build()).build()
+        try {
+            headset()?.let { t.preferredDevice = it }
+            t.write(pcm, 0, pcm.size); t.play()
+            val until = System.currentTimeMillis() + pcm.size / 48L + 150 // 24 kHz x 2 bytes = 48 bytes per ms
+            while (System.currentTimeMillis() < until && e == epoch) delay(50)
+            if (e != epoch) runCatching { t.stop() }
+        } finally { t.release() }
+    }
+
+    /** During a conversation the headset link is the way to the ears; otherwise Android's own route (headphones when connected). */
+    private fun headset() = audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS).firstOrNull { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO }
+
+    /** The phone's engine, made on the main thread; ready only after its own callback said so (Codex P3). */
+    private suspend fun engine(): TextToSpeech? {
+        tts?.let { return it }
+        val ready = kotlinx.coroutines.CompletableDeferred<Boolean>()
+        val made = kotlinx.coroutines.withContext(Dispatchers.Main) { TextToSpeech(app) { ready.complete(it == TextToSpeech.SUCCESS) } }
+        if (kotlinx.coroutines.withTimeoutOrNull(5_000) { ready.await() } != true) { made.shutdown(); return null }
+        made.setAudioAttributes(attrs); tts = made; return made
+    }
+
+    /** Holds the focus until the engine says the line is done (or failed), at most 15 s (Codex P2). */
+    private suspend fun phoneVoice(e: Int, line: String) {
+        val engine = engine() ?: return
+        if (e != epoch) return // stopped while the engine was starting (Codex P1)
+        val done = kotlinx.coroutines.CompletableDeferred<Unit>()
+        engine.setOnUtteranceProgressListener(object : android.speech.tts.UtteranceProgressListener() {
+            override fun onStart(id: String?) {}
+            override fun onDone(id: String?) { done.complete(Unit) }
+            @Deprecated("Deprecated in Java") override fun onError(id: String?) { done.complete(Unit) }
+            override fun onStop(id: String?, interrupted: Boolean) { done.complete(Unit) }
+        })
+        if (engine.speak(line, TextToSpeech.QUEUE_FLUSH, null, "nav") != TextToSpeech.SUCCESS) return
+        kotlinx.coroutines.withTimeoutOrNull(15_000) { done.await() }
+    }
+
+    private companion object { const val TAG = "MisuraNav" }
+}
+
+/** Receives the SDK's step feed (about once a second while navigating) and hands it to [PocketGuide]. Bound by the SDK only. */
+class NavFeedService : android.app.Service() {
+    private val tbt = com.google.android.libraries.mapsplatform.turnbyturn.TurnByTurnManager.createInstance()
+    private val messenger = android.os.Messenger(object : android.os.Handler(android.os.Looper.getMainLooper()) {
+        override fun handleMessage(msg: android.os.Message) {
+            if (msg.what == com.google.android.libraries.mapsplatform.turnbyturn.TurnByTurnManager.MSG_NAV_INFO)
+                runCatching { tbt.readNavInfoFromBundle(msg.data) }.getOrNull()?.let { PocketGuide.instance?.onNavInfo(it) }
+        }
+    })
+    override fun onBind(i: android.content.Intent?): android.os.IBinder = messenger.binder
+}

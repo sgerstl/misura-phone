@@ -29,6 +29,7 @@ import kotlinx.coroutines.launch
  * `notes`: logs how many notes Misura keeps; with `clear` = "yes", forgets them all.
  * `export` + `task`: writes a spike report (markdown) to the app's external files, path in logcat.
  * `shot` + `app` [+ `w`, `h`, `dpi`, `scrolls`, `link` = a URL opened inside the app, `hold` = seconds to keep the display open afterwards]: opens the app on a hidden display of that size, writes shot-<pkg>-<w>.jpg and tree-<pkg>-<w>.txt (full node tree) to the app's files dir. Measurement spike.
+ * `nav` + `action` (start + `place`/`label`/`lat`/`lng`/`mode` | stop | sim + `speed` | anything else = ready?): pocket navigation checks.
  * `reset`: closes every open expectation and cancels every unfinished task that can be cancelled (manual testing).
  */
 class DebugReceiver : BroadcastReceiver() {
@@ -41,6 +42,17 @@ class DebugReceiver : BroadcastReceiver() {
                 when (i.getStringExtra("cmd")) {
                     "notifications" -> i.getStringExtra("app")?.let { pkg ->
                         com.misura.phone.notify.NotificationAccess(ctx).setBlocked(pkg, i.getBooleanExtra("blocked", false))
+                    }
+                    // Pocket navigation checks: `nav` + `action` start (+ `place` id, `label`, `lat`, `lng`, `mode`) | stop | sim (+ `speed`).
+                    "nav" -> when (i.getStringExtra("action")) {
+                        "start" -> Log.i("MisuraNav", "start: " + com.misura.phone.nav.Guides.start(com.misura.core.agent.PlaceFact(i.getStringExtra("place").orEmpty(), i.getStringExtra("label") ?: "place",
+                            lat = i.getStringExtra("lat")?.toDoubleOrNull(), lng = i.getStringExtra("lng")?.toDoubleOrNull()), i.getStringExtra("mode") ?: "walking"))
+                        "stop" -> Log.i("MisuraNav", "stop: " + com.misura.phone.nav.Guides.stop())
+                        "say" -> com.misura.phone.nav.PocketGuide.instance?.say(i.getStringExtra("text") ?: "In 200 metres, turn right.")
+                        "status" -> Log.i("MisuraNav", "status: " + com.misura.phone.nav.Guides.status())
+                        "at" -> Log.i("MisuraNav", "at: " + com.misura.phone.nav.PocketGuide.instance?.simulateAt(i.getStringExtra("lat")!!.toDouble(), i.getStringExtra("lng")!!.toDouble()))
+                        "sim" -> kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { com.misura.phone.nav.PocketGuide.instance?.simulate(i.getStringExtra("speed")?.toFloatOrNull() ?: 5f) }
+                        else -> Log.i("MisuraNav", "engine: " + (com.misura.phone.nav.Guides.engine != null))
                     }
                     "reset" -> {
                         val now = System.currentTimeMillis()
@@ -76,6 +88,8 @@ class DebugReceiver : BroadcastReceiver() {
                         Log.i("MisuraAgent", "switch $cmd = ${if (v.isEmpty() || v.equals("off", true)) "off (default)" else v}")
                     }
                     "exa" -> ctx.getSharedPreferences("brain", Context.MODE_PRIVATE).putPrivateString(EXA_KEY, i.getStringExtra("value").orEmpty())
+                    // An OpenAI key for the voice only: the model that does the work stays as it is. Fixed words in the log, never the value.
+                    "voicekey" -> Log.i("MisuraDebug", "voicekey: " + if (runCatching { com.misura.phone.setup.CredentialSettings(ctx.getSharedPreferences("brain", Context.MODE_PRIVATE)).importVoiceKey(i.getStringExtra("value").orEmpty()) }.isSuccess) "saved" else "rejected, nothing changed")
                     "apikey", "searchkey" -> {
                         val cmd = i.getStringExtra("cmd")!!
                         val name = i.getStringExtra("provider").orEmpty().uppercase()

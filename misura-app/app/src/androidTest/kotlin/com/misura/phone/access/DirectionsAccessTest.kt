@@ -30,7 +30,7 @@ class DirectionsAccessTest {
         handlers.forEach { check(access.edit().putBoolean(it, false).commit()) }
         // The same opener the agent's registered directions tool uses (MisuraGraph).
         val tool = Directions({ MisuraGraph.openDirections(ctx, it) }, mapOf("p1" to PlaceFact("p1", "Somewhere")))
-        val r = tool.run(buildJsonObject { put("placeId", JsonPrimitive("p1")) })
+        val r = tool.run(buildJsonObject { put("placeId", JsonPrimitive("p1")); put("mode", JsonPrimitive("walking")) })
         check("blocked" in r["error"].toString()) { r.toString() }
     }
 }
