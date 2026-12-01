@@ -70,11 +70,17 @@ class AgentTest {
 
     @Test fun directionsUsesOnlyThisSessionsPlaces() = runTest {
         val opened = mutableListOf<String>()
-        val r = agent(ScriptedBrain(call("find_places"), call("directions", obj("placeId" to JsonPrimitive("A"))), text("Opened.")), places(), Directions({ opened += it }))
+        val r = agent(ScriptedBrain(call("find_places"), call("directions", obj("placeId" to JsonPrimitive("A"), "mode" to JsonPrimitive("walking"))), text("Maps, walking to Taberna.")), places(), Directions({ opened += it }))
         val id = r.agent.start("navigate me there", TurnOrigin.OWNER); advanceUntilIdle()
-        opened shouldBe listOf(directionsUrl(PlaceFact("A", "Taberna")))
-        r.session(id).steps.last().label shouldBe "Maps: directions to Taberna"
-        r.session(id).say shouldBe Say.Answer("Opened.")
+        opened shouldBe listOf(directionsUrl(PlaceFact("A", "Taberna"), "walking"))
+        opened.single() shouldContain "dir_action=navigate"
+        r.session(id).steps.last().label shouldBe "Maps: walking to Taberna"
+        r.session(id).say shouldBe Say.Answer("Maps, walking to Taberna.")
+        // No way of travel: nothing opens, the model is told to ask (headphones imply neither walking nor driving).
+        val noMode = agent(ScriptedBrain(call("find_places"), call("directions", obj("placeId" to JsonPrimitive("A"))), text("Walking or driving?")), places(), Directions({ opened += it }))
+        val asked = noMode.agent.start("navigate me there", TurnOrigin.OWNER); advanceUntilIdle()
+        opened.size shouldBe 1
+        noMode.store.turns(asked).toString() shouldContain "mode is required"
         val unknown = agent(ScriptedBrain(call("directions", obj("placeId" to JsonPrimitive("A"))), text("Unknown place.")), Directions({ opened += it }))
         val other = unknown.agent.start("directions", TurnOrigin.OWNER); advanceUntilIdle()
         opened.size shouldBe 1

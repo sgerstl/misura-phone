@@ -158,10 +158,11 @@ class VoiceDesk(
 
         /** What the voice is told a session came to. Code says it from what is on the card; nothing is added. */
         fun spoken(s: Session): String {
-            val found = s.places?.placeIds?.size?.takeIf { it > 0 }?.let { "$it ${if (it == 1) "place" else "places"} on the phone's card." }
-                ?: s.items?.itemIds?.size?.takeIf { it > 0 }?.let { "$it ${if (it == 1) "thing" else "things"} on the phone's card." }
+            // The line names the pick (it is said aloud); a count only when there is no line. Never "look at the phone": it is in a pocket.
+            val found = s.places?.placeIds?.size?.takeIf { it > 0 }?.let { "Found $it ${if (it == 1) "place" else "places"}." }
+                ?: s.items?.itemIds?.size?.takeIf { it > 0 }?.let { "Found $it ${if (it == 1) "thing" else "things"}." }
             return when (val say = s.say) {
-                is Say.Answer -> listOfNotNull(say.line.trim().takeIf { it.isNotEmpty() }, found).joinToString(" ").ifEmpty { "No result." }
+                is Say.Answer -> say.line.trim().ifEmpty { found ?: "No result." }
                 is Say.Question -> if (say.gate != null) NEEDS_OK else (listOf(say.line) + if (say.choices.isEmpty()) emptyList() else listOf("Choices: " + say.choices.joinToString(", ") + ".")).joinToString(" ")
                 is Say.Approve -> NEEDS_OK
                 is Say.Problem -> say.line

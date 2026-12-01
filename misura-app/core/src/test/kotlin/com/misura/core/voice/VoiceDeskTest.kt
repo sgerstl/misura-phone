@@ -166,7 +166,8 @@ class VoiceDeskTest {
         VoiceDesk.spoken(s.copy(say = Say.Question("Pay 40 euros?", listOf("Go ahead", "No"), gate = "g"))) shouldBe VoiceDesk.NEEDS_OK
         VoiceDesk.spoken(s.copy(say = Say.Question("Which one?", listOf("A", "B")))) shouldBe "Which one? Choices: A, B."
         VoiceDesk.spoken(s.copy(say = Say.Problem("Took too long."))) shouldBe "Took too long."
-        VoiceDesk.spoken(s.copy(say = Say.Answer("Here."), places = Places(listOf("1", "2")))) shouldBe "Here. 2 places on the phone's card."
+        VoiceDesk.spoken(s.copy(say = Say.Answer("Here."), places = Places(listOf("1", "2")))) shouldBe "Here."
+        VoiceDesk.spoken(s.copy(places = Places(listOf("1", "2")))) shouldBe "Found 2 places."
         VoiceDesk.spoken(s) shouldBe "No result."
     }
 }
