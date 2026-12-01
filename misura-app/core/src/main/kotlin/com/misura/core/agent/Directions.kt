@@ -8,7 +8,7 @@ import kotlinx.serialization.json.put
 
 /**
  * Without [mode], Maps' route preview (a card's Directions button: the owner is looking). With [mode], Maps starts navigation from where
- * the phone is now, so it speaks the turns and the phone can stay in a pocket; a preview without an origin could start at an old place
+ * the phone is now, but only once the phone is unlocked (1 Dec log: locked, Maps stays on the route); a preview without an origin could start at an old place
  * (owner 1 Dec: route from home while away). Without a place id keep the original Maps link.
  */
 fun directionsUrl(place: PlaceFact, mode: String? = null): String? {
@@ -21,7 +21,7 @@ private val MODES = listOf("walking", "driving", "bicycling", "transit")
 
 /** Only the session's find_places facts can name a navigation destination. */
 class Directions(private val open: (String) -> Unit, private val places: Map<String, PlaceFact> = emptyMap()) : Tool {
-    override val spec = ToolSpec("directions", "Start navigation in Maps to a place from this session's find_places results. placeId = its returned id. " +
+    override val spec = ToolSpec("directions", "Send a route to Maps to a place from this session's find_places results. placeId = its returned id. " +
         "mode = walking, driving, bicycling or transit, from what the user said or what you know about them; if you don't know, ask instead of calling.",
         schema("placeId" to "string", "mode" to "string", required = listOf("placeId", "mode")))
     internal fun withPlaces(facts: Map<String, PlaceFact>) = Directions(open, facts)
@@ -36,7 +36,8 @@ class Directions(private val open: (String) -> Unit, private val places: Map<Str
         else if (mode == null) put("error", "mode is required: walking, driving, bicycling or transit; ask the user if you don't know")
         else runCatching { open(url) }.exceptionOrNull().let { e ->
             // A policy refusal (protected handler) keeps its own line; anything else stays generic.
-            if (e == null) put("ok", true) else put("error", (e as? SecurityException)?.message ?: "Maps could not be opened")
+            // Sent is not navigating: Maps starts navigation only on an unlocked phone, and Misura can't see what it did (1 Dec log).
+            if (e == null) put("sent", "Maps has the route; Misura cannot see whether navigation started (Maps starts it only on an unlocked phone)") else put("error", (e as? SecurityException)?.message ?: "Maps could not be opened")
         }
     }
 }

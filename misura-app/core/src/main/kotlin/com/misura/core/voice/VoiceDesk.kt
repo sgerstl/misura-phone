@@ -158,7 +158,7 @@ class VoiceDesk(
 
         /** What the voice is told a session came to. Code says it from what is on the card; nothing is added. */
         fun spoken(s: Session): String {
-            // The line names the pick (it is said aloud); a count only when there is no line. Never "look at the phone": it is in a pocket.
+            // The line names the options and the pick (it is said aloud); a count only when there is no line. Never "look at the phone": it is in a pocket.
             val found = s.places?.placeIds?.size?.takeIf { it > 0 }?.let { "Found $it ${if (it == 1) "place" else "places"}." }
                 ?: s.items?.itemIds?.size?.takeIf { it > 0 }?.let { "Found $it ${if (it == 1) "thing" else "things"}." }
             return when (val say = s.say) {

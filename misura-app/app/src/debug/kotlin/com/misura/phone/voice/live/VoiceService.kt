@@ -59,6 +59,10 @@ class VoiceService : Service() {
     @Volatile private var active = false
     @Volatile private var linked = false
     @Volatile private var stopWhy: String? = null
+    /** Another app speaks for a moment (navigation turns, a notification sound): Misura holds its voice and microphone until it is done. */
+    @Volatile private var paused = false
+    @Volatile private var resumedAt = 0L
+    @Volatile private var out: HeadsetOut? = null
 
     override fun onBind(i: Intent?): IBinder? = null
 
@@ -132,10 +136,19 @@ class VoiceService : Service() {
     }
 
     private fun converse() {
-        active = true; VoiceWork.running = true
+        active = true; VoiceWork.running = true; paused = false
         val r = run
-        focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE).setAudioAttributes(HeadsetOut.ATTRS)
-            .setOnAudioFocusChangeListener { if (it < 0 && it != AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK && active) stopWhy = "audio taken by another app" }.build()
+        // Transient, not exclusive, and paused instead of ducked: a short turn by another app pauses the conversation, only a lasting loss ends it (1 Dec: Maps' first turn ended it).
+        focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT).setAudioAttributes(HeadsetOut.ATTRS).setWillPauseWhenDucked(true)
+            .setOnAudioFocusChangeListener { change ->
+                log("audio focus $change")
+                when (change) {
+                    // The time first: the loop must never see "not paused" with the old quiet clock.
+                    AudioManager.AUDIOFOCUS_GAIN -> { resumedAt = System.currentTimeMillis(); paused = false; out?.hold() }
+                    AudioManager.AUDIOFOCUS_LOSS_TRANSIENT, AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> { paused = true; out?.hold() }
+                    AudioManager.AUDIOFOCUS_LOSS -> if (active) stopWhy = "audio taken by another app"
+                }
+            }.build()
         if (audio.requestAudioFocus(focus!!) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) { end("audio in use"); return }
         Thread({
             val why = try { listen() } catch (e: Exception) { "listen ${e.javaClass.simpleName}" }
@@ -153,7 +166,8 @@ class VoiceService : Service() {
         val headers = try { signIn.get() } catch (e: java.util.concurrent.ExecutionException) { return "sign-in ${e.cause?.javaClass?.simpleName}" }
         stopWhy?.let { return it }
         val request = Request.Builder().url(codec.url).apply { headers.forEach { (k, v) -> header(k, v) } }.build()
-        val out = HeadsetOut(audio, { active && linked }) { why -> if (active && stopWhy == null) stopWhy = why }
+        val out = HeadsetOut(audio, { active && linked }, { paused }) { why -> if (active && stopWhy == null) stopWhy = why }
+        this.out = out
         val client = OkHttpClient.Builder().connectTimeout(10, TimeUnit.SECONDS).pingInterval(15, TimeUnit.SECONDS).followRedirects(false).followSslRedirects(false).build()
         val link = VoiceLink(codec, out, { reply -> MisuraGraph.voice.open(reply, ::log) }, { why -> if (active && stopWhy == null) stopWhy = why }, ::log)
         var rec: AudioRecord? = null
@@ -183,17 +197,19 @@ class VoiceService : Service() {
                 stopWhy?.let { return it }
                 if (audio.mode == AudioManager.MODE_IN_CALL || audio.mode == AudioManager.MODE_RINGTONE) return "phone call"
                 if (SystemClock.elapsedRealtime() - from > CAP_MS) return "time limit"
-                if (out.idle && !link.busy && System.currentTimeMillis() - link.lastActivity > QUIET_MS) return "quiet"
+                if (!paused && out.idle && !link.busy && System.currentTimeMillis() - maxOf(link.lastActivity, resumedAt) > QUIET_MS) return "quiet"
                 val k = mic.read(frame, 0, frame.size)
                 if (k <= 0) return "microphone $k"
                 stopWhy?.let { return it }
+                // Paused: silence keeps the link's clock going; the owner's words while another app speaks are not sent, and the mic may be off the headset meanwhile.
+                if (paused) { off = 0; link.mic(ByteArray(k)); continue }
                 // At the start and the end the microphone falls back to the phone's own for a moment: that audio is dropped.
                 if (!linked || mic.routedDevice?.type != AudioDeviceInfo.TYPE_BLUETOOTH_SCO) { if (++off > if (onHeadset) 20 else 50) return "headset microphone not in use"; continue }
                 onHeadset = true; off = 0
                 link.mic(frame.copyOf(k))
             }
         } finally {
-            link.close(); out.stop(); ws?.cancel(); client.dispatcher.executorService.shutdown()
+            this.out = null; link.close(); out.stop(); ws?.cancel(); client.dispatcher.executorService.shutdown()
             rec?.let { runCatching { it.stop() }; it.release() }
         }
     }
