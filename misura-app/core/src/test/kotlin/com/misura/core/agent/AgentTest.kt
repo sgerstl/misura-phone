@@ -133,7 +133,7 @@ class AgentTest {
         val guide = object : Guide {
             override suspend fun start(place: PlaceFact, mode: String) = GuideStart.Started
             override suspend fun stop() = true
-            override suspend fun status() = "Next: turn right onto Oranienstraße in 120 metres. 1.2 kilometres, 14 minutes to Taberna."
+            override suspend fun status() = "Next: turn right onto Station Road in 120 metres. 1.2 kilometres, 14 minutes to Taberna."
         }
         val r = agent(ScriptedBrain(call("directions", obj("status" to JsonPrimitive(true))), text("120 metres, then right.")), Directions({}, guide = guide))
         val id = r.agent.start("how far is it still?", TurnOrigin.OWNER); advanceUntilIdle()

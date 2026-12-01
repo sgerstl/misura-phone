@@ -7,15 +7,15 @@ class TurnNarratorTest {
     @Test fun saysEachTurnOnceAheadAndOnceWhenClose() {
         val n = TurnNarrator(soonMetres = 25)
         // First update: the coming turn, with its distance.
-        n.next(1, "Turn right onto Oranienstraße", 240) shouldBe "In 240 metres, turn right onto Oranienstraße"
+        n.next(1, "Turn right onto Station Road", 240) shouldBe "In 240 metres, turn right onto Station Road"
         // The same step again (about once a second): nothing new to say.
-        n.next(1, "Turn right onto Oranienstraße", 180) shouldBe null
+        n.next(1, "Turn right onto Station Road", 180) shouldBe null
         // Close to the turn: said once, without a distance.
-        n.next(1, "Turn right onto Oranienstraße", 20) shouldBe "Turn right onto Oranienstraße"
-        n.next(1, "Turn right onto Oranienstraße", 8) shouldBe null
+        n.next(1, "Turn right onto Station Road", 20) shouldBe "Turn right onto Station Road"
+        n.next(1, "Turn right onto Station Road", 8) shouldBe null
         // The next step starts already close: one line, no "in N metres".
-        n.next(2, "Turn left onto Adalbertstraße", 15) shouldBe "Turn left onto Adalbertstraße"
-        n.next(3, "Continue onto Skalitzer Straße", 1340) shouldBe "In 1.3 kilometres, continue onto Skalitzer Straße"
+        n.next(2, "Turn left onto Park Lane", 15) shouldBe "Turn left onto Park Lane"
+        n.next(3, "Continue onto Main Street", 1340) shouldBe "In 1.3 kilometres, continue onto Main Street"
         // No distance known: the instruction as it is.
         n.next(4, "Your destination is on the left", null) shouldBe "Your destination is on the left"
         // A blank instruction is never spoken.
