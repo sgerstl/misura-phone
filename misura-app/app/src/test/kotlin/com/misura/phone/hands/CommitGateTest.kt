@@ -8,12 +8,11 @@ class CommitGateTest {
     @Test fun wordsThatCommit() {
         assertEquals("send", commitWord("Send"))
         assertEquals("send", commitWord(" / Send message")) // an arrow button's hidden label
-        assertEquals("delete", commitWord("Delete alarm"))
-        assertEquals("löschen", commitWord("Wecker löschen"))
         assertEquals("pay", commitWord("Confirm and pay"))
     }
     @Test fun wordsThatDont() {
-        listOf("Sender", "Bookmarks", "Save", "OK", "Search", "Add alarm", "Reorder list", "").forEach { assertEquals(it, null, commitWord(it)) }
+        // Deleting stays on the phone: no card for it (owner, 1 Dec 2026). What goes out or costs money still asks.
+        listOf("Sender", "Bookmarks", "Save", "OK", "Search", "Add alarm", "Reorder list", "", "Delete alarm", "Remove", "Wecker löschen", "Entfernen").forEach { assertEquals(it, null, commitWord(it)) }
     }
     @Test fun oneYesCoversOneTapOnThatButtonForAWhile() {
         var now = 0L
