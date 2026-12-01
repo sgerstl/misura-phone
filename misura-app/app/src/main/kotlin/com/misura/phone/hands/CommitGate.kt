@@ -6,6 +6,10 @@ private val COMMIT = setOf(
     "senden", "absenden", "bezahlen", "zahlen", "kaufen", "bestellen", "buchen", "posten", "veröffentlichen", "überweisen", "anrufen", "teilen",
 )
 
+/** Deleting stays on the phone: the first delete of a request needs no card, a second one in it asks (owner, 1 Dec 2026). */
+private val DELETE = setOf("delete", "remove", "löschen", "entfernen")
+fun deleteWord(words: String): String? = Regex("[\\p{L}]+").findAll(words.lowercase()).map { it.value }.firstOrNull { it in DELETE }
+
 /** The commit word on a button, or null. Whole words only ("Sender" and "Bookmarks" don't count). Reads the visible text and the hidden label, so an arrow-only send button counts. */
 fun commitWord(words: String): String? = Regex("[\\p{L}]+").findAll(words.lowercase()).map { it.value }.firstOrNull { it in COMMIT }
 

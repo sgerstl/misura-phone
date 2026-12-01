@@ -94,6 +94,9 @@ fun flatten(root: UiNode, width: Int, height: Int, max: Int = 150): List<Seen> {
     return out
 }
 
+/** Marks a delete in the run's history (it survives a parked resume): the next one asks. */
+private const val DELETED = "(a delete: one per request; another needs the user's OK)"
+
 private const val PROMPT = """You operate one Android app for the user by reading its screen and acting on it. Each turn you get the goal, what you did so far, and the current screen as numbered elements. Call one tool per turn, except item: when recording, call item for every thing whose title you can read, including ones partly off screen (the app scrolls them into view itself), all in the same reply, then scroll for the next screenful.
 tap = press an element. type = replace a field's text (no need to tap it first). key enter submits a search; key back goes back or closes a dialog. scroll down shows what is further down the page. wait when the screen is still loading.
 When you already know the next screens (tap a search box, type into it, press enter), do them in one steps call: every call you save saves seconds. Steps after the first name their element by its exact words on that screen. Anything that sends, pays, books or deletes is never part of steps: do it as its own tap. Delete or remove only what the goal names (one thing unless it names more), then look at the screen and call done.
@@ -561,6 +564,7 @@ class UseApp(
             // The screen is the one the model saw when it chose (a sibling may change before the tap lands: the line says "looked the same", Codex review).
             // Its key adds each switch's on/off, which lives only in the line, not in the words (Codex review: a switch tapped back read as a repeat).
             val tappedAt = mutableMapOf<String, List<Int>>(); val refused = mutableSetOf<String>(); var repeats = 0
+            var deletedHere = false // a delete in this run, before batched steps write their history
             fun tapScreen(seen: List<Seen>) = seen.joinToString("\n") { x -> x.words + x.bounds.toList() + x.line.substringAfterLast('"') }
             // Steps (speed, 22 Nov): the rest of a steps call, run as rounds without a model call. Bound to what the model knew when it
             // planned them ([plannedWith] = words heard then); any stop clears them and the model sees the screen there (Codex audit).
@@ -698,7 +702,10 @@ class UseApp(
                     // ...and every word on its row, numbers and times included (a record "101" or "08:30" can be its only name): a list that put
                     // item B where A's Delete sat asks again (Codex reviews). A ticking countdown on the row therefore asks again too (friction, safe).
                     // ponytail: an item named only off its row (a detail page under a fixed toolbar Delete) is not told apart; that needs the goal's own words.
-                    val row = target?.let { t -> now.filter { !it.editable && it.words.isNotBlank() && it.bounds[1] < t.bounds[3] && it.bounds[3] > t.bounds[1] && !it.bounds.contentEquals(t.bounds) }.sortedBy { it.bounds[0] }.map { it.words }.joinToString("\n") }.orEmpty()
+                    val onRow = target?.let { t -> now.filter { !it.editable && it.words.isNotBlank() && it.bounds[1] < t.bounds[3] && it.bounds[3] > t.bounds[1] && !it.bounds.contentEquals(t.bounds) } }.orEmpty().sortedBy { it.bounds[0] }
+                    val row = onRow.joinToString("\n") { it.words }
+                    // The item a delete acts on: the nearest words (not another button) left of the button on its row (two timers side by side name the right one, Codex review).
+                    val item = target?.let { t -> onRow.filter { "] button " !in it.line && it.bounds[2] <= t.bounds[0] }.maxByOrNull { it.bounds[2] } }?.words ?: onRow.firstOrNull { "] button " !in it.line }?.words
                     if (gate.allows(pkg, label, session, goal = norm(goalIn), at = at, row = row, fits = ::fits)) return null
                     // One typed text and a send: no card without the chat's name on it. The model is sent back to point at it.
                     if (fields.size == 1 && who == null) return "not done: this sends a message. Do it again with to = the element in the top bar that shows the open chat's name"
@@ -719,7 +726,10 @@ class UseApp(
                             // Typed words without a named chat (a form): the question on top, the exact words below, so a yes never covers unseen text.
                             // No label otherwise: a labelled card can be answered by voice, and a form, a pay or a delete takes a tap (Codex review).
                             if (out.who.isNotEmpty() && fields.size == 1) { put("label", "$app · ${out.who.take(40)}"); put("line", out.text) }
-                            else put("line", "$app${if (out.who.isNotEmpty()) " · ${out.who.take(40)}" else ""}: $what?" + if (out.text.isNotEmpty()) "\n${out.text}" else "")
+                            else put("line", "$app${if (out.who.isNotEmpty()) " · ${out.who.take(40)}" else ""}: $what?" +
+                                // A delete names the thing on its row, so a yes is for that one item.
+                                (if (deleteWord(label) != null) item?.let { " · ${it.take(40)}" } ?: "" else "") +
+                                if (out.text.isNotEmpty()) "\n${out.text}" else "")
                             put("choices", buildJsonArray { add(JsonPrimitive(short.take(20))); add(JsonPrimitive("Don't")) })
                         })
                     }
@@ -764,8 +774,13 @@ class UseApp(
                     val buttonHigh = taker.bounds[3] - taker.bounds[1] < H / 12
                     val inner = if (taker === here[i] && buttonHigh && taker.label().isEmpty()) taker.labelsInside().takeIf { it.size <= 3 }.orEmpty().filter { it.trim().split(Regex("\\s+")).size <= 2 } else emptyList()
                     // Its own words, the taker's, a small button's inner words, then anything drawn at that spot inside it or on top of it.
-                    val label = (listOf(e.words, taker.label()) + inner).firstOrNull { commitWord(it) != null }
-                        ?: here.drop(i + 1).firstOrNull { commitWord(it.label()) != null }?.label()
+                    fun word(f: (String) -> String?) = (listOf(e.words, taker.label()) + inner).firstOrNull { f(it) != null }
+                        ?: here.drop(i + 1).firstOrNull { f(it.label()) != null }?.label()
+                    // A delete goes without a card once per request; a second one asks (a wrong "the timer" took three timers, 1 Dec).
+                    // ponytail: a delete control with no words or label at all is not counted, like the commit gate's own gap.
+                    val del = word(::deleteWord)
+                    // A delete word decides by the count even next to a commit word ("Delete post"): deleting stays on the phone (Codex review).
+                    val label = if (del != null) del.takeIf { deletedHere || did.any { DELETED in it } } else word(::commitWord)
                     // The live model ignored the hint (24 Nov, the Filters sheet until the step cap): a third same tap is not made.
                     val key = "${tapScreen(seen)}\u0000${e.words}${b.toList()}"
                     // Refused once per tap: the same words can hide progress (a value past the lines the model sees, a list growing below), so
@@ -778,7 +793,9 @@ class UseApp(
                     val went = HiddenInput.tap(s, x, y)
                     if (went == false) return if (ScreenReader.permissionQuestion(s.displayId)) PERMISSION_Q else "tap on ${e.line} did not go through"
                     tappedAt[key] = earlier + (did.size + 1) // an unconfirmed tap may have landed: it counts as made
-                    if (went == null) return "tap on ${e.line}: $UNCONFIRMED, so it may have landed. Look at the screen before tapping again"
+                    if (del != null) deletedHere = true
+                    if (went == null) return "tap on ${e.line}: $UNCONFIRMED, so it may have landed. Look at the screen before tapping again" + if (del != null) " $DELETED" else ""
+                    if (del != null && label == null) return "tapped ${e.line} $DELETED"
                     val before = earlier.firstOrNull() ?: return "tapped ${e.line}"
                     repeats++
                     return "tapped ${e.line}; you made the same tap on a same-looking screen at step $before. If it did not help then, try another route instead of repeating it"

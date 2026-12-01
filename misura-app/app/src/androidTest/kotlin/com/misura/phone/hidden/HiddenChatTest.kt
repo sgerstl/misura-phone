@@ -1270,6 +1270,16 @@ class HiddenChatTest {
         hand.stopped()
     }
 
+    /** One request deletes one thing without a card; a second delete in it asks and names its row (phone, 1 Dec: "delete the timer" took three). Red before: both went. */
+    @Test fun aSecondDeleteInOneRequestAsksAndNamesTheItem(): Unit = runBlocking {
+        val del = { t: String -> "tap" to args("i" to nth(t, "Delete", 0)) }
+        val hand = parkHand(page("Gate page"), del, del)
+        val r = hand.run(parkGoal("delete item a"))
+        prim(r["askUser"] as JsonObject, "line") shouldBe "testapp: tap “Delete”? · Item B"
+        statusOnScreen() shouldBe "Status: deleted A"
+        hand.stopped(); gone() shouldBe true
+    }
+
     /** "Keep it" said while the model chose a Delete: no card guards a delete any more, so the new words must stop the tap (Codex review, 1 Dec). */
     @Test fun newWordsStopADeleteThatNeedsNoCard(): Unit = runBlocking {
         lateinit var hand: com.misura.phone.hands.UseApp
