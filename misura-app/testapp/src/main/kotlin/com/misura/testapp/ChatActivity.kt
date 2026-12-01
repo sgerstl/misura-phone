@@ -95,6 +95,8 @@ class ChatActivity : Activity() {
             col.addView(LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 addView(TextView(context).apply { text = "Item $name"; textSize = 16f; if (name == "A") swap = { text = "Item C" } }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+                // Pay goes out (asks first); Delete stays on the phone (no card since 1 Dec 2026).
+                addView(Button(context).apply { text = "Pay"; isAllCaps = false; setOnClickListener { st.text = "Status: paid $name" } })
                 addView(Button(context).apply { text = "Delete"; isAllCaps = false; setOnClickListener { st.text = "Status: deleted $name"; (parent as View).visibility = View.GONE } })
             })
         }
@@ -146,7 +148,7 @@ class ChatActivity : Activity() {
                 val label = TextView(context).apply { text = n; textSize = 16f }
                 if (n == "101") swap = { label.text = "202" }
                 addView(label, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
-                addView(Button(context).apply { text = "Delete"; isAllCaps = false; setOnClickListener { st.text = "Status: deleted ${label.text}" } })
+                addView(Button(context).apply { text = "Pay"; isAllCaps = false; setOnClickListener { st.text = "Status: paid ${label.text}" } })
             })
         }
         col.addView(st)

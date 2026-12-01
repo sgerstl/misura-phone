@@ -22,7 +22,7 @@ Visible conversation history can continue after a provider change. Each provider
 
 ## Safety
 
-The intended safety rule: sending, paying, booking or deleting requires an approval card. This prototype has known limits:
+The intended safety rule: sending, paying or booking requires an approval card; deleting on the phone does not (owner, 1 Dec 2026). This prototype has known limits:
 
 - Messages also accept an exact spoken “go” through Hold to talk, followed by three seconds of Undo. Real-voice go/no recognition is **UNVERIFIED**.
 - The commit gate checks button words and labels, and Enter with typed text is gated. It can still miss unlabeled controls, page-supplied labels such as “Search” or “Continue” that actually commit, and web editors Android does not mark editable. Do not treat it as a complete barrier. Banking and payments are out of scope.

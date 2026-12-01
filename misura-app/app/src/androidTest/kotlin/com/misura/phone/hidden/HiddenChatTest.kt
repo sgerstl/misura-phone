@@ -1246,16 +1246,35 @@ class HiddenChatTest {
         wordless.stopped(); gone() shouldBe true
     }
 
-    /** The list puts another item under the approved Delete while the screen waits: the yes does not cover it (Codex review). */
+    /** Deleting stays on the phone: it needs no card (owner, 1 Dec 2026). Red before: the Delete tap stopped for a yes and nothing was deleted. */
+    @Test fun aDeleteGoesThroughWithoutACard(): Unit = runBlocking {
+        val hand = parkHand(page("Gate page"), { t -> "tap" to args("i" to nth(t, "Delete", 0)) }, { _ -> "done" to args("result" to "ok") })
+        val r = hand.run(parkGoal("delete item a"))
+        r["askUser"] shouldBe null
+        check("Status: deleted A" in shown[2]) { shown[2] }
+        hand.stopped()
+    }
+
+    /** "Keep it" said while the model chose a Delete: no card guards a delete any more, so the new words must stop the tap (Codex review, 1 Dec). */
+    @Test fun newWordsStopADeleteThatNeedsNoCard(): Unit = runBlocking {
+        lateinit var hand: com.misura.phone.hands.UseApp
+        hand = parkHand(page("Gate page"), { t -> hand.steer("no, keep it"); "tap" to args("i" to nth(t, "Delete", 0)) }, { _ -> "done" to args("result" to "ok") })
+        hand.run(parkGoal("delete item a"))
+        check("the user said something new" in shown[2]) { shown[2] }
+        check("Status: deleted A" !in shown.joinToString("\n")) { shown.last() }
+        hand.stopped()
+    }
+
+    /** The list puts another item under the approved Pay while the screen waits: the yes does not cover it (Codex review). */
     @Test fun aYesDoesNotCoverAnotherItemMovedUnderTheSameButton(): Unit = runBlocking {
-        val del = { t: String -> "tap" to args("i" to nth(t, "Delete", 0)) }
+        val del = { t: String -> "tap" to args("i" to nth(t, "Pay", 0)) }
         val hand = parkHand(page("Gate page"), del, del)
-        val first = hand.run(parkGoal("delete item a"))
+        val first = hand.run(parkGoal("pay item a"))
         hand.answered(askId(first), yes = true)
         shell("am broadcast -a com.misura.testapp.FLIP -p $TEST_PKG --ez swap true")
         val d = screen.taskDisplayOf(TEST_PKG).shouldNotBeNull()
         check(waitFor { ScreenReader.root(d)?.findAccessibilityNodeInfosByText("Item C")?.isNotEmpty() == true })
-        hand.run(parkGoal("delete item a"))["askUser"].shouldNotBeNull()
+        hand.run(parkGoal("pay item a"))["askUser"].shouldNotBeNull()
         statusOnScreen() shouldBe "Status: none"
         hand.stopped(); gone() shouldBe true
     }
@@ -1323,14 +1342,14 @@ class HiddenChatTest {
 
     /** Record 101 approved; the table puts 202 under the same Delete: the yes does not cover it. */
     @Test fun aNumberedRecordKeepsItsIdentity(): Unit = runBlocking {
-        val del = { t: String -> "tap" to args("i" to nth(t, "Delete", 0)) }
+        val del = { t: String -> "tap" to args("i" to nth(t, "Pay", 0)) }
         val hand = parkHand(page("Records"), del, del)
-        val first = hand.run(parkGoal("delete record 101"))
+        val first = hand.run(parkGoal("pay record 101"))
         hand.answered(askId(first), yes = true)
         shell("am broadcast -a com.misura.testapp.FLIP -p $TEST_PKG --ez swap true")
         val d = screen.taskDisplayOf(TEST_PKG).shouldNotBeNull()
         check(waitFor { ScreenReader.root(d)?.findAccessibilityNodeInfosByText("202")?.isNotEmpty() == true })
-        hand.run(parkGoal("delete record 101"))["askUser"].shouldNotBeNull()
+        hand.run(parkGoal("pay record 101"))["askUser"].shouldNotBeNull()
         statusOnScreen() shouldBe "Status: none"
         hand.stopped(); gone() shouldBe true
     }
@@ -1343,15 +1362,15 @@ class HiddenChatTest {
         check("Status: searched lamps" in shown[3]) { shown[3] }
     }
 
-    /** A yes for Delete on row A neither deletes row B in the same goal nor carries over to another goal. */
+    /** A yes for Pay on row A neither pays row B in the same goal nor carries over to another goal. */
     @Test fun aYesForOneRowCoversNeitherAnotherRowNorAnotherGoal(): Unit = runBlocking {
-        val hand = parkHand(page("Gate page"), { t -> "tap" to args("i" to nth(t, "Delete", 0)) }, { t -> "tap" to args("i" to nth(t, "Delete", 1)) },
-            page("Gate page"), { t -> "tap" to args("i" to nth(t, "Delete", 0)) })
-        val first = hand.run(parkGoal("delete item a"))
+        val hand = parkHand(page("Gate page"), { t -> "tap" to args("i" to nth(t, "Pay", 0)) }, { t -> "tap" to args("i" to nth(t, "Pay", 1)) },
+            page("Gate page"), { t -> "tap" to args("i" to nth(t, "Pay", 0)) })
+        val first = hand.run(parkGoal("pay item a"))
         hand.answered(askId(first), yes = true)
-        hand.run(parkGoal("delete item a"))["askUser"].shouldNotBeNull() // resumed, row B: asks again
+        hand.run(parkGoal("pay item a"))["askUser"].shouldNotBeNull() // resumed, row B: asks again
         statusOnScreen() shouldBe "Status: none"
-        hand.run(parkGoal("delete item b"))["askUser"].shouldNotBeNull() // another goal, fresh screen, row A: asks again
+        hand.run(parkGoal("pay item b"))["askUser"].shouldNotBeNull() // another goal, fresh screen, row A: asks again
         statusOnScreen() shouldBe "Status: none"
         hand.stopped(); gone() shouldBe true
     }
