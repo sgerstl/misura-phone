@@ -24,9 +24,11 @@ DEBUG_EXPORTED = {
     ("activity", ".debug.HiddenScreenProbeActivity"): "android.permission.DUMP",
     # Opened by the Bluetooth stack on a headset's button; no ordinary app holds this permission.
     ("activity", ".voice.live.VoiceEntry"): "android.permission.BLUETOOTH_PRIVILEGED",
+    # Shows Google's navigation terms once, opened over adb.
+    ("activity", ".nav.NavTermsActivity"): "android.permission.DUMP",
 }
 # Debug components nothing outside the app can reach.
-DEBUG_INTERNAL = {("service", ".voice.live.VoiceService")}
+DEBUG_INTERNAL = {("service", ".voice.live.VoiceService"), ("provider", ".nav.PocketGuideInit")}
 
 # SHA-256 of NFKC/casefolded ASCII words joined by one space. Known values only;
 # this cannot discover arbitrary names or certify private Git history.

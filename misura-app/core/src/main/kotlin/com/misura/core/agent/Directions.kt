@@ -18,26 +18,65 @@ fun directionsUrl(place: PlaceFact, mode: String? = null): String? {
     return "https://www.google.com/maps/dir/?api=1&destination=${encode(place.label)}&destination_place_id=${encode(place.id)}$go"
 }
 private val MODES = listOf("walking", "driving", "bicycling", "transit")
+/** Ways of travel the phone's own navigation guides; transit stays with the Maps app. */
+private val GUIDED = setOf("walking", "bicycling", "driving")
+
+/** What the phone's own navigation made of a start. */
+sealed interface GuideStart {
+    data object Started : GuideStart
+    /** Not on this phone or not set up (no key, terms not accepted): Maps takes over. */
+    data class Unavailable(val why: String) : GuideStart
+    /** It tried and failed (no route, no location): said as it is, never covered by Maps. */
+    data class Failed(val why: String) : GuideStart
+}
+
+/**
+ * Turn-by-turn on the phone itself, with its own voice, running after the conversation ends: Maps only navigates on an unlocked
+ * phone (1 Dec log), and the phone stays in the pocket.
+ */
+interface Guide {
+    suspend fun start(place: PlaceFact, mode: String): GuideStart
+    /** True when navigation was running. */
+    suspend fun stop(): Boolean
+}
 
 /** Only the session's find_places facts can name a navigation destination. */
-class Directions(private val open: (String) -> Unit, private val places: Map<String, PlaceFact> = emptyMap()) : Tool {
-    override val spec = ToolSpec("directions", "Send a route to Maps to a place from this session's find_places results. placeId = its returned id. " +
-        "mode = walking, driving, bicycling or transit, from what the user said or what you know about them; if you don't know, ask instead of calling.",
-        schema("placeId" to "string", "mode" to "string", required = listOf("placeId", "mode")))
-    internal fun withPlaces(facts: Map<String, PlaceFact>) = Directions(open, facts)
+class Directions(private val open: (String) -> Unit, private val places: Map<String, PlaceFact> = emptyMap(), private val guide: Guide? = null) : Tool {
+    override val spec = ToolSpec("directions", "Navigate to a place from this session's find_places results. placeId = its returned id. " +
+        "mode = walking, driving, bicycling or transit, from what the user said or what you know about them; if you don't know, ask instead of calling. " +
+        "stop = true (no place) ends navigation.",
+        schema("placeId" to "string", "mode" to "string", "stop" to "boolean"))
+    internal fun withPlaces(facts: Map<String, PlaceFact>) = Directions(open, facts, guide)
     private fun place(args: JsonObject) = (args["placeId"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.let { places[it] }
     private fun mode(args: JsonObject) = (args["mode"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.lowercase()?.takeIf { it in MODES }
-    override fun label(args: JsonObject) = "Maps: ${mode(args) ?: "directions"} to ${place(args)?.label ?: "place"}"
-    override fun summary(result: JsonObject): String? = null
-    override suspend fun run(args: JsonObject): JsonObject = buildJsonObject {
+    private fun stop(args: JsonObject) = (args["stop"] as? JsonPrimitive)?.content == "true"
+    // The label is written before the outcome is known; the summary says what happened (Codex: never "Navigating" when Maps got it).
+    override fun label(args: JsonObject) = if (stop(args)) "Stopping navigation" else "Directions: ${mode(args) ?: "directions"} to ${place(args)?.label ?: "place"}"
+    override fun summary(result: JsonObject): String? = when {
+        result.containsKey("navigating") -> "Navigating"
+        result.containsKey("sent") -> "Sent to Maps"
+        else -> null
+    }
+    override suspend fun run(args: JsonObject): JsonObject {
+        if (stop(args)) return buildJsonObject { put("stopped", if (guide?.stop() == true) "navigation ended" else "no navigation was running") }
         val mode = mode(args)
-        val url = place(args)?.let { directionsUrl(it, mode) }
-        if (url == null) put("error", "placeId must come from this session's find_places results")
-        else if (mode == null) put("error", "mode is required: walking, driving, bicycling or transit; ask the user if you don't know")
-        else runCatching { open(url) }.exceptionOrNull().let { e ->
-            // A policy refusal (protected handler) keeps its own line; anything else stays generic.
-            // Sent is not navigating: Maps starts navigation only on an unlocked phone, and Misura can't see what it did (1 Dec log).
-            if (e == null) put("sent", "Maps has the route; Misura cannot see whether navigation started (Maps starts it only on an unlocked phone)") else put("error", (e as? SecurityException)?.message ?: "Maps could not be opened")
+        val place = place(args)
+        val url = place?.let { directionsUrl(it, mode) }
+        if (place == null || url == null) return buildJsonObject { put("error", "placeId must come from this session's find_places results") }
+        if (mode == null) return buildJsonObject { put("error", "mode is required: walking, driving, bicycling or transit; ask the user if you don't know") }
+        val own = if (mode in GUIDED) guide?.start(place, mode) else null
+        return buildJsonObject {
+            when (own) {
+                GuideStart.Started -> put("navigating", "the phone is navigating; its voice says the turns on the headphones and keeps going after this conversation; directions with stop = true ends it")
+                is GuideStart.Failed -> put("error", "navigation did not start: ${own.why}")
+                // Sent is not navigating: Maps starts navigation only on an unlocked phone, and Misura can't see what it did (1 Dec log).
+                is GuideStart.Unavailable, null -> runCatching { open(url) }.exceptionOrNull().let { e ->
+                    // A policy refusal (protected handler) keeps its own line; anything else stays generic.
+                    // Maps took over: the phone's own guidance to an older place must not keep talking (Codex P2).
+                    if (e == null) { guide?.stop(); put("sent", "Maps has the route; Misura cannot see whether navigation started (Maps starts it only on an unlocked phone)") }
+                    else put("error", (e as? SecurityException)?.message ?: "Maps could not be opened")
+                }
+            }
         }
     }
 }
