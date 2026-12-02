@@ -119,14 +119,14 @@ class ReferencesTest {
     }
 
     @Test fun ageFromFrontmatterElseFirstSeenChange() = runBlocking {
-        served = zip("t/a.md" to md("---\ntitle: x\nmeta:\n  modified: 2026-11-20\n---\nbody"), "t/b.md" to md("plain"))
+        served = zip("t/a.md" to md("---\ntitle: x\nmetadata:\n  modified: 2026-11-20\n---\nbody"), "t/b.md" to md("plain"))
         val r = refs(); r.refresh()
         now = LocalDate.of(2026, 12, 2).atStartOfDay().toInstant(ZoneOffset.UTC).toEpochMilli() + 3600_000
         val a = r.files().first { it.path == "a.md" }; val b = r.files().first { it.path == "b.md" }
         assertEquals("12 days ago", r.ageOf(a))
         assertNull(b.changedAt); assertNull(r.ageOf(b)) // very first sync: unknown
         now += DAY
-        served = zip("t/a.md" to md("---\ntitle: x\nmeta:\n  modified: 2026-11-20\n---\nbody"), "t/b.md" to md("plain, changed"), "t/c.md" to md("new"))
+        served = zip("t/a.md" to md("---\ntitle: x\nmetadata:\n  modified: 2026-11-20\n---\nbody"), "t/b.md" to md("plain, changed"), "t/c.md" to md("new"))
         r.refresh()
         val b2 = r.files().first { it.path == "b.md" }; val c = r.files().first { it.path == "c.md" }
         assertEquals(now, b2.changedAt); assertEquals("today", r.ageOf(b2)); assertEquals(now, c.changedAt)
@@ -166,12 +166,85 @@ class ReferencesTest {
         assertNotNull(r.refresh().lastError)
     }
 
+    private fun cdOffset(z: ByteArray): Int = (0..z.size - 4).first { z[it] == 0x50.toByte() && z[it + 1] == 0x4b.toByte() && z[it + 2] == 1.toByte() && z[it + 3] == 2.toByte() }
+
+    @Test fun truncatedZipKeepsOldCopyMidEntry() = runBlocking {
+        val r = refs(); served = zip("t/a.md" to md("one")); r.refresh()
+        val noise = java.util.Random(1).let { rnd -> ByteArray(5000).also(rnd::nextBytes) }
+        val full = zip("t/a.md" to md("one"), "t/b.md" to noise, "t/c.md" to md("three"))
+        served = full.copyOf(full.size / 2)
+        assertNotNull(r.refresh().lastError)
+        assertEquals(listOf("one"), r.files().map { it.text })
+    }
+
+    @Test fun truncatedZipKeepsOldCopyBeforeCentralDirectory() = runBlocking {
+        val r = refs(); served = zip("t/a.md" to md("one")); r.refresh()
+        val full = zip("t/a.md" to md("two"), "t/b.md" to md("new"))
+        served = full.copyOf(cdOffset(full)) // both entries whole, archive end missing
+        assertNotNull(r.refresh().lastError)
+        assertEquals(listOf("one"), r.files().map { it.text })
+    }
+
+    @Test fun totalCapCountsUtf8Bytes() = runBlocking {
+        val body = "é".repeat(30_000).toByteArray() // 60,000 bytes, 30,000 characters
+        served = zip(*(1..40).map { "t/f%02d.md".format(it) to body }.toTypedArray())
+        val r = refs(); val status = r.refresh()
+        assertTrue(r.files().sumOf { it.text.toByteArray().size } <= 2 * 1024 * 1024)
+        assertTrue(r.files().size <= 34)
+        assertNotNull(status.lastError)
+    }
+
+    @Test fun tooManyEntriesIsAFailureNotAPartialCopy() = runBlocking {
+        val r = refs(); served = zip("t/a.md" to md("one")); r.refresh()
+        served = zip(*(1..20_001).map { "t/x$it.txt" to ByteArray(0) }.toTypedArray())
+        assertNotNull(r.refresh().lastError)
+        assertEquals(listOf("one"), r.files().map { it.text })
+        served = zip(*(1..2_001).map { "t/x$it.md" to ByteArray(0) }.toTypedArray())
+        assertNotNull(r.refresh().lastError)
+        assertEquals(listOf("one"), r.files().map { it.text })
+    }
+
+    private suspend fun modifiedAge(fm: String): String? {
+        served = zip("t/a.md" to md(fm)); val r = refs(); r.refresh()
+        now = LocalDate.of(2026, 12, 2).atStartOfDay().toInstant(ZoneOffset.UTC).toEpochMilli()
+        return r.ageOf(r.files().single())
+    }
+
+    @Test fun frontmatterOnlyTopLevelOrMetadataModifiedCounts() = runBlocking {
+        assertEquals("yesterday", modifiedAge("---\nmodified: 2026-12-01\n---\nx"))
+        assertEquals("yesterday", modifiedAge("---\nmetadata:\n  modified: 2026-12-01\n---\nx"))
+        // inside a block scalar: ignored, the real nested date wins
+        assertEquals("11 months ago", modifiedAge("---\ndescription: |\n  modified: 2026-12-02\nmetadata:\n  modified: 2026-01-01\n---\nx"))
+        assertNull(modifiedAge("---\ndescription: |\n  modified: 2026-12-02\n---\nx")) // block scalar only: unknown
+        assertNull(modifiedAge("---\nother:\n  modified: 2026-12-01\n---\nx")) // not under metadata
+        assertNull(modifiedAge("---\nmodified: 2026-12-01\nno closing delimiter"))
+        assertNull(modifiedAge("\n---\nmodified: 2026-12-01\n---\n")) // not on line 1
+        assertNull(modifiedAge("body\n---\nmodified: 2026-12-01\n---\n"))
+    }
+
+    @Test fun malformedPathsAndForeignWrappersAreRejected() = runBlocking {
+        for (bad in listOf("../a.md", ".hidden/a.md", "archive/a.md", "/t/a.md", "t//a.md", "t/../a.md")) {
+            served = zip(bad to md("x")); val r = refs(); r.refresh()
+            assertEquals(bad, emptyList<String>(), r.files().map { it.path })
+        }
+        served = zip("t/a.md" to md("1"), "u/b.md" to md("2")); val r = refs(); r.refresh()
+        assertEquals(listOf("a.md"), r.files().map { it.path }) // only the archive's one wrapper
+    }
+
     // ---- ZipDownload against a real local server ----
     private val local = setOf("127.0.0.1", "localhost")
 
     @Test fun zipDownloadStopsMidStream() = runBlocking {
         TinyHttp { 200 to "" }.use { s ->
             s.binary = ByteArray(100_000)
+            assertNull(ZipDownload(local, https = false).fetch(s.base + "/z", emptyMap(), 50_000))
+            assertEquals(100_000, ZipDownload(local, https = false).fetch(s.base + "/z", emptyMap(), 200_000)!!.size)
+        }
+    }
+
+    @Test fun zipDownloadStopsWhenNoContentLengthIsGiven() = runBlocking {
+        TinyHttp { 200 to "" }.use { s ->
+            s.binary = ByteArray(100_000); s.omitLength = true
             assertNull(ZipDownload(local, https = false).fetch(s.base + "/z", emptyMap(), 50_000))
             assertEquals(100_000, ZipDownload(local, https = false).fetch(s.base + "/z", emptyMap(), 200_000)!!.size)
         }

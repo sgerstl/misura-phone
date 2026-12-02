@@ -33,7 +33,9 @@ const val REF_BRANCH = "ref_branch"
 const val REF_TOKEN = "ref_token"
 
 private const val FILE_MAX = 64 * 1024
-private const val TEXT_MAX = 2 * 1024 * 1024
+private const val TEXT_MAX = 2 * 1024 * 1024 // UTF-8 bytes
+private const val ENTRIES_MAX = 20_000 // zip entries scanned
+private const val FILES_MAX = 2_000 // Markdown files kept
 const val REF_DOWNLOAD_MAX = 20 * 1024 * 1024
 private const val INFLATE_MAX = 256L * 1024 * 1024 // every byte the zip unpacks to, skipped entries included
 private const val STALE_MS = 30 * 60_000L
@@ -103,8 +105,8 @@ class References(
         } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { null }
         if (bytes == null) { lastError = "download failed"; return }
         if (bytes.size > REF_DOWNLOAD_MAX) { lastError = "download over the 20 MB limit"; return }
-        val unpacked = try { unpack(bytes) } catch (_: Exception) { null }
-        if (unpacked == null) { lastError = "not a readable zip"; return }
+        val unpacked = try { unpack(bytes) } catch (e: Refused) { lastError = e.message; return } catch (_: Exception) { null }
+        if (unpacked == null) { lastError = "not a readable or complete zip"; return }
         val before = stored()
         val old = before.files.associateBy { it.path }
         val first = before.lastOk == null
@@ -126,27 +128,34 @@ class References(
             val sealed = cipher.encryptStrict(json.encodeToString(Stored.serializer(), value).toByteArray(Charsets.UTF_8)) ?: return false
             dir.mkdirs()
             tmp.writeBytes(sealed)
-            try { Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING) }
-            catch (_: java.nio.file.AtomicMoveNotSupportedException) { Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING) }
+            // Atomic or nothing: a non-atomic replace could lose the old file on a failure half-way.
+            Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
             true
         } catch (_: Exception) { false } finally { if (tmp.exists()) tmp.delete() }
     }
 
     private class Unpacked(val files: List<Pair<String, String>>, val hitTextCap: Boolean)
+    private class Refused(message: String) : Exception(message)
 
-    /** Streams the zip: an entry is never read past 64 KB (+1 to see it is over), and the whole unpacking stops at [INFLATE_MAX]. */
+    /**
+     * Streams the zip: an entry is never read past 64 KB (+1 to see it is over), the whole unpacking stops at [INFLATE_MAX], and a copy
+     * is only offered when the archive is provably complete (end record present, entry count matching). Too many entries or files = refused.
+     */
     private fun unpack(zip: ByteArray): Unpacked {
         val out = mutableListOf<Pair<String, String>>()
         var total = 0
         var inflated = 0L
         var capped = false
         var entries = 0
+        var wrapper: String? = null
         ZipInputStream(ByteArrayInputStream(zip)).use { z ->
             val buffer = ByteArray(8192)
             while (true) {
                 val entry = z.nextEntry ?: break
-                entries++
-                val path = if (entry.isDirectory) null else wanted(entry.name)
+                if (++entries > ENTRIES_MAX) throw Refused("zip has over $ENTRIES_MAX entries")
+                val first = entry.name.takeIf { cleanPath(it) }?.split('/')?.first()
+                if (wrapper == null) wrapper = first
+                val path = if (entry.isDirectory || first == null || first != wrapper) null else wanted(entry.name)
                 val body = ByteArrayOutputStream()
                 var tooBig = false
                 while (true) {
@@ -159,20 +168,50 @@ class References(
                 if (path == null || tooBig) continue
                 val raw = body.toByteArray()
                 if (raw.any { it == 0.toByte() }) continue
-                val text = raw.toString(Charsets.UTF_8)
-                if (total + text.length > TEXT_MAX) { capped = true; break }
-                total += text.length
-                out += path to text
+                if (total + raw.size > TEXT_MAX) { capped = true; break }
+                if (out.size >= FILES_MAX) throw Refused("over $FILES_MAX Markdown files")
+                total += raw.size
+                out += path to raw.toString(Charsets.UTF_8)
             }
         }
         require(entries > 0) { "no entries: not a zip" }
+        // Stopping early at the text cap is a chosen stop; anything else must end with the zip's own end record and the entry count it states.
+        if (!capped) require(declaredEntries(zip) == entries) { "zip is incomplete" }
         return Unpacked(out, capped)
     }
 
-    /** The path inside the repo (the zip's top folder dropped), or null for anything that is not a plain Markdown file to read. */
+    /** Entry count from the end-of-central-directory record, or -1 when there is none (a truncated download) or the archive is zip64. */
+    private fun declaredEntries(z: ByteArray): Int {
+        var i = z.size - 22
+        val lowest = maxOf(0, z.size - 22 - 65535)
+        while (i >= lowest) {
+            if (z[i] == 0x50.toByte() && z[i + 1] == 0x4b.toByte() && z[i + 2] == 5.toByte() && z[i + 3] == 6.toByte()) {
+                fun u16(o: Int) = (z[o].toInt() and 0xff) or ((z[o + 1].toInt() and 0xff) shl 8)
+                fun u32(o: Int) = u16(o).toLong() or (u16(o + 2).toLong() shl 16)
+                val count = u16(i + 10)
+                val cdEnd = u32(i + 12) + u32(i + 16)
+                return if (count != 0xFFFF && cdEnd <= i) count else -1
+            }
+            i--
+        }
+        return -1
+    }
+
+    /** No empty, `.` or `..` segment and no leading slash (one trailing slash for a folder is fine). */
+    private fun cleanPath(name: String): Boolean {
+        val n = name.replace('\\', '/')
+        if (n.startsWith("/")) return false
+        val parts = n.removeSuffix("/").split('/')
+        return parts.all { it.isNotEmpty() && it != "." && it != ".." }
+    }
+
+    /** The path inside the repo (the zip's wrapper folder dropped), or null for anything that is not a plain Markdown file to read. */
     private fun wanted(name: String): String? {
-        val parts = name.replace('\\', '/').split('/').filter { it.isNotEmpty() }
+        if (!cleanPath(name)) return null
+        val parts = name.replace('\\', '/').split('/')
         if (parts.size < 2) return null
+        val wrapper = parts.first()
+        if (wrapper.startsWith(".") || wrapper.equals("archive", ignoreCase = true)) return null
         val inner = parts.drop(1)
         if (inner.any { it.startsWith(".") } || inner.dropLast(1).any { it.equals("archive", ignoreCase = true) }) return null
         if (!inner.last().endsWith(".md", ignoreCase = true)) return null
@@ -206,19 +245,39 @@ class References(
         }
     }
 
+    /** `modified:` as a top-level key or directly inside a top-level `metadata:`, in a frontmatter block that opens on line 1 and is closed; else null. */
     private fun frontmatterModified(text: String): Long? {
-        if (!text.startsWith("---")) return null
-        val lines = text.lineSequence().drop(1).takeWhile { it.trim() != "---" }
-        val date = lines.firstNotNullOfOrNull { MODIFIED.find(it)?.groupValues?.get(1) } ?: return null
-        return runCatching { LocalDate.parse(date).atStartOfDay().toInstant(ZoneOffset.UTC).toEpochMilli() }.getOrNull()
+        val lines = text.lines()
+        if (lines.firstOrNull()?.trimEnd() != "---") return null
+        val end = lines.drop(1).indexOfFirst { it.trimEnd() == "---" }
+        if (end < 0) return null
+        var inMetadata = false
+        var childIndent = -1
+        for (line in lines.subList(1, end + 1)) {
+            if (line.isBlank() || line.trimStart().startsWith("#") || ':' !in line) continue
+            val indent = line.length - line.trimStart().length
+            val key = line.trim().substringBefore(':').trim()
+            val value = line.substringAfter(':').trim()
+            // Indented lines under any other top-level key (a block scalar included) are never read.
+            val here = when {
+                indent == 0 -> { inMetadata = key == "metadata" && value.isEmpty(); childIndent = -1; true }
+                inMetadata -> { if (childIndent < 0) childIndent = indent; indent == childIndent }
+                else -> false
+            }
+            if (here && key == "modified" && (indent == 0 || inMetadata)) return parseDate(value)
+        }
+        return null
     }
+
+    private fun parseDate(v: String): Long? = MODIFIED.find(v)?.groupValues?.get(1)
+        ?.let { runCatching { LocalDate.parse(it).atStartOfDay().toInstant(ZoneOffset.UTC).toEpochMilli() }.getOrNull() }
 
     private fun sha256(s: String) = MessageDigest.getInstance("SHA-256").digest(s.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
 
     private companion object {
         val REPO = Regex("[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
         val BRANCH = Regex("[A-Za-z0-9._/-]+")
-        val MODIFIED = Regex("""^\s*modified:\s*["']?(\d{4}-\d{2}-\d{2})""")
+        val MODIFIED = Regex("""^["']?(\d{4}-\d{2}-\d{2})""")
     }
 }
 

@@ -9,6 +9,8 @@ class TinyHttp(private val responseHeaders: Map<String, String> = emptyMap(), pr
     val requests = mutableListOf<Req>()
     /** When set, a 200 answer carries these raw bytes (a zip) instead of the text. */
     @Volatile var binary: ByteArray? = null
+    /** True = answer with no Content-Length (body until the connection closes), as a streaming server would. */
+    @Volatile var omitLength = false
     private val server = ServerSocket(0)
     val base = "http://127.0.0.1:${server.localPort}"
 
@@ -31,7 +33,7 @@ class TinyHttp(private val responseHeaders: Map<String, String> = emptyMap(), pr
                         val bytes = binary?.takeIf { reply.first == 200 } ?: reply.second.toByteArray()
                         s.getOutputStream().apply {
                             val extra = responseHeaders.entries.joinToString("") { "${it.key}: ${it.value}\r\n" }
-                            write("HTTP/1.1 ${reply.first} X\r\n${extra}Content-Type: application/json\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n".toByteArray())
+                            write("HTTP/1.1 ${reply.first} X\r\n${extra}Content-Type: application/json\r\n${if (omitLength) "" else "Content-Length: ${bytes.size}\r\n"}Connection: close\r\n\r\n".toByteArray())
                             write(bytes); flush()
                         }
                     }
