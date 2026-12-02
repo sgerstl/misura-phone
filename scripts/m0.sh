@@ -42,6 +42,11 @@ ask() {
 }
 pass() { if eval "$1"; then echo PASS; else echo CHECK; fi; }
 
+# The screen locks after its own timeout (30 s here) while a task waits, and a locked phone stops the run. Keep it on for
+# the run, put the owner's timeout back on any exit. "stay awake while charging" needs the cable to charge; this doesn't.
+old_timeout=$(a settings get system screen_off_timeout | tr -d '\r')
+a settings put system screen_off_timeout 1800000
+trap 'a settings put system screen_off_timeout "$old_timeout"' EXIT
 : > "$dir/detail.md"
 { echo "# M0 $(date '+%F %H:%M')"; echo; echo "Phone: $(a getprop ro.product.model) Android $(a getprop ro.build.version.release) $(a getprop ro.build.display.id)"
   echo "APK: $(a dumpsys package com.misura.phone | grep -m1 lastUpdateTime | tr -d ' ')"; echo
