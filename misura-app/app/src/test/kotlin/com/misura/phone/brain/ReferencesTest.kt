@@ -185,6 +185,15 @@ class ReferencesTest {
         assertEquals(listOf("one"), r.files().map { it.text })
     }
 
+    @Test fun truncatedZipIsRefusedEvenWhenTheTextCapWouldStopFirst() = runBlocking {
+        val r = refs(); served = zip("t/a.md" to md("one")); r.refresh()
+        val body = ByteArray(60 * 1024) { 'y'.code.toByte() }
+        val full = zip(*(1..40).map { "t/f%02d.md".format(it) to body }.toTypedArray())
+        served = full.copyOf(cdOffset(full))
+        assertNotNull(r.refresh().lastError)
+        assertEquals(listOf("one"), r.files().map { it.text })
+    }
+
     @Test fun totalCapCountsUtf8Bytes() = runBlocking {
         val body = "é".repeat(30_000).toByteArray() // 60,000 bytes, 30,000 characters
         served = zip(*(1..40).map { "t/f%02d.md".format(it) to body }.toTypedArray())
@@ -218,6 +227,12 @@ class ReferencesTest {
         assertNull(modifiedAge("---\ndescription: |\n  modified: 2026-12-02\n---\nx")) // block scalar only: unknown
         assertNull(modifiedAge("---\nother:\n  modified: 2026-12-01\n---\nx")) // not under metadata
         assertNull(modifiedAge("---\nmodified: 2026-12-01\nno closing delimiter"))
+        assertNull(modifiedAge("---\nmetadata:\n  |\n    modified: 2026-12-01\n---\nx")) // scalar text, not a key
+        assertEquals("yesterday", modifiedAge("---\nmetadata: # dates\n  modified: 2026-12-01 # last edit\n---\nx"))
+        assertEquals("yesterday", modifiedAge("---\nmetadata:\n  owner: x\n  modified: 2026-12-01T10:00:00Z\n---\nx"))
+        assertNull(modifiedAge("---\nmodified: soon\n---\nx"))
+        assertNull(modifiedAge("---\nmetadata:\n  modified: 2026-13-45\n---\nx"))
+        assertNull(modifiedAge("---\nmetadata:\n  note:\n    modified: 2026-12-01\n---\nx")) // deeper than the child indent
         assertNull(modifiedAge("\n---\nmodified: 2026-12-01\n---\n")) // not on line 1
         assertNull(modifiedAge("body\n---\nmodified: 2026-12-01\n---\n"))
     }
