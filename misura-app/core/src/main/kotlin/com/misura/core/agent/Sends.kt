@@ -16,6 +16,8 @@ interface Drafter {
     suspend fun discard(taskId: String)
     /** The controller still awaits a tap on this exact task. Metadata comes from its saved payload, never the model. */
     suspend fun pending(taskId: String): Draft.Ready? = null
+    /** One saved group, including sent members for partial-send accounting; empty when no member needs attention. */
+    suspend fun restore(taskIds: List<String>): List<Draft.Ready> = taskIds.mapNotNull { pending(it) }
 }
 
 sealed interface Draft {
@@ -31,12 +33,23 @@ fun Task.pendingDraft(): Draft.Ready? {
     return Draft.Ready(id, p["name"] ?: return null, p["app"] ?: return null, p["pkg"])
 }
 
-/** Retain grouping/continuation on a current card; recover masked older tasks only from this session's step ids. */
-suspend fun Session.pendingDraft(load: suspend (String) -> Draft.Ready?): Say.Approve? {
+/** Latest draft-producing turn only. New steps also distinguish successive groups within a list's single turn. */
+fun Session.latestDraftIds(): List<String> {
+    val drafts = steps.filter { it.taskId != null }
+    val last = drafts.lastOrNull() ?: return (say as? Say.Approve)?.all.orEmpty()
+    val group = drafts.filter { if (last.draftGroup != null) it.draftGroup == last.draftGroup else it.turn == last.turn }
+    // Legacy steps lack group ids. A saved card is a lower bound, even after every task on it was sent.
+    val anchor = group.indexOfFirst { it.taskId == (say as? Say.Approve)?.taskId }
+    return (if (anchor >= 0) group.drop(anchor) else group).mapNotNull { it.taskId }.distinct()
+}
+
+/** Restore only the selected group; never gather pending tasks from unrelated turns. */
+suspend fun Session.pendingDraft(load: suspend (List<String>) -> List<Draft.Ready>): Say.Approve? {
     val current = say as? Say.Approve
-    if (current != null && current.all.any { load(it) != null }) return current
-    val pending = steps.mapNotNull { it.taskId }.distinct().mapNotNull { load(it) }
+    val ids = latestDraftIds()
+    val pending = load(ids)
     val first = pending.firstOrNull() ?: return null
+    if (current != null && current.all == ids) return current
     return Say.Approve(first.taskId, first.name, first.app, also = pending.drop(1).map { Say.Also(it.taskId, it.name) })
 }
 

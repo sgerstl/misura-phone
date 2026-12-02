@@ -19,6 +19,8 @@ data class Session(
     val pendingCalls: PendingCalls? = null,
     /** A later answer alongside a still-pending approval card. The card remains [say]; speech and screen keep this answer too. */
     val approvalAnswer: Say.Answer? = null,
+    /** Non-gated follow-up question or problem beside a pending message; never another approval. */
+    val approvalAside: Say? = null,
 )
 
 /** Durable evidence until the ordered result turn is appended. Older sessions have no evidence. */

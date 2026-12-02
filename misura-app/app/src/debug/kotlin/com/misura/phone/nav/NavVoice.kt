@@ -19,6 +19,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
+import okhttp3.Call
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
@@ -37,7 +38,9 @@ class NavVoice(private val app: Context) {
     /** Moves on with every [dropWaiting]: a line queued before it is never started; one playing goes on. */
     @Volatile private var waiting = 0
     private val audio = app.getSystemService(AudioManager::class.java)
-    private val client = OkHttpClient.Builder().callTimeout(15, TimeUnit.SECONDS).build()
+    private val client = OkHttpClient.Builder().callTimeout(8, TimeUnit.SECONDS).build()
+    /** Protected by this monitor, including registration versus supersede/stop. */
+    private var inFlight: Call? = null
     private var tts: TextToSpeech? = null
     private val attrs = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()
 
@@ -48,7 +51,8 @@ class NavVoice(private val app: Context) {
         // Only navigation lines count for [dropWaiting]; the end-of-conversation line is not a turn (Codex re-check 2).
         // Conflation covers the channel, not a line already waiting on synthesis. Retire that one too;
         // playback checks only epoch, so a line that has started sounding still finishes.
-        val n = if (headphonesOnly) 0 else { waiting++; ++handed }
+        if (headphonesOnly && handed != started) return@synchronized
+        val n = if (headphonesOnly) 0 else { waiting++; inFlight?.cancel(); ++handed }
         lines.trySend(Line(epoch, waiting, line, headphonesOnly, n))
         Unit
     }
@@ -59,10 +63,10 @@ class NavVoice(private val app: Context) {
 
     /** Drops what waits; what plays goes on. */
     /** Returns whether a line that had not played yet was dropped. */
-    fun dropWaiting(): Boolean = synchronized(this) { waiting++; (handed != started).also { started = handed } }
+    fun dropWaiting(): Boolean = synchronized(this) { waiting++; inFlight?.cancel(); (handed != started).also { started = handed } }
 
     /** Drops what waits and stops what plays. */
-    fun clear() { epoch++; tts?.stop() }
+    fun clear() = synchronized(this) { epoch++; waiting++; inFlight?.cancel(); started = handed; tts?.stop(); Unit }
 
     private suspend fun speak(e: Int, w: Int, line: String, headphonesOnly: Boolean, seq: Int) {
         val current = { e == epoch && w == waiting && !(headphonesOnly && com.misura.phone.voice.live.VoiceWork.running) }
@@ -94,11 +98,15 @@ class NavVoice(private val app: Context) {
         val req = Request.Builder().url("https://api.openai.com/v1/audio/speech").header("Authorization", "Bearer $key").post(body).build()
         // One total allowance, including a single retry: two slow requests must not double the delay.
         val began = System.nanoTime()
-        val until = began + TimeUnit.SECONDS.toNanos(15)
+        val until = began + TimeUnit.SECONDS.toNanos(8)
         for (attempt in 1..2) {
             val remaining = until - System.nanoTime()
             if (!current() || remaining <= 0) return null
-            val call = client.newCall(req).apply { timeout().timeout(remaining, TimeUnit.NANOSECONDS) }
+            val call = client.newCall(req).apply { timeout().timeout(minOf(remaining, TimeUnit.MILLISECONDS.toNanos(5_500)), TimeUnit.NANOSECONDS) }
+            synchronized(this) {
+                if (!current()) return null
+                inFlight = call
+            }
             try {
                 call.execute().use { r ->
                     val pcm = if (r.isSuccessful) r.body?.bytes()?.takeIf { it.isNotEmpty() && it.size % 2 == 0 } else null
@@ -108,6 +116,8 @@ class NavVoice(private val app: Context) {
                 }
             } catch (e: IOException) {
                 Log.i(TAG, "speech attempt=$attempt failed=${e.javaClass.simpleName} ms=${TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - began)}")
+            } finally {
+                synchronized(this) { if (inFlight === call) inFlight = null }
             }
             if (attempt == 1 && current() && until - System.nanoTime() > TimeUnit.MILLISECONDS.toNanos(250)) delay(250)
             else return null

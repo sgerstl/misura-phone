@@ -21,6 +21,7 @@ import com.misura.phone.notify.Alert
 import com.misura.phone.notify.alertFor
 import org.junit.Test
 
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class ChatDrafterTest {
     private val real = Chat("real-chat", "Recipient", "com.whatsapp", 100)
     private val forged = Chat("forged-chat", "Recipient", "example.spoof", Long.MAX_VALUE)
@@ -163,6 +164,12 @@ class ChatDrafterTest {
     private class Sessions : SessionStore {
         private val saved = mutableMapOf<String, String>(); private val history = mutableMapOf<String, MutableList<Turn>>()
         override suspend fun load(id: String) = saved[id]?.let { Json.decodeFromString<Session>(it) }
+        suspend fun legacy(s: Session) {
+            val json = Json.parseToJsonElement(Json.encodeToString(s)).jsonObject
+            saved[s.id] = JsonObject(json + ("steps" to JsonArray(s.steps.indices.map { i ->
+                JsonObject(json["steps"]!!.jsonArray[i].jsonObject - "draftGroup")
+            }))).toString()
+        }
         override suspend fun save(s: Session) { saved[s.id] = Json.encodeToString(s) }
         override suspend fun turns(id: String) = history[id].orEmpty().toList()
         override suspend fun append(id: String, t: Turn) { history.getOrPut(id) { mutableListOf() } += t }
@@ -173,7 +180,11 @@ class ChatDrafterTest {
         val sessions = Sessions(); val tasks = DraftTasks()
         val controller = Controller(tasks, emptyList(), { 1000 }, scope)
         private val queue = ArrayDeque(replies.toList())
-        private val brain = object : Brain { override suspend fun next(system: String, turns: List<Turn>, tools: List<ToolSpec>) = queue.removeFirst() }
+        var failure: BrainError? = null
+        private val brain = object : Brain { override suspend fun next(system: String, turns: List<Turn>, tools: List<ToolSpec>): BrainReply {
+            failure?.let { throw it }
+            return queue.removeFirst()
+        } }
         val drafter = ChatDrafter({ listOf(real, real.copy(key = "other-chat", name = "Other")) }, { "Test chat" }, tasks, controller, { 1000 }, { listOf(real.pkg) })
         val agent = Agent(sessions, brain, emptyList(), { 1000 }, scope, drafter = drafter)
     }
@@ -191,14 +202,103 @@ class ChatDrafterTest {
             homeKind(s, r.tasks.load(card.taskId)!!.state) shouldBe HomeKind.YOURS
             onHome(s, 2000) shouldBe true
             (alertFor(s, "follow-up") is Alert.NeedsOk) shouldBe true
-            VoiceDesk.spoken(s) shouldBe line
+            VoiceDesk.spoken(s) shouldBe "$line ${VoiceDesk.NEEDS_OK}"
             thread(r.sessions.turns(id)).last().answer shouldBe line
             r.tasks.load(card.taskId)!!.payload shouldBe payload
             r.tasks.load(card.taskId)!!.state shouldBe TaskState.NEEDS_APPROVAL
-            r.tasks.approvals.isEmpty() shouldBe true
         }
-        r.controller.approve(card.taskId, "wrong-digest") shouldBe null
-        (r.controller.approve(card.taskId, payload.digest()) != null) shouldBe true
+    }
+
+    @Test fun questionsStayBesideThePendingDraft() = runTest {
+        val r = Route(this, draft("Test message"), call("ask", buildJsonObject { put("line", "Which time?") }))
+        val id = r.agent.start("message Recipient", TurnOrigin.OWNER); advanceUntilIdle()
+        val card = r.sessions.load(id)!!.say
+        r.agent.followUp(id, "a question"); advanceUntilIdle()
+        r.sessions.load(id)!!.say shouldBe card
+        VoiceDesk.spoken(r.sessions.load(id)!!) shouldBe "Which time? ${VoiceDesk.NEEDS_OK}"
+    }
+
+    @Test fun modelFailuresStayBesideThePendingDraft() = runTest {
+        val r = Route(this, draft("Test message"))
+        val id = r.agent.start("message Recipient", TurnOrigin.OWNER); advanceUntilIdle()
+        val card = r.sessions.load(id)!!.say
+        r.failure = BrainError("fixture", code = "400")
+        r.agent.followUp(id, "another question"); advanceUntilIdle()
+        val failed = r.sessions.load(id)!!
+        failed.status shouldBe SessionStatus.FAILED
+        failed.say shouldBe card
+        VoiceDesk.spoken(failed) shouldBe "Misura can't reach the model (400). ${VoiceDesk.NEEDS_OK}"
+    }
+
+    @Test fun legacyPendingDraftFromAnOlderTurnIsCancelledAfterTheReplacementWentOut() = runTest {
+        val r = Route(this, draft("Old"), draft("Replacement"), answer("Follow-up."))
+        val id = r.agent.start("message Recipient", TurnOrigin.OWNER); advanceUntilIdle()
+        val a = (r.sessions.load(id)!!.say as Say.Approve).taskId
+        r.agent.followUp(id, "replace it"); advanceUntilIdle()
+        val b = (r.sessions.load(id)!!.say as Say.Approve).taskId
+        // A session saved before replacement retired masked tasks; B has since gone out.
+        r.tasks.save(r.tasks.load(a)!!.copy(state = TaskState.NEEDS_APPROVAL))
+        r.tasks.save(r.tasks.load(b)!!.copy(state = TaskState.DONE))
+        val legacy = r.sessions.load(id)!!
+        r.sessions.legacy(legacy)
+        r.agent.followUp(id, "a question"); advanceUntilIdle()
+        r.sessions.load(id)!!.say shouldBe Say.Answer("Follow-up.")
+        r.tasks.load(a)!!.state shouldBe TaskState.CANCELLED
+    }
+
+    @Test fun recoveryNeverCombinesPendingDraftsFromDifferentTurns() = runTest {
+        val r = Route(this, draft("Old"), draft("Replacement"), answer("Follow-up."))
+        val id = r.agent.start("message Recipient", TurnOrigin.OWNER); advanceUntilIdle()
+        val a = (r.sessions.load(id)!!.say as Say.Approve).taskId
+        r.agent.followUp(id, "replace it"); advanceUntilIdle()
+        val s = r.sessions.load(id)!!; val b = (s.say as Say.Approve).taskId
+        r.tasks.save(r.tasks.load(a)!!.copy(state = TaskState.NEEDS_APPROVAL))
+        r.sessions.legacy(s.copy(status = SessionStatus.FAILED, say = Say.Problem("An older failure.")))
+        r.agent.followUp(id, "a question"); advanceUntilIdle()
+        (r.sessions.load(id)!!.say as Say.Approve).all shouldBe listOf(b)
+        r.tasks.load(a)!!.state shouldBe TaskState.CANCELLED
+    }
+
+    @Test fun recoveryKeepsOnlyTheLatestGroupWhenAListContinuesInTheSameTurn() = runTest {
+        val more = call(DRAFT_MESSAGE, buildJsonObject { put("to", "Recipient"); put("text", "First"); put("more", true) })
+        val r = Route(this, more, draft("Next"), answer("Follow-up."))
+        val id = r.agent.start("message Recipient then another message", TurnOrigin.OWNER); advanceUntilIdle()
+        val a = (r.sessions.load(id)!!.say as Say.Approve).taskId
+        r.tasks.save(r.tasks.load(a)!!.copy(state = TaskState.DONE))
+        r.agent.taskSent(a); advanceUntilIdle()
+        val s = r.sessions.load(id)!!; val b = (s.say as Say.Approve).taskId
+        s.steps.map { it.turn }.distinct() shouldBe listOf(1)
+        // Controller recovery made an older task pending after the owner moved to the next card.
+        r.tasks.save(r.tasks.load(a)!!.copy(state = TaskState.NEEDS_APPROVAL))
+        r.sessions.save(s.copy(say = Say.Answer("An old saved ending.")))
+        r.agent.followUp(id, "a question"); advanceUntilIdle()
+        (r.sessions.load(id)!!.say as Say.Approve).all shouldBe listOf(b)
+        r.tasks.load(a)!!.state shouldBe TaskState.CANCELLED
+    }
+
+    @Test fun startupCannotKeepAnOlderCardAfterANewerGroupCompleted() = runTest {
+        val r = Route(this, draft("Old"), draft("Replacement"))
+        val id = r.agent.start("message Recipient", TurnOrigin.OWNER); advanceUntilIdle()
+        val a = r.sessions.load(id)!!.say as Say.Approve
+        r.agent.followUp(id, "replace it"); advanceUntilIdle()
+        val s = r.sessions.load(id)!!; val b = s.say as Say.Approve
+        r.tasks.save(r.tasks.load(a.taskId)!!.copy(state = TaskState.NEEDS_APPROVAL))
+        r.tasks.save(r.tasks.load(b.taskId)!!.copy(state = TaskState.DONE))
+        r.sessions.save(s.copy(say = a))
+        val noModel = object : Brain { override suspend fun next(system: String, turns: List<Turn>, tools: List<ToolSpec>): BrainReply = error("recovery must not call the model") }
+        Agent(r.sessions, noModel, emptyList(), { 1000 }, this, drafter = r.drafter).recover()
+        (r.sessions.load(id)!!.say is Say.Approve) shouldBe false
+        r.tasks.load(a.taskId)!!.state shouldBe TaskState.CANCELLED
+    }
+
+    @Test fun defaultDraftStoreRejectsAccidentalApprovalThroughTheController() = runTest {
+        val r = Route(this, draft("Test message"))
+        val id = r.agent.start("message Recipient", TurnOrigin.OWNER); advanceUntilIdle()
+        val task = r.tasks.load((r.sessions.load(id)!!.say as Say.Approve).taskId)!!
+        var rejected = false
+        try { r.controller.approve(task.id, task.payload!!.digest()) }
+        catch (e: IllegalStateException) { rejected = e.message == "draft must not approve" }
+        rejected shouldBe true
     }
 
     @Test fun anOpenApprovalTaskCanRestoreACardHiddenByAnOlderAnswer() = runTest {
@@ -249,18 +349,37 @@ class ChatDrafterTest {
         r.tasks.load(card.taskId)!!.payload!!["content"] shouldBe "Replacement"
     }
 
-    private class DraftTasks : TaskStore {
+    @Test fun digestApprovalUsesTheExactSavedPayload() = runTest {
+        val tasks = ApprovalTasks()
+        val controller = Controller(tasks, emptyList(), { 1000 }, this)
+        val drafter = ChatDrafter({ listOf(real) }, { "Test chat" }, tasks, controller, { 1000 }, { listOf(real.pkg) })
+        val sessions = Sessions()
+        val brain = object : Brain { override suspend fun next(system: String, turns: List<Turn>, tools: List<ToolSpec>) = draft("Test message") }
+        val agent = Agent(sessions, brain, emptyList(), { 1000 }, this, drafter = drafter)
+        val id = agent.start("message Recipient", TurnOrigin.OWNER); advanceUntilIdle()
+        val task = tasks.load((sessions.load(id)!!.say as Say.Approve).taskId)!!
+        tasks.approvals.isEmpty() shouldBe true
+        controller.approve(task.id, "wrong-digest") shouldBe null
+        (controller.approve(task.id, task.payload!!.digest()) != null) shouldBe true
+    }
+
+    private open class DraftTasks : TaskStore {
         private val tasks = mutableMapOf<String, Task>()
-        val approvals = mutableListOf<Approval>()
         override suspend fun load(id: String) = tasks[id]
         override suspend fun save(t: Task) { tasks[t.id] = t }
         override suspend fun unfinished() = tasks.values.toList()
         override suspend fun unreportedProblems() = emptyList<Task>()
-        override suspend fun saveApproval(a: Approval) { approvals += a }
-        override suspend fun approvalFor(taskId: String): Approval? = approvals.lastOrNull { it.taskId == taskId }
+        override suspend fun saveApproval(a: Approval): Unit = error("draft must not approve")
+        override suspend fun approvalFor(taskId: String): Approval? = error("draft must not approve")
         override suspend fun claimAttempt(taskId: String, attempt: Attempt, now: Long): Attempt? = error("draft must not send")
         override suspend fun updateAttempt(a: Attempt) = error("draft must not send")
         override suspend fun openAttempts() = emptyList<Attempt>()
         override suspend fun attemptsFor(taskId: String) = emptyList<Attempt>()
+    }
+
+    private class ApprovalTasks : DraftTasks() {
+        val approvals = mutableListOf<Approval>()
+        override suspend fun saveApproval(a: Approval) { approvals += a }
+        override suspend fun approvalFor(taskId: String) = approvals.lastOrNull { it.taskId == taskId }
     }
 }

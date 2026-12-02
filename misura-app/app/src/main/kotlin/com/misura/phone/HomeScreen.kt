@@ -81,7 +81,6 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
 import com.misura.core.agent.Step
 import com.misura.core.agent.shownSteps
-import com.misura.core.agent.pendingDraft
 import com.misura.core.exec.Controller
 import com.misura.core.exec.TaskStore
 import com.misura.core.task.Task
@@ -165,12 +164,6 @@ private data class Open(
 /** What the screen needs to show and send a drafted message. Sends run on [scope] (app lifetime): a send outlives the screen. */
 class Sends(val tasks: TaskStore, val controller: Controller, val scope: CoroutineScope)
 
-/** Older saved answers may have hidden a waiting message. Both Home and the open session use this projection. */
-internal suspend fun restorePendingDraft(s: Session, tasks: TaskStore?): Session {
-    if (tasks == null || (s.say != null && s.say !is Say.Answer)) return s
-    val draft = s.pendingDraft { tasks.load(it)?.pendingDraft() } ?: return s
-    return s.copy(say = draft, approvalAnswer = s.say as? Say.Answer)
-}
 /** [line] = the task as the Earlier list shows it; [name] + [kind] = how home shows it while it is open; [fresh] = from the last day. */
 private data class Row(val id: String, val line: String, val kind: com.misura.core.agent.HomeKind = com.misura.core.agent.HomeKind.DONE, val name: String = line, val fresh: Boolean = true)
 private val Row.visibleOnHome get() = fresh && kind != com.misura.core.agent.HomeKind.DONE
@@ -301,6 +294,7 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
     // Every navigation also bumps it synchronously where it happens (taps, back, Home); this catches any other change of what is in front.
     LaunchedEffect(openId, earlier) { navEpoch.incrementAndGet() }
     LaunchedEffect(openId) {
+        openId?.let { agent.restoreDraft(it).await() }
         var lastPlaces: List<String>? = null
         val continued = mutableSetOf<String>()
         val continuedFromHome = mutableSetOf<String>()
@@ -313,8 +307,7 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
                 open = null
                 // Open tasks are looked for far past what Earlier lists, so a draft never drops out of sight behind 30 newer tasks (Codex P1).
                 // ponytail: 200 tasks back; past that an open task is only reachable from its notification.
-                rows = sessions.recent(200).mapIndexedNotNull { i, saved ->
-                    val s = restorePendingDraft(saved, sends?.tasks)
+                rows = sessions.recent(200).mapIndexedNotNull { i, s ->
                     val draft = (s.say as? Say.Approve)?.let { a -> com.misura.core.agent.cardState(a.all.map { sends?.tasks?.load(it)?.state }) }
                     val kind = com.misura.core.agent.homeKind(s, draft)
                     if (i >= EARLIER_ROWS && kind == com.misura.core.agent.HomeKind.DONE && s.dismissedAt == null) return@mapIndexedNotNull null
@@ -330,8 +323,7 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
                     // A drag that began during the reads above waits too: the new lines come with the next poll after it.
                     if (!sheet.moving) shortcuts = kept
                 }
-            } else sessions.load(id)?.let { saved ->
-                val s = restorePendingDraft(saved, sends?.tasks)
+            } else sessions.load(id)?.let { s ->
                 val turns = sessions.turns(id)
                 val stale = now - s.createdAt > PLACES_MAX_AGE_MS
                 val facts = placeFacts(turns).let { f -> if (stale) f.mapValues { it.value.stale() } else f }
@@ -539,6 +531,11 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
                     }
                     is Say.Problem -> ProblemCard(say) { agent.retry(o.s.id) }
                     is Say.Approve -> {
+                        when (val aside = o.s.approvalAside) {
+                            is Say.Question -> QuestionCard(aside, onChoice = { i -> scope.launch { agent.choose(o.s.id, i, o.s.revision).await() }; Unit })
+                            is Say.Problem -> ProblemCard(aside) { agent.retry(o.s.id) }
+                            else -> {}
+                        }
                         // Every message on the card, each its own send task. The card shows nothing until all of them are loaded.
                         val ts = say.all.mapNotNull { o.tasks[it] }.takeIf { it.size == say.all.size && it.all { t -> t.payload != null } }.orEmpty()
                         val cardApps = ts.map { it.payload!!["app"] ?: say.app }.distinct()
