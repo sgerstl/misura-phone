@@ -123,8 +123,6 @@ interface Tool {
     val ownerRequest: Boolean get() = false
     /** With [ownerRequest]: what the owner must have asked for in this call ("add", "edit", "delete"); null = this call needs no ask (a read). */
     fun ownerAction(args: JsonObject): String? = null
-    /** This call would change the owner's stored data (a note added, edited, forgotten): if it ends refused or failed, the turn's ending line says "Not saved" instead of the model's "Noted". Default: an [ownerRequest] change; a [userOnly] memory tool says true for every call. */
-    fun changesOwnerData(args: JsonObject): Boolean = ownerRequest && ownerAction(args) != null
     /**
      * Words the user said while this tool is running. True = the tool took them and carries on from where it is;
      * false = it can't (the default): then the running work is stopped and the words start a new turn.
