@@ -160,7 +160,7 @@ class Agent(
     private val told: MutableSet<String> = ConcurrentHashMap.newKeySet()
     private val toolList = tools + listOfNotNull(drafter?.let { d -> object : Tool {
         override val spec = ToolSpec(DISCARD_DRAFT,
-            "When the owner says not to send, never mind, or discard a pending message, call this instead of answering. Discards every pending message on the current card; never sends. Then confirm in one short line: Not sending it.", schema())
+            "When the owner declines the whole card, call this instead of answering. Discards every pending message on the current card, for all recipients; never sends. If the owner declines only one recipient or part of a group, do not call this: redraft the messages they want to keep instead. After discarding, confirm in one short line: Not sending it.", schema())
         override val ownerRequest = true
         override val ownerSubject = "the pending message card"
         override fun ownerAction(args: JsonObject) = "discard"
@@ -291,6 +291,9 @@ class Agent(
         if ((s.say as? Say.Approve)?.taskId == taskId && (s.dismissedAt != null || s.status == SessionStatus.FAILED))
             store.save(s.copy(dismissedAt = null, status = if (s.status == SessionStatus.FAILED) SessionStatus.IDLE else s.status))
     }
+
+    /** Read controller state without joining the session queue: a status card alone is not a waiting approval. */
+    suspend fun awaitingApproval(taskIds: List<String>): Boolean = taskIds.any { drafter?.pending(it) != null }
 
     /** Persist legacy recovery on the same queue as turns and card actions. Home reads only stored state. */
     fun restoreDraft(sessionId: String): Deferred<Unit> = enqueue(sessionId) {
@@ -782,7 +785,9 @@ class Agent(
         return s.pendingDraft(d::restore)
     }
     private suspend fun withSay(s: Session, say: Say?): Session {
-        val draft = if (say !is Say.Question || say.gate == null) pendingDraft(s) else null
+        val draft = if (say !is Say.Question || say.gate == null) pendingDraft(s)?.takeIf {
+            say is Say.Approve || awaitingApproval(it.all)
+        } else null
         // An already stored card keeps sent/failed status and its continuation even when none is pending now.
         val kept = draft ?: (say as? Say.Approve)?.takeIf { it.all == s.latestDraftIds() }
         return s.copy(say = kept ?: if (say is Say.Approve) s.approvalAnswer else say,

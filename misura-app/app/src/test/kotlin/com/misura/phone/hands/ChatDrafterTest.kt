@@ -186,6 +186,7 @@ class ChatDrafterTest {
         var ownerAsked = true
         val checks = mutableListOf<Pair<String, List<Turn>>>()
         val offered = mutableSetOf<String>()
+        val offeredSpecs = mutableListOf<ToolSpec>()
         var settled: (Session) -> Unit = {}
         private val brain = object : Brain { override suspend fun next(system: String, turns: List<Turn>, tools: List<ToolSpec>): BrainReply {
             failure?.let { throw it }
@@ -193,7 +194,7 @@ class ChatDrafterTest {
                 checks += system to turns
                 return call(OWNER_ASKED_TOOL, buildJsonObject { put("asked", ownerAsked) })
             }
-            offered += tools.map { it.name }
+            offered += tools.map { it.name }; offeredSpecs += tools
             return queue.removeFirst()
         } }
         val drafter = ChatDrafter({ listOf(real, real.copy(key = "other-chat", name = "Other")) }, { "Test chat" }, tasks, controller, { 1000 }, { listOf(real.pkg) })
@@ -203,6 +204,76 @@ class ChatDrafterTest {
             override fun label(args: JsonObject) = "Reading"
             override fun summary(result: JsonObject): String? = null
         }), { 1000 }, scope, drafter = drafter, onSettled = { settled(it) })
+    }
+
+    @Test fun failedSendDoesNotRepinAcrossVoiceAnswers() = nonPendingSendAnswer(TaskState.FAILED)
+    @Test fun partialSendDoesNotRepinAcrossVoiceAnswers() = nonPendingSendAnswer(TaskState.PARTIAL)
+    @Test fun unknownSendDoesNotRepinAcrossVoiceAnswers() = nonPendingSendAnswer(TaskState.OUTCOME_UNKNOWN)
+    @Test fun executingSendDoesNotRepinAcrossVoiceAnswers() = nonPendingSendAnswer(TaskState.EXECUTING)
+    @Test fun checkingSendDoesNotRepinAcrossVoiceAnswers() = nonPendingSendAnswer(TaskState.CHECKING)
+
+    private fun nonPendingSendAnswer(state: TaskState) = runTest {
+        val group = listOf("Recipient", "Other").map { ToolCall(null, DRAFT_MESSAGE,
+            buildJsonObject { put("to", it); put("text", "Test message") }) }
+        val grouped = BrainReply.Calls(buildJsonObject { put("role", "model"); putJsonArray("parts") {
+            group.forEach { c -> addJsonObject { putJsonObject("functionCall") { put("name", c.name); put("args", c.args) } } }
+        } }, group)
+        val r = Route(this, grouped, answer("A later answer."))
+        val work = VoiceWork(this, { r.agent }, r.sessions::load, r.sessions::turns)
+        r.settled = work.joined({})
+        val speech = mutableListOf<String>()
+        val desk = work.open({ _, text -> speech += text })
+        desk.on(VoiceEvent.Heard("draft", "message both recipients", true)); desk.on(VoiceEvent.HandOver("draft")); advanceUntilIdle()
+        val id = desk.sessionId!!
+        val card = r.sessions.load(id)!!.say as Say.Approve
+        // Controller outcomes are synthetic here; HomePendingDraftTest covers an actual failed execute after Send.
+        r.tasks.save(r.tasks.load(card.taskId)!!.copy(state = TaskState.DONE))
+        r.tasks.save(r.tasks.load(card.also.single().taskId)!!.copy(state = state))
+        desk.on(VoiceEvent.Heard("answer", "a later question", true)); desk.on(VoiceEvent.HandOver("answer")); advanceUntilIdle()
+        val s = r.sessions.load(id)!!
+        listOf(s.say == Say.Answer("A later answer."), VoiceDesk.NEEDS_OK !in speech.last(),
+            alertFor(s, "a later question") == Alert.Result("a later question", "A later answer.")) shouldBe listOf(true, true, true)
+        s.approvalAnswer shouldBe null; s.approvalAside shouldBe null
+        r.agent.restoreDraft(id).await()
+        r.sessions.load(id)!!.say shouldBe s.say // Opening again cannot revive a failed/sending group over the answer.
+        desk.close(); advanceUntilIdle()
+    }
+
+    @Test fun retainedStatusCardsUseControllerStateForVoiceAndAlerts() = runTest {
+        for (state in listOf(TaskState.FAILED, TaskState.PARTIAL, TaskState.OUTCOME_UNKNOWN, TaskState.EXECUTING, TaskState.CHECKING)) {
+            val r = Route(this, draft("Test message"))
+            val id = r.agent.start("message Recipient", TurnOrigin.OWNER); advanceUntilIdle()
+            val card = r.sessions.load(id)!!.say as Say.Approve
+            r.tasks.save(r.tasks.load(card.taskId)!!.copy(state = state))
+            r.agent.restoreDraft(id).await()
+            r.sessions.load(id)!!.say shouldBe card
+            val speech = mutableListOf<String>()
+            val desk = VoiceDesk(this, { _, _ -> id }, { _, _, _ -> error("no follow-up") }, r.sessions::load,
+                { "check status" }, { _, text -> speech += text }, waitingForApproval = r.agent::awaitingApproval)
+            desk.on(VoiceEvent.Heard("status", "check status", true)); desk.on(VoiceEvent.HandOver("status")); advanceUntilIdle()
+            speech.single() shouldBe "Check the message status on the phone."
+            alertFor(r.sessions.load(id)!!, "status", draftWaits = r.agent.awaitingApproval(card.all)) shouldBe null
+            desk.close(); advanceUntilIdle()
+        }
+    }
+
+    @Test fun mixedSentAndPendingGroupStillPinsAnswerAndRequestsApproval() = runTest {
+        val group = listOf("Recipient", "Other").map { ToolCall(null, DRAFT_MESSAGE,
+            buildJsonObject { put("to", it); put("text", "Test message") }) }
+        val grouped = BrainReply.Calls(buildJsonObject { put("role", "model"); putJsonArray("parts") {
+            group.forEach { c -> addJsonObject { putJsonObject("functionCall") { put("name", c.name); put("args", c.args) } } }
+        } }, group)
+        val r = Route(this, grouped, answer("A later answer."))
+        val id = r.agent.start("message both recipients", TurnOrigin.OWNER); advanceUntilIdle()
+        val card = r.sessions.load(id)!!.say as Say.Approve
+        r.tasks.save(r.tasks.load(card.taskId)!!.copy(state = TaskState.DONE))
+        r.agent.followUp(id, "a question"); advanceUntilIdle()
+        val s = r.sessions.load(id)!!
+        s.say shouldBe card
+        val waits = r.agent.awaitingApproval(card.all)
+        waits shouldBe true
+        VoiceDesk.spoken(s, waits) shouldBe "A later answer. ${VoiceDesk.NEEDS_OK}"
+        (alertFor(s, "a question", draftWaits = waits) is Alert.NeedsOk) shouldBe true
     }
 
     private fun discard() = call("discard_draft", buildJsonObject {})
@@ -237,6 +308,9 @@ class ChatDrafterTest {
         val id = r.agent.start("message both recipients", TurnOrigin.OWNER); advanceUntilIdle()
         val card = r.sessions.load(id)!!.say as Say.Approve
         card.all.size shouldBe 2
+        val description = r.offeredSpecs.first { it.name == DISCARD_DRAFT }.description
+        description.contains("whole card") shouldBe true
+        description.contains("only one recipient") shouldBe true
         r.agent.followUp(id, "never mind, discard those messages"); advanceUntilIdle()
         card.all.forEach { task ->
             val t = r.tasks.load(task)!!
@@ -279,7 +353,7 @@ class ChatDrafterTest {
         val checkedText = r.checks.single().second.flatMap { it.content["parts"]!!.jsonArray }.map { it.jsonObject["text"]!!.jsonPrimitive.content }
         checkedText shouldBe listOf("message Recipient", "read that page")
         r.sessions.load(id)!!.approvalAnswer!!.line.startsWith("Not discarded:") shouldBe true
-        VoiceDesk.spoken(r.sessions.load(id)!!).contains(VoiceDesk.NEEDS_OK) shouldBe true
+        VoiceDesk.spoken(r.sessions.load(id)!!, r.agent.awaitingApproval(card.all)).contains(VoiceDesk.NEEDS_OK) shouldBe true
     }
 
     @Test fun voiceWorkDiscardsWithoutRepeatingWaitingLine() = runTest {
@@ -312,8 +386,8 @@ class ChatDrafterTest {
             s.say shouldBe card
             homeKind(s, r.tasks.load(card.taskId)!!.state) shouldBe HomeKind.YOURS
             onHome(s, 2000) shouldBe true
-            (alertFor(s, "follow-up") is Alert.NeedsOk) shouldBe true
-            VoiceDesk.spoken(s) shouldBe "$line ${VoiceDesk.NEEDS_OK}"
+            (alertFor(s, "follow-up", draftWaits = r.agent.awaitingApproval(card.all)) is Alert.NeedsOk) shouldBe true
+            VoiceDesk.spoken(s, r.agent.awaitingApproval(card.all)) shouldBe "$line ${VoiceDesk.NEEDS_OK}"
             thread(r.sessions.turns(id)).last().answer shouldBe line
             r.tasks.load(card.taskId)!!.payload shouldBe payload
             r.tasks.load(card.taskId)!!.state shouldBe TaskState.NEEDS_APPROVAL
@@ -326,7 +400,7 @@ class ChatDrafterTest {
         val card = r.sessions.load(id)!!.say
         r.agent.followUp(id, "a question"); advanceUntilIdle()
         r.sessions.load(id)!!.say shouldBe card
-        VoiceDesk.spoken(r.sessions.load(id)!!) shouldBe "Which time? ${VoiceDesk.NEEDS_OK}"
+        VoiceDesk.spoken(r.sessions.load(id)!!, r.agent.awaitingApproval((card as Say.Approve).all)) shouldBe "Which time? ${VoiceDesk.NEEDS_OK}"
     }
 
     @Test fun modelFailuresStayBesideThePendingDraft() = runTest {
@@ -338,7 +412,7 @@ class ChatDrafterTest {
         val failed = r.sessions.load(id)!!
         failed.status shouldBe SessionStatus.FAILED
         failed.say shouldBe card
-        VoiceDesk.spoken(failed) shouldBe "Misura can't reach the model (400). ${VoiceDesk.NEEDS_OK}"
+        VoiceDesk.spoken(failed, r.agent.awaitingApproval((card as Say.Approve).all)) shouldBe "Misura can't reach the model (400). ${VoiceDesk.NEEDS_OK}"
     }
 
     @Test fun legacyPendingDraftFromAnOlderTurnIsCancelledAfterTheReplacementWentOut() = runTest {

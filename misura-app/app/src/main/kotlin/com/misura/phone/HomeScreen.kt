@@ -294,7 +294,7 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
     // Every navigation also bumps it synchronously where it happens (taps, back, Home); this catches any other change of what is in front.
     LaunchedEffect(openId, earlier) { navEpoch.incrementAndGet() }
     LaunchedEffect(openId) {
-        openId?.let { agent.restoreDraft(it).await() }
+        openId?.let { id -> launch { runCatching { agent.restoreDraft(id).await() } } }
         var lastPlaces: List<String>? = null
         val continued = mutableSetOf<String>()
         val continuedFromHome = mutableSetOf<String>()
