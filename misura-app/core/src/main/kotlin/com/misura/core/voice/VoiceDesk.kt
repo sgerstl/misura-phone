@@ -48,6 +48,8 @@ class VoiceDesk(
     private val holdMs: Long = 3_000,
     /** Counts and states only, never words. */
     private val onStep: (String) -> Unit = {},
+    /** A session to carry on instead of opening one: the owner clicked again soon after the last conversation. */
+    resume: String? = null,
 ) {
     @Volatile private var closed = false
     /** Everything runs one at a time in the order it came: a tool call must never overtake the words it is about. */
@@ -55,7 +57,9 @@ class VoiceDesk(
     init { scope.launch { for (w in work) if (!closed) w() } }
     private val heard = LinkedHashMap<String, StringBuilder>()
     private val open = mutableSetOf<String>()
-    private var session: String? = null
+    private var session: String? = resume
+    /** The session this conversation speaks to, once there is one. */
+    val sessionId: String? get() = session
     @Volatile private var waiting: String? = null
     val busy get() = waiting != null
     private var jobs = 0

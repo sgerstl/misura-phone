@@ -38,10 +38,13 @@ class VoiceRouteTest {
         private fun tool(n: String) = object : Tool { override val spec = ToolSpec(n, n, JsonObject(emptyMap())); override suspend fun run(args: JsonObject): JsonObject { ran += n; return JsonObject(emptyMap()) }
             override fun label(args: JsonObject) = n; override fun summary(result: JsonObject): String? = null }
         private lateinit var agent: Agent
-        val work = VoiceWork(scope, { agent }, store::load, store::turns)
+        var clock = 0L
+        val work = VoiceWork(scope, { agent }, store::load, store::turns, { clock })
         init { agent = Agent(store, brain, listOf(tool("look"), tool("remember"), tool("routine"), tool("shortcut")), { 0 }, scope, onSettled = work.joined { others += it.id }) }
-        val link = VoiceLink(OpenAiVoice("k"), object : VoiceOut { override fun play(itemId: String, pcm: ByteArray) { played += itemId }; override fun interrupt() = cuts }, { reply -> work.open(reply) }, { ends += it })
-        init { link.opened(object : VoiceSocket { override fun send(text: String): Boolean { sent += text; return true }; override fun close() { sent += "CLOSE" } }) }
+        /** A click: a new conversation on the same phone. */
+        fun connect() = VoiceLink(OpenAiVoice("k"), object : VoiceOut { override fun play(itemId: String, pcm: ByteArray) { played += itemId }; override fun interrupt() = cuts }, { reply -> work.open(reply) }, { ends += it })
+            .also { it.opened(object : VoiceSocket { override fun send(text: String): Boolean { sent += text; return true }; override fun close() { sent += "CLOSE" } }) }
+        var link = connect()
         fun heard(t: String) { link.message("""{"type":"input_audio_buffer.committed","item_id":"$t"}"""); link.message("""{"type":"conversation.item.input_audio_transcription.completed","item_id":"$t","transcript":"$t"}""") }
         fun call(id: String) = link.message("""{"type":"response.done","response":{"status":"completed","output":[{"type":"function_call","name":"do_work","call_id":"$id","arguments":"{\"request\":\"buy a car\"}"}]}}""")
         fun results() = sent.filter { "function_call_output" in it }.map { Json.parseToJsonElement(it).jsonObject["item"]!!.jsonObject.let { i -> i["call_id"]!!.jsonPrimitive.content to i["output"]!!.jsonPrimitive.content } }
@@ -68,6 +71,21 @@ class VoiceRouteTest {
         val r = Rig(this, calls("look"), says("Done."))
         r.heard("x"); r.call("c1"); r.link.failed("HEADSET LOST"); advanceUntilIdle()
         r.ends shouldBe listOf("HEADSET LOST"); r.results().shouldBeEmpty()
+    }
+    @Test fun aClickSoonAfterCarriesOnTheConversationALaterOneStartsAfresh() = runTest {
+        // 2 Dec walk: music ended the conversation; the next click opened a new session that knew nothing of the route or the playlist.
+        val r = Rig(this, calls("look"), says("Navigating."), says("Playing it again."), says("Hello."))
+        r.heard("navigate me to the cafe"); r.call("c1"); advanceUntilIdle()
+        r.link.failed("audio taken by another app"); r.clock += 2 * 60_000
+        r.link = r.connect(); r.heard("play it again"); r.call("c2"); advanceUntilIdle()
+        r.store.s.size shouldBe 1 // the same session
+        r.store.t.values.single().toString() shouldContain "navigate me to the cafe"
+        r.results().last() shouldBe ("c2" to "Playing it again.")
+        r.ran shouldBe listOf("look") // nothing done already runs again
+        r.link.close(); r.clock += VoiceWork.RESUME_MS + 1
+        r.link = r.connect(); r.heard("hi"); r.call("c3"); advanceUntilIdle()
+        r.store.s.size shouldBe 2
+        r.link.close(); advanceUntilIdle()
     }
     @Test fun audioBeforeReadyIsHeldAndSentInOrder() = runTest {
         val r = Rig(this); r.link.mic(byteArrayOf(1)); r.link.mic(byteArrayOf(2)); r.sent.size shouldBe 1 // only the setup

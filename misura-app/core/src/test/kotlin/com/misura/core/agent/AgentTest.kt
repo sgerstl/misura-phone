@@ -2,6 +2,7 @@ package com.misura.core.agent
 
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
+import io.kotest.matchers.string.shouldNotContain
 import io.kotest.matchers.types.shouldBeInstanceOf
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -38,6 +39,17 @@ class AgentTest {
     private suspend fun Run.session(id: String) = store.load(id)!!
     private fun Turn.parts() = content["parts"]!!.jsonArray.map { it.jsonObject }
 
+
+    @Test fun theModelReadsPlacesWithoutPhotoReferencesWhileCardsKeepThem() = runTest {
+        // 2 Dec walk: photo ids in every later call took the prompt from 9k to 31k tokens after two searches.
+        val withPhotos = Json.parseToJsonElement("""{"places":[{"label":"Taberna","placeId":"A","photos":[{"name":"places/A/photos/LONG-REFERENCE","author":"Ana"}]}]}""").jsonObject
+        val brain = ScriptedBrain(call("find_places"), call("show_places", Json.parseToJsonElement("""{"placeIds":["A"]}""").jsonObject))
+        val r = agent(brain, FakeTool(placesSpec) { withPhotos })
+        val id = r.agent.start("tapas near me", TurnOrigin.OWNER); advanceUntilIdle()
+        brain.seen.last().toString() shouldContain "Taberna"
+        brain.seen.last().toString() shouldNotContain "LONG-REFERENCE"
+        placeFacts(r.store.turns(id))["A"]!!.photos.single().name shouldBe "places/A/photos/LONG-REFERENCE"
+    }
 
     @Test fun parallelTurnsRetainTheirOwnContextDuringToolRuns() = runTest {
         val firstStarted = kotlinx.coroutines.CompletableDeferred<Unit>()
