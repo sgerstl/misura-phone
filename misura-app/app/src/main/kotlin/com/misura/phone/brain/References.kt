@@ -184,16 +184,22 @@ class References(
         return Unpacked(out, capped)
     }
 
-    /** Entry count from the end-of-central-directory record, or -1 when there is none (a truncated download) or the archive is zip64. */
+    /**
+     * Entry count from the archive's own end-of-central-directory record, or -1. A candidate (scanned backwards from the end) counts only if
+     * it ends exactly at the end of the download, its directory (offset + size) sits right before it and starts with the central-directory
+     * signature: so an end record inside an entry's data (a nested zip) cannot vouch for a truncated download. Zip64 is refused.
+     */
     private fun declaredEntries(z: ByteArray): Int {
+        fun u16(o: Int) = (z[o].toInt() and 0xff) or ((z[o + 1].toInt() and 0xff) shl 8)
+        fun u32(o: Int) = u16(o).toLong() or (u16(o + 2).toLong() shl 16)
+        fun sig(o: Int, a: Int, b: Int) = z[o] == 0x50.toByte() && z[o + 1] == 0x4b.toByte() && z[o + 2] == a.toByte() && z[o + 3] == b.toByte()
         var i = z.size - 22
         val lowest = maxOf(0, z.size - 22 - 65535)
         while (i >= lowest) {
-            if (z[i] == 0x50.toByte() && z[i + 1] == 0x4b.toByte() && z[i + 2] == 5.toByte() && z[i + 3] == 6.toByte()) {
-                fun u16(o: Int) = (z[o].toInt() and 0xff) or ((z[o + 1].toInt() and 0xff) shl 8)
-                fun u32(o: Int) = u16(o).toLong() or (u16(o + 2).toLong() shl 16)
+            if (sig(i, 5, 6) && i + 22 + u16(i + 20) == z.size) {
                 val count = u16(i + 10)
-                return if (count != 0xFFFF && u32(i + 12) + u32(i + 16) <= i) count else -1
+                val dirAt = u32(i + 16)
+                if (count != 0xFFFF && dirAt + u32(i + 12) == i.toLong() && dirAt + 4 <= z.size && sig(dirAt.toInt(), 1, 2)) return count
             }
             i--
         }

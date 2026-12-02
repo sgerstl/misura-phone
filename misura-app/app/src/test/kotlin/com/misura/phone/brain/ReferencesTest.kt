@@ -217,6 +217,34 @@ class ReferencesTest {
         assertEquals(listOf("references.bin"), dir.listFiles()!!.map { it.name })
     }
 
+    private fun storedZip(vararg entries: Pair<String, ByteArray>): ByteArray {
+        val out = ByteArrayOutputStream()
+        ZipOutputStream(out).use { z ->
+            z.setMethod(ZipOutputStream.STORED)
+            entries.forEach { (name, c) ->
+                val e = ZipEntry(name); e.size = c.size.toLong(); e.compressedSize = c.size.toLong()
+                e.crc = java.util.zip.CRC32().also { it.update(c) }.value
+                z.putNextEntry(e); z.write(c); z.closeEntry()
+            }
+        }
+        return out.toByteArray()
+    }
+    private fun indexOf(hay: ByteArray, needle: ByteArray) = (0..hay.size - needle.size).first { i -> needle.indices.all { hay[i + it] == needle[it] } }
+
+    @Test fun nestedZipEndRecordCannotVouchForATruncatedDownload() = runBlocking {
+        val nested = storedZip("n/a.md" to md("inner one"), "n/b.md" to md("inner two")) // two entries, its own end record
+        for (stored in listOf(true, false)) {
+            val r = refs(); served = zip("t/a.md" to md("one")); r.refresh()
+            val full = if (stored) storedZip("t/a.md" to md("two"), "t/n.bin" to nested, "t/b.md" to md("three"))
+                       else zip("t/a.md" to md("two"), "t/n.bin" to nested, "t/b.md" to md("three"))
+            // cut right after the nested archive's bytes (stored), or right before the last local entry (deflated)
+            served = if (stored) full.copyOf(indexOf(full, nested) + nested.size)
+                     else full.copyOf(indexOf(full, "t/b.md".toByteArray()) - 30)
+            assertNotNull("stored=$stored", r.refresh().lastError)
+            assertEquals(listOf("one"), r.files().map { it.text })
+        }
+    }
+
     @Test fun totalCapCountsUtf8Bytes() = runBlocking {
         val body = "é".repeat(30_000).toByteArray() // 60,000 bytes, 30,000 characters
         served = zip(*(1..40).map { "t/f%02d.md".format(it) to body }.toTypedArray())
