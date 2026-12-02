@@ -47,6 +47,38 @@ class RoomStorageTest {
         catch (e: StorageUnavailableException) { assertEquals("Stored data is unavailable; existing record was preserved", e.message) }
     }
 
+    @Test fun roomRefusesPlaintextWhenKeyFails() = runBlocking {
+        val db = Room.inMemoryDatabaseBuilder(ctx, MisuraDb::class.java).build()
+        val broken = StorageCipher({ throw IllegalStateException() }, { })
+        val sentence = "synthetic private sentence"
+        val sessions = RoomSessionStore(db, cipher = broken)
+        val tasks = RoomTaskStore(db, broken)
+        val inbox = RoomInboxStore(db, broken) { now }
+        val task = Task("t", "message", TaskState.OUTCOME_UNKNOWN, Payload(mapOf("content" to sentence)), emptyList(), now, null)
+        val turn = Turn("user", buildJsonObject { put("text", sentence) })
+        val approval = Approval("a", task.id, task.payload!!.digest(), now, now + 1000, ApprovalSource.BUTTON)
+        val attempt = Attempt("attempt", task.id, "hand", approval.id, approval.payloadDigest, AttemptStatus.CLAIMED, now, null, null)
+        val expectation = Expectation(task.id, "r", "app.chat", "chat:Friend", sentence, now, now + 1000)
+        try {
+            rejected { sessions.save(Session("s", SessionStatus.IDLE, 0, now)) }
+            rejected { sessions.append("s", turn) }
+            rejected { tasks.save(task) }
+            rejected { tasks.saveApproval(approval) }
+            rejected { tasks.updateAttempt(attempt) }
+            rejected { inbox.addExpectation(expectation) }
+            rejected { inbox.appendAnswer("r", message("m", now).copy(text = sentence)) }
+            val raw = StringBuilder()
+            val sql = db.openHelper.readableDatabase
+            sql.query("select name from sqlite_master where type='table' and name not like 'sqlite_%' and name not like 'android_%' and name != 'room_master_table'").use { tables ->
+                while (tables.moveToNext()) sql.query("select * from `${tables.getString(0)}`").use { rows ->
+                    while (rows.moveToNext()) for (i in 0 until rows.columnCount) raw.append(runCatching { rows.getString(i) }.getOrNull()).append('|')
+                }
+            }
+            assertFalse("plaintext reached disk: $raw", raw.contains(sentence))
+            assertEquals("", raw.toString())
+        } finally { db.close() }
+    }
+
     @Test fun encryptedStoreWorkDoesNotBlockTheCallingThread() = runBlocking {
         val db = Room.inMemoryDatabaseBuilder(ctx, MisuraDb::class.java).build()
         val keyThreads = java.util.concurrent.ConcurrentLinkedQueue<Thread>()
@@ -149,7 +181,7 @@ class RoomStorageTest {
         } finally { db.close() }
     }
 
-    @Test fun unavailableKeyStillAllowsNewRowsAndPlaintextFallbackUpdates() = runBlocking {
+    @Test fun unavailableKeyRefusesNewRowsInsteadOfFallingBackToPlaintext() = runBlocking {
         val db = Room.inMemoryDatabaseBuilder(ctx, MisuraDb::class.java).build()
         val unavailable = StorageCipher({ error("test unavailable") }, {})
         try {
@@ -161,21 +193,13 @@ class RoomStorageTest {
             val attempt = Attempt("attempt", t.id, "hand", a.id, a.payloadDigest, AttemptStatus.CLAIMED, now, null, null)
             val s = Session("new", SessionStatus.IDLE, 0, now)
             val e = Expectation(t.id, "request", "app.chat", "chat:Friend", "Friend", now, now + 1000)
-            tasks.save(t); tasks.saveApproval(a); tasks.updateAttempt(attempt); sessions.save(s)
-            assertTrue(inbox.addExpectation(e))
-            tasks.save(t.copy(state = TaskState.CANCELLED))
-            tasks.saveApproval(a.copy(id = "replacement"))
-            tasks.updateAttempt(attempt.copy(status = AttemptStatus.FAILED))
-            sessions.save(s.copy(revision = 1))
-            inbox.closeExpectation(e.requestId)
-            assertTrue(inbox.addExpectation(e.copy(until = now + 2000)))
-            assertEquals(t.copy(state = TaskState.CANCELLED), tasks.load(t.id))
-            assertEquals(a.copy(id = "replacement"), tasks.approvalFor(t.id))
-            assertEquals(listOf(attempt.copy(status = AttemptStatus.FAILED)), tasks.attemptsFor(t.id))
-            assertEquals(s.copy(revision = 1), sessions.load(s.id))
-            assertEquals(listOf(e.copy(until = now + 2000)), inbox.openExpectations(now))
-            for (json in listOf(db.dao().task(t.id)!!.json, db.dao().approval(t.id)!!.json, db.dao().attempt(attempt.id)!!.json,
-                db.dao().session(s.id)!!.json, db.dao().expectation(e.requestId)!!.json)) assertFalse(json.startsWith(StorageCipher.PREFIX))
+            rejected { tasks.save(t) }
+            rejected { tasks.saveApproval(a) }
+            rejected { tasks.updateAttempt(attempt) }
+            rejected { sessions.save(s) }
+            rejected { inbox.addExpectation(e) }
+            assertNull(db.dao().task(t.id)); assertNull(db.dao().approval(t.id)); assertNull(db.dao().attempt(attempt.id))
+            assertNull(db.dao().session(s.id)); assertNull(db.dao().expectation(e.requestId))
         } finally { db.close() }
     }
 

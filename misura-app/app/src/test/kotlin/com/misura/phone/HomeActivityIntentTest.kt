@@ -64,6 +64,8 @@ class HomeActivityIntentTest {
 
     @Test fun taskNotificationDeliveryAndRecreationUseActualActivityAndSessionLookup() = runBlocking {
         val ctx: Context = ApplicationProvider.getApplicationContext()
+        val testKey = javax.crypto.KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
+        MisuraGraph.storageCipher = com.misura.phone.store.StorageCipher({ testKey }, {})
         MisuraGraph.init(ctx)
         val suffix = UUID.randomUUID().toString()
         val now = System.currentTimeMillis()

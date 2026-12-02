@@ -28,6 +28,10 @@ class StorageCipher(
     }
 
     fun encrypt(value: ByteArray): ByteArray = seal(value)?.let { PREFIX.toByteArray(Charsets.UTF_8) + it } ?: value
+    /** For stores that must never hold plaintext: null when sealing fails, never the input. */
+    fun encryptStrict(value: String): String? = seal(value.toByteArray(Charsets.UTF_8))?.let { PREFIX + Base64.getEncoder().encodeToString(it) }
+    fun encryptStrict(value: ByteArray): ByteArray? = seal(value)?.let { PREFIX.toByteArray(Charsets.UTF_8) + it }
+
     fun decrypt(value: ByteArray): ByteArray? = if (!value.startsWith(FAMILY.toByteArray(Charsets.UTF_8))) value else read {
         val prefix = PREFIX.toByteArray(Charsets.UTF_8)
         require(value.startsWith(prefix))
@@ -86,4 +90,10 @@ fun SharedPreferences.privateString(name: String, cipher: StorageCipher = Storag
 
 fun SharedPreferences.putPrivateString(name: String, value: String, cipher: StorageCipher = StorageCipher.shared) = synchronized(this) {
     edit().putString(name, cipher.encrypt(value)).apply()
+}
+
+/** Fail-closed write: false means nothing was written (key unavailable or commit failed); never stores plaintext. */
+fun SharedPreferences.putSecret(name: String, value: String, cipher: StorageCipher = StorageCipher.shared): Boolean = synchronized(this) {
+    val sealed = cipher.encryptStrict(value) ?: return@synchronized false
+    edit().putString(name, sealed).commit()
 }

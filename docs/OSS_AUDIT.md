@@ -276,3 +276,7 @@ Evidence (direct hand/tool calls on the real fixture unless named; the Agent dis
 - **Authority:** the voice model's only tool takes no arguments and its wording never reaches the Agent. A misheard sentence still acts with the owner's authority, except memory, routines and shortcuts; consequential steps keep the card gates and their known gap (unlabelled controls).
 - **Independent review (other model family):** plan audit (1 P1, 3 P2), branch review (1 P1, 9 P2, 1 P3), re-check (2 new P2), second re-check of those fixes and these docs (6 P2). Accepted and fixed, tests seen red first wherever the fix could be reached by one (not the audio route-loss mute), except the limits listed in SYSTEM.md section 4. The second re-check's fixes were not reviewed again.
 - **Not covered by tests:** headset button to service, Bluetooth link, AudioRecord/AudioTrack routing, live sockets, sign-in, speaker fallback.
+
+## Fail-closed encrypted writes — 2 Dec 2026 (branch `memory-design`)
+
+- `StorageCipher.encryptStrict` / `SharedPreferences.putSecret` fail closed (null/false, nothing written); Room history (`RoomStores.pack`) uses them and refuses writes while the key is unavailable. Remaining non-strict callers that still fall back to plaintext: `StorageCipher.encrypt` in `CredentialSettings` (API keys, service account), `UseApp` item JSON/photo, and `putPrivateString` in `Remember` (notes, until the notes store moves to `putSecret`). Not exercised on a real Keystore; the Robolectric tests use a software key.

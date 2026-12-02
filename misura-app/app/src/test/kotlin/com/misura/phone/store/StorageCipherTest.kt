@@ -88,4 +88,28 @@ class StorageCipherTest {
         assertEquals("keep", failing.privateString("credential", cipher))
         assertEquals("keep", disk.getString("credential", null))
     }
+
+    private val failing = StorageCipher({ throw IllegalStateException() }, { })
+
+    @Test fun strictEncryptReturnsNullWhenKeyFails() {
+        assertNull(failing.encryptStrict("x"))
+        assertNull(failing.encryptStrict(byteArrayOf(1, 2)))
+        val sealed = cipher.encryptStrict("x")!!
+        assertTrue(sealed.startsWith(StorageCipher.PREFIX))
+        assertEquals("x", cipher.decrypt(sealed))
+        assertArrayEquals(byteArrayOf(1, 2), cipher.decrypt(cipher.encryptStrict(byteArrayOf(1, 2))!!))
+    }
+
+    @Test fun putSecretWritesNothingWhenKeyFails() {
+        val prefs = newPrefs()
+        assertFalse(prefs.putSecret("credential", "synthetic value", failing))
+        assertFalse(prefs.contains("credential"))
+    }
+
+    @Test fun putSecretRoundTrips() {
+        val prefs = newPrefs()
+        assertTrue(prefs.putSecret("credential", "synthetic value", cipher))
+        assertFalse(prefs.getString("credential", null)!!.contains("synthetic value"))
+        assertEquals("synthetic value", prefs.privateString("credential", cipher))
+    }
 }
