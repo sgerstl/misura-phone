@@ -92,7 +92,11 @@ fun SharedPreferences.putPrivateString(name: String, value: String, cipher: Stor
     edit().putString(name, cipher.encrypt(value)).apply()
 }
 
-/** Fail-closed write: false means nothing was written (key unavailable or commit failed); never stores plaintext. */
+/**
+ * Fail-closed write: true only when the value was sealed and the commit confirmed. False = not confirmed saved
+ * (key unavailable: nothing written; or commit failed: Android may still hold it in memory), so callers must report
+ * "not saved". Plaintext is never written.
+ */
 fun SharedPreferences.putSecret(name: String, value: String, cipher: StorageCipher = StorageCipher.shared): Boolean = synchronized(this) {
     val sealed = cipher.encryptStrict(value) ?: return@synchronized false
     edit().putString(name, sealed).commit()

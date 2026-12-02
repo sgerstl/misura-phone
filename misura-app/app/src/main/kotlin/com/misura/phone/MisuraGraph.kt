@@ -29,8 +29,6 @@ import kotlinx.coroutines.SupervisorJob
 /** One controller per process, on an app-lifetime scope. */
 object MisuraGraph {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + com.misura.phone.store.storageFailureHandler)
-    /** Test seam: Robolectric has no Keystore, and Room history now refuses plaintext. Set before init. */
-    internal var storageCipher: com.misura.phone.store.StorageCipher = com.misura.phone.store.StorageCipher.shared
     lateinit var db: MisuraDb; private set
     lateinit var tasks: RoomTaskStore; private set
     lateinit var inbox: RoomInboxStore; private set
@@ -101,7 +99,7 @@ object MisuraGraph {
         com.misura.phone.access.AppAccess.init(app)
         com.misura.phone.hidden.HiddenSize.init(app)
         if (BuildConfig.DEBUG || BuildConfig.DIAGNOSTICS) com.misura.phone.hidden.hiddenTiming = { android.util.Log.i("MisuraTiming", it) }
-        db = MisuraDb.open(app); tasks = RoomTaskStore(db, storageCipher); inbox = RoomInboxStore(db, storageCipher); sessions = RoomSessionStore(db, java.io.File(app.filesDir, "items"), storageCipher)
+        db = MisuraDb.open(app); tasks = RoomTaskStore(db); inbox = RoomInboxStore(db); sessions = RoomSessionStore(db, java.io.File(app.filesDir, "items"))
         hands += NotificationReplyHand({ MisuraListener.instance })
         hands += NotificationReplyHand({ MisuraListener.instance }, channel = "whatsapp", pkg = "com.whatsapp")
         hands += NotificationReplyHand({ MisuraListener.instance }, channel = "testchat", pkg = "com.misura.testapp")

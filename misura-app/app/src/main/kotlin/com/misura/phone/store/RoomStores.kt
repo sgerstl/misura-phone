@@ -132,8 +132,7 @@ class RoomSessionStore(private val db: MisuraDb, private val itemDir: java.io.Fi
 /** Inbox only: user notes and session/controller evidence have separate lifetimes. */
 const val INBOX_RETENTION_MS = 14L * 24 * 60 * 60 * 1000
 
-// Fail closed: a Room row is never written as plaintext when the key is unavailable.
-private inline fun <reified T> StorageCipher.pack(value: T) = encryptStrict(codec.encodeToString(value)) ?: throw StorageUnavailableException()
+private inline fun <reified T> StorageCipher.pack(value: T) = encrypt(codec.encodeToString(value))
 private inline fun <reified T> StorageCipher.unpack(json: String): T? = decrypt(json)?.let { codec.decodeFromString<T>(it) }
 class StorageUnavailableException : IllegalStateException("Stored data is unavailable; existing record was preserved")
 
