@@ -146,6 +146,12 @@ class Agent(
     private val onSettled: (Session) -> Unit = {},
     /** Every message on a finished card (nothing more to do) is confirmed sent. For alerts only; may come more than once for the same card. */
     private val onAllSent: (Session) -> Unit = {},
+    /**
+     * The owner's matching notes and reference excerpts for this model call, from the owner's last 3 utterances in the session (several lines:
+     * "what about that approach?" has no project name, the lines before it do). Goes into the system text of that call only: never stored
+     * as a turn, never in the isolated owner-ask or memory calls. Empty by default; a throw means no memory block, never a failed turn.
+     */
+    private val context: (ownerWords: String) -> String = { "" },
 ) {
     /** Sends the model was already told about: the controller and the open screen can both report one. In memory, so after a restart the screen's report still gets a list going again. */
     private val told: MutableSet<String> = ConcurrentHashMap.newKeySet()
@@ -522,7 +528,9 @@ class Agent(
             val phone = if (device.isBlank()) "" else "This phone: $device. "
             // Exhausted work may still yield found results or a clarification; this reply cannot run actions or draft messages.
             val finish = if (finishing) "\nNo work calls remain. In one reply, use at most two display calls to show verified results and ask for missing details, or explain what remains. Check recorded outcomes; never claim an unconfirmed action succeeded." else ""
-            val reply = retryBlips { withTimeout(callTimeoutMs) { brain.next(phone + systemPrompt(about(), disabled) + finish + now, splitMixed(store.turns(id)).map(::withoutPhotos), specs.filter { it.name !in disabled && (!finishing || it.name in FINAL_VIEWS) }) } }
+            val history = store.turns(id)
+            val memory = runCatching { context(ownerUtterances(history).takeLast(3).joinToString(" ")) }.getOrDefault("").let { if (it.isBlank()) "" else "\n" + it.trim() }
+            val reply = retryBlips { withTimeout(callTimeoutMs) { brain.next(phone + systemPrompt(about(), disabled) + memory + finish + now, splitMixed(history).map(::withoutPhotos), specs.filter { it.name !in disabled && (!finishing || it.name in FINAL_VIEWS) }) } }
             reply.usage?.let { onStep("session $id model call: ${it.line()}") } // numbers only
             if (reply is BrainReply.Calls) savePending(id, PendingCalls())
             if (reply is BrainReply.Text && sourcedThisTurn) {
