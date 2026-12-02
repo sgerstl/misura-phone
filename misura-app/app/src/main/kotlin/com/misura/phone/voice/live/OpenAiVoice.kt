@@ -31,7 +31,14 @@ internal class OpenAiVoice(private val key: String, private val clock: () -> Lon
             putJsonObject("audio") {
                 putJsonObject("input") {
                     putJsonObject("format") { put("type", "audio/pcm"); put("rate", VOICE_RATE) }
-                    putJsonObject("transcription") { put("model", "gpt-4o-mini-transcribe") }
+                    // Close-talk headset, not a room microphone. Filtering runs before VAD as well as transcription.
+                    putJsonObject("noise_reduction") { put("type", "near_field") }
+                    putJsonObject("transcription") {
+                        put("model", "gpt-4o-mini-transcribe")
+                        put("prompt", "A conversation with a headset wearer outdoors, with traffic and wind in the background. The speaker may switch languages.")
+                    }
+                    // Keep default semantic eagerness: low extends the end-of-turn wait, not the noise threshold.
+                    // No locale language lock: the phone's UI language need not be the language being spoken.
                     putJsonObject("turn_detection") { put("type", "semantic_vad"); put("interrupt_response", true); put("create_response", true) }
                 }
                 putJsonObject("output") { putJsonObject("format") { put("type", "audio/pcm"); put("rate", VOICE_RATE) }; put("voice", "cedar") }
