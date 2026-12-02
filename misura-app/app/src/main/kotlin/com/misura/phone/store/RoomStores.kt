@@ -168,16 +168,15 @@ internal class RowMemo<T : Any>(private val maxEntries: Int, private val maxChar
     private var chars = 0L
     private fun charge(key: String) = key.length + OVERHEAD
     fun get(key: String, decode: () -> T?): T? {
-        synchronized(map) { map[key] }?.let { MemoStats.hits.incrementAndGet(); return it }
-        MemoStats.misses.incrementAndGet()
-        if (kind == "turn") MemoStats.turnMisses.incrementAndGet()
-        val value = decode() ?: run { MemoStats.failed.incrementAndGet(); return null }
-        if (key.length > MAX_ROW) { MemoStats.oversize.incrementAndGet(); return value }
+        synchronized(map) { map[key] }?.let { if (TIMING) MemoStats.hits.incrementAndGet(); return it }
+        if (TIMING) { MemoStats.misses.incrementAndGet(); if (kind == "turn") MemoStats.turnMisses.incrementAndGet() }
+        val value = decode() ?: run { if (TIMING) MemoStats.failed.incrementAndGet(); return null }
+        if (key.length > MAX_ROW) { if (TIMING) MemoStats.oversize.incrementAndGet(); return value }
         synchronized(map) {
             if (map.put(key, value) == null) chars += charge(key)
             val it = map.entries.iterator()
             while ((map.size > maxEntries || chars > maxChars) && it.hasNext()) {
-                val e = it.next(); chars -= charge(e.key); it.remove(); MemoStats.evictions.incrementAndGet()
+                val e = it.next(); chars -= charge(e.key); it.remove(); if (TIMING) MemoStats.evictions.incrementAndGet()
             }
         }
         return value

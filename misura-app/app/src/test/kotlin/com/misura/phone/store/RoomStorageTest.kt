@@ -357,10 +357,12 @@ class RoomStorageTest {
         sessions.append("s", turn("user", "first words", "second part"))
         sessions.append("s", turn("user", "later words"))
         sessions.append("s", turn("user", "latest words"))
-        assertEquals("first words", com.misura.core.agent.firstText(sessions.turns("s")))
+        // Expected value from a separate store, so the store under test has a cold memo; then it must decrypt exactly the
+        // model, photo-only and first text turns (3). An eager read of the whole history would decrypt 5.
+        assertEquals("first words", com.misura.core.agent.firstText(RoomSessionStore(db, cipher = cipher).turns("s")))
         keyCalls = 0
         assertEquals("first words", sessions.firstText("s"))
-        assertTrue("decrypted the rest of the history: $keyCalls", keyCalls <= 4)
+        assertEquals("decrypted more or less than the leading turns", 3, keyCalls)
         assertNull(sessions.firstText("none"))
         repeat(20) { sessions.append("p", turn("model", "m$it")) }
         assertNull(sessions.firstText("p"))
