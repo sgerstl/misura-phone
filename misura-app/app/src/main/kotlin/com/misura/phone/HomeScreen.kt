@@ -303,18 +303,29 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
             val id = openId
             if (id == null) {
                 open = null
+                val pollStart = android.os.SystemClock.uptimeMillis()
+                if (BuildConfig.DEBUG) com.misura.phone.store.CipherTiming.take()
+                var turnReads = 0
+                var turnMs = 0L
                 // Open tasks are looked for far past what Earlier lists, so a draft never drops out of sight behind 30 newer tasks (Codex P1).
                 // ponytail: 200 tasks back; past that an open task is only reachable from its notification.
-                rows = sessions.recent(200).mapIndexedNotNull { i, s ->
+                val recentList = sessions.recent(200)
+                val recentMs = android.os.SystemClock.uptimeMillis() - pollStart
+                rows = recentList.mapIndexedNotNull { i, s ->
                     val draft = (s.say as? Say.Approve)?.let { a -> com.misura.core.agent.cardState(a.all.map { sends?.tasks?.load(it)?.state }) }
                     val kind = com.misura.core.agent.homeKind(s, draft)
                     if (i >= EARLIER_ROWS && kind == com.misura.core.agent.HomeKind.DONE && s.dismissedAt == null) return@mapIndexedNotNull null
                     // A list whose message went out but whose next step never started (the process died in between): start it from here too.
                     (s.say as? Say.Approve)?.let { a -> if (a.more && s.dismissedAt == null && s.status != SessionStatus.THINKING && draft in SENT && continuedFromHome.add(a.taskId)) agent.sent(s.id, a.taskId) }
                     val sent = (s.steps.mapNotNull { it.taskId } + listOfNotNull((s.say as? Say.Approve)?.taskId)).toSet().filter { sends?.tasks?.load(it)?.state in SENT }.toSet()
+                    turnReads++
+                    val t0 = android.os.SystemClock.uptimeMillis()
                     val asked = firstText(sessions.turns(s.id)) ?: "Earlier task"
+                    turnMs += android.os.SystemClock.uptimeMillis() - t0
                     Row(s.id, homeLine(s, asked, stale = now - s.createdAt > PLACES_MAX_AGE_MS, sent = sent), kind, com.misura.core.agent.homeName(s, asked), com.misura.core.agent.onHome(s, now, kind))
                 }
+                // Debug timing (counts only): how long one Home poll takes, and since process start for the first ones.
+                com.misura.phone.hidden.hiddenTiming("home-poll ms=${android.os.SystemClock.uptimeMillis() - pollStart} rows=${rows.size} turnReads=$turnReads turnMs=$turnMs recentMs=$recentMs recentN=${recentList.size} ${com.misura.phone.store.CipherTiming.take()} sinceStart=${android.os.SystemClock.uptimeMillis() - android.os.Process.getStartUptimeMillis()}")
                 // An unreadable list reads as empty in the store; anything else it throws keeps what Home already shows.
                 if (shortcutStore != null) {
                     val kept = try { withContext(Dispatchers.IO) { shortcutStore.all() } } catch (_: com.misura.phone.store.StorageUnavailableException) { shortcuts }
