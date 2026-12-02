@@ -1,0 +1,286 @@
+package com.misura.phone.brain
+
+import android.content.SharedPreferences
+import com.misura.phone.store.StorageCipher
+import com.misura.phone.store.privateString
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.InputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.security.MessageDigest
+import java.time.LocalDate
+import java.time.ZoneOffset
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+import java.util.zip.ZipInputStream
+import kotlin.concurrent.thread
+import kotlin.coroutines.resume
+
+/** Keys in the "brain" prefs. The token is stored only through putSecret. */
+const val REF_REPO = "ref_repo"
+const val REF_BRANCH = "ref_branch"
+const val REF_TOKEN = "ref_token"
+
+private const val FILE_MAX = 64 * 1024
+private const val TEXT_MAX = 2 * 1024 * 1024
+const val REF_DOWNLOAD_MAX = 20 * 1024 * 1024
+private const val INFLATE_MAX = 256L * 1024 * 1024 // every byte the zip unpacks to, skipped entries included
+private const val STALE_MS = 30 * 60_000L
+private const val DAY_MS = 86_400_000L
+
+@Serializable data class RefFile(val path: String, val text: String, val sha: String, val changedAt: Long?)
+data class RefStatus(val files: Int, val lastOk: Long?, val lastError: String?)
+@Serializable private data class Stored(val files: List<RefFile>, val lastOk: Long?)
+
+/**
+ * The owner's own Markdown files from a private GitHub repo, read-only: one zip download, kept as one sealed file (`references.bin`).
+ * Only `*.md` up to 64 KB, nothing under a dot folder or `archive/`, at most 2 MB of text. Any failure keeps the last good copy.
+ * Misura never writes to the repo; a turn never waits for a refresh.
+ */
+class References(
+    private val dir: File,
+    private val prefs: SharedPreferences,
+    private val clock: () -> Long,
+    private val fetch: suspend (url: String, headers: Map<String, String>, maxBytes: Int) -> ByteArray?,
+    private val cipher: StorageCipher = StorageCipher.shared,
+) {
+    private val lock = Mutex()
+    private val running = AtomicBoolean()
+    private val json = Json { ignoreUnknownKeys = true }
+    private val target get() = File(dir, "references.bin")
+    @Volatile private var cache: Stored? = null
+    @Volatile private var lastError: String? = null
+    @Volatile private var lastAttempt = 0L
+
+    private fun stored(): Stored = cache ?: synchronized(this) {
+        cache ?: run {
+            val loaded = runCatching {
+                val sealed = target.takeIf { it.isFile }?.readBytes() ?: return@runCatching null
+                val plain = cipher.decrypt(sealed) ?: return@runCatching null
+                json.decodeFromString(Stored.serializer(), plain.decodeToString())
+            }.getOrNull() ?: Stored(emptyList(), null)
+            loaded.also { cache = it }
+        }
+    }
+
+    fun files(): List<RefFile> = stored().files
+    fun status(): RefStatus = stored().let { RefStatus(it.files.size, it.lastOk, lastError) }
+
+    /** Starts a refresh in the background when the last one is over 30 minutes old; one at a time. */
+    fun refreshIfStale(scope: CoroutineScope) {
+        if (prefs.getString(REF_REPO, null).isNullOrBlank() || running.get()) return
+        if (clock() - maxOf(lastAttempt, stored().lastOk ?: 0L) <= STALE_MS) return
+        scope.launch { refresh() }
+    }
+
+    suspend fun refresh(): RefStatus {
+        if (!running.compareAndSet(false, true)) return status()
+        try {
+            lock.withLock { run() }
+        } finally { running.set(false) }
+        return status()
+    }
+
+    private suspend fun run() {
+        lastAttempt = clock()
+        val repo = prefs.getString(REF_REPO, null)?.trim().orEmpty()
+        val branch = prefs.getString(REF_BRANCH, null)?.trim().orEmpty().ifEmpty { "main" }
+        val token = prefs.privateString(REF_TOKEN, cipher)?.trim().orEmpty()
+        if (!REPO.matches(repo) || !BRANCH.matches(branch) || token.isEmpty()) { lastError = "not set up: needs repo, branch and token"; return }
+        val bytes = try {
+            fetch("https://api.github.com/repos/$repo/zipball/$branch", mapOf("Authorization" to "Bearer $token", "Accept" to "application/vnd.github+json"), REF_DOWNLOAD_MAX)
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { null }
+        if (bytes == null) { lastError = "download failed"; return }
+        if (bytes.size > REF_DOWNLOAD_MAX) { lastError = "download over the 20 MB limit"; return }
+        val unpacked = try { unpack(bytes) } catch (_: Exception) { null }
+        if (unpacked == null) { lastError = "not a readable zip"; return }
+        val before = stored()
+        val old = before.files.associateBy { it.path }
+        val first = before.lastOk == null
+        val now = clock()
+        val files = unpacked.files.map { (path, text) ->
+            val sha = sha256(text)
+            val prev = old[path]
+            RefFile(path, text, sha, if (prev != null && prev.sha == sha) prev.changedAt else if (first) null else now)
+        }
+        val next = Stored(files, now)
+        if (!write(next)) { lastError = "could not store securely; kept the last copy"; return }
+        cache = next
+        lastError = if (unpacked.hitTextCap) "stopped at 2 MB of text: ${files.size} files kept" else null
+    }
+
+    private fun write(value: Stored): Boolean {
+        val tmp = File(dir, "references.bin.tmp")
+        return try {
+            val sealed = cipher.encryptStrict(json.encodeToString(Stored.serializer(), value).toByteArray(Charsets.UTF_8)) ?: return false
+            dir.mkdirs()
+            tmp.writeBytes(sealed)
+            try { Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING) }
+            catch (_: java.nio.file.AtomicMoveNotSupportedException) { Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING) }
+            true
+        } catch (_: Exception) { false } finally { if (tmp.exists()) tmp.delete() }
+    }
+
+    private class Unpacked(val files: List<Pair<String, String>>, val hitTextCap: Boolean)
+
+    /** Streams the zip: an entry is never read past 64 KB (+1 to see it is over), and the whole unpacking stops at [INFLATE_MAX]. */
+    private fun unpack(zip: ByteArray): Unpacked {
+        val out = mutableListOf<Pair<String, String>>()
+        var total = 0
+        var inflated = 0L
+        var capped = false
+        var entries = 0
+        ZipInputStream(ByteArrayInputStream(zip)).use { z ->
+            val buffer = ByteArray(8192)
+            while (true) {
+                val entry = z.nextEntry ?: break
+                entries++
+                val path = if (entry.isDirectory) null else wanted(entry.name)
+                val body = ByteArrayOutputStream()
+                var tooBig = false
+                while (true) {
+                    val n = z.read(buffer)
+                    if (n < 0) break
+                    inflated += n
+                    require(inflated <= INFLATE_MAX) { "zip unpacks too large" }
+                    if (path != null && !tooBig) { body.write(buffer, 0, n); if (body.size() > FILE_MAX) { tooBig = true; body.reset() } }
+                }
+                if (path == null || tooBig) continue
+                val raw = body.toByteArray()
+                if (raw.any { it == 0.toByte() }) continue
+                val text = raw.toString(Charsets.UTF_8)
+                if (total + text.length > TEXT_MAX) { capped = true; break }
+                total += text.length
+                out += path to text
+            }
+        }
+        require(entries > 0) { "no entries: not a zip" }
+        return Unpacked(out, capped)
+    }
+
+    /** The path inside the repo (the zip's top folder dropped), or null for anything that is not a plain Markdown file to read. */
+    private fun wanted(name: String): String? {
+        val parts = name.replace('\\', '/').split('/').filter { it.isNotEmpty() }
+        if (parts.size < 2) return null
+        val inner = parts.drop(1)
+        if (inner.any { it.startsWith(".") } || inner.dropLast(1).any { it.equals("archive", ignoreCase = true) }) return null
+        if (!inner.last().endsWith(".md", ignoreCase = true)) return null
+        return inner.joinToString("/")
+    }
+
+    /** MEMORY.md (shallowest) cut to [max] characters when there is one, else the file paths, one per line; null = nothing synced. */
+    fun indexHead(max: Int): String? {
+        val all = files()
+        if (all.isEmpty()) return null
+        val memory = all.filter { it.path.substringAfterLast('/').equals("MEMORY.md", ignoreCase = true) }.minByOrNull { it.path.count { c -> c == '/' } }
+        if (memory != null) return memory.text.take(max)
+        val sb = StringBuilder()
+        for (f in all.sortedBy { it.path }) {
+            val add = (if (sb.isEmpty()) "" else "\n") + f.path
+            if (sb.length + add.length > max) break
+            sb.append(add)
+        }
+        return sb.toString().ifEmpty { null }
+    }
+
+    /** "today", "yesterday", "12 days ago", "3 months ago": from the file's own `modified:` date, else when the phone first saw it change; null = unknown. */
+    fun ageOf(f: RefFile): String? {
+        val at = frontmatterModified(f.text) ?: f.changedAt ?: return null
+        val days = ((clock() - at) / DAY_MS).coerceAtLeast(0)
+        return when {
+            days == 0L -> "today"
+            days == 1L -> "yesterday"
+            days < 60 -> "$days days ago"
+            else -> "${days / 30} months ago"
+        }
+    }
+
+    private fun frontmatterModified(text: String): Long? {
+        if (!text.startsWith("---")) return null
+        val lines = text.lineSequence().drop(1).takeWhile { it.trim() != "---" }
+        val date = lines.firstNotNullOfOrNull { MODIFIED.find(it)?.groupValues?.get(1) } ?: return null
+        return runCatching { LocalDate.parse(date).atStartOfDay().toInstant(ZoneOffset.UTC).toEpochMilli() }.getOrNull()
+    }
+
+    private fun sha256(s: String) = MessageDigest.getInstance("SHA-256").digest(s.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
+
+    private companion object {
+        val REPO = Regex("[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
+        val BRANCH = Regex("[A-Za-z0-9._/-]+")
+        val MODIFIED = Regex("""^\s*modified:\s*["']?(\d{4}-\d{2}-\d{2})""")
+    }
+}
+
+/**
+ * A dedicated zip download, separate from [http]: streams and stops past `maxBytes`; follows at most 3 redirects and only to
+ * https hosts in [allowedHosts]; drops the Authorization header the moment the host changes. Returns null on any refusal or failure.
+ * The URL (it can carry a query) and the headers are never logged. [https] = false is for tests against a local server only.
+ */
+class ZipDownload(
+    private val allowedHosts: Set<String> = setOf("api.github.com", "codeload.github.com"),
+    private val https: Boolean = true,
+    private val timeoutMs: Int = 30_000,
+) {
+    suspend fun fetch(url: String, headers: Map<String, String>, maxBytes: Int): ByteArray? = suspendCancellableCoroutine { cont ->
+        val open = AtomicReference<HttpURLConnection?>()
+        cont.invokeOnCancellation { runCatching { open.get()?.disconnect() } }
+        thread(isDaemon = true, name = "misura-zip") {
+            val result = try { download(url, headers, maxBytes, open) } catch (_: Exception) { null }
+            if (cont.isActive) cont.resume(result)
+        }
+    }
+
+    private fun ok(u: URL) = u.host in allowedHosts && (u.protocol == "https" || (!https && u.protocol == "http"))
+
+    private fun download(start: String, startHeaders: Map<String, String>, maxBytes: Int, open: AtomicReference<HttpURLConnection?>): ByteArray? {
+        var current = URL(start)
+        var headers = startHeaders
+        if (!ok(current)) return null
+        for (hop in 0..MAX_REDIRECTS) {
+            val conn = current.openConnection() as HttpURLConnection
+            open.set(conn)
+            try {
+                conn.instanceFollowRedirects = false
+                conn.connectTimeout = timeoutMs; conn.readTimeout = timeoutMs
+                headers.forEach { (k, v) -> conn.setRequestProperty(k, v) }
+                val code = conn.responseCode
+                if (code in setOf(301, 302, 303, 307, 308)) {
+                    val next = URL(current, conn.getHeaderField("Location") ?: return null)
+                    if (!ok(next)) return null
+                    if (next.host != current.host) headers = headers.filterKeys { !it.equals("Authorization", ignoreCase = true) }
+                    current = next
+                    continue
+                }
+                if (code != 200) return null
+                if (conn.contentLengthLong > maxBytes) return null
+                return conn.inputStream.use { readCapped(it, maxBytes) }
+            } finally { conn.disconnect() }
+        }
+        return null
+    }
+
+    private fun readCapped(input: InputStream, max: Int): ByteArray? {
+        val out = ByteArrayOutputStream()
+        val buffer = ByteArray(16 * 1024)
+        while (true) {
+            val n = input.read(buffer)
+            if (n < 0) break
+            if (out.size() + n > max) return null
+            out.write(buffer, 0, n)
+        }
+        return out.toByteArray()
+    }
+
+    private companion object { const val MAX_REDIRECTS = 3 }
+}

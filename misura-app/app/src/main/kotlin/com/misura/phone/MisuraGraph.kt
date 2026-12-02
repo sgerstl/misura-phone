@@ -36,6 +36,8 @@ object MisuraGraph {
     lateinit var controller: Controller; private set
     lateinit var router: Router; private set
     lateinit var agent: Agent; private set
+    /** The owner's own Markdown files from a private repo (debug builds only; null in release). */
+    var references: com.misura.phone.brain.References? = null; private set
     /** The realtime voice's way to the agent (debug builds declare the service). */
     internal val voice = com.misura.phone.voice.live.VoiceWork(scope, { agent }, { sessions.load(it) }, { sessions.turns(it) })
     /** Kept Home shortcuts: one store, shared by the shortcut tool and Home. */
@@ -113,6 +115,8 @@ object MisuraGraph {
         }
         val brainPrefs = app.getSharedPreferences("brain", Context.MODE_PRIVATE)
         credentials = com.misura.phone.setup.CredentialSettings(brainPrefs)
+        if (BuildConfig.DEBUG) references = com.misura.phone.brain.References(java.io.File(app.filesDir, "references"), brainPrefs, System::currentTimeMillis,
+            com.misura.phone.brain.ZipDownload()::fetch).also { refs -> scope.launch { refs.refresh() } } // on start, in the background: nothing waits for it
         val routes = ModelRoutes(credentials::route)
         val places = RouteTool(FindPlaces(TokenProvider { null }, { "" })) { ctx -> FindPlaces(ctx.google.tokens, { ctx.google.project }, here = { com.misura.phone.brain.PhoneLocation.now(app) }) }
         val lookup = RouteTool(LookUp(TokenProvider { null }, { "" }), ::LookUp)

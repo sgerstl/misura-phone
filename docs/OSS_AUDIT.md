@@ -280,3 +280,10 @@ Evidence (direct hand/tool calls on the real fixture unless named; the Agent dis
 ## Fail-closed encrypted writes — 2 Dec 2026 (branch `memory-design`)
 
 - `StorageCipher.encryptStrict` / `SharedPreferences.putSecret` fail closed for new stores (null/false, plaintext never written; true only when sealed and commit confirmed). Remaining non-strict callers that still fall back to plaintext: Room history (`RoomStores.pack`: history keeps working on a Keystore failure; strict would need a storage-failure path to the UI first), `StorageCipher.encrypt` in `CredentialSettings`, `UseApp` item JSON/photo, and `putPrivateString` in `Remember` (notes, until the notes store moves to `putSecret`). Not exercised on a real Keystore.
+
+## References from a private repo — 2 Dec 2026 (branch `memory-design`, debug builds only)
+
+- New destination: `api.github.com` and `codeload.github.com` (https only), reached by `ZipDownload` with the owner's GitHub token (`Authorization: Bearer`, sent to `api.github.com` only: dropped on a host change; at most 3 redirects, other hosts refused). The token is stored with `putSecret` (sealed, fail-closed); the downloaded Markdown is one sealed file, never plaintext. Read-only: Misura has no write path to the repo.
+- Bounds: `*.md` only, 64 KB per file, 2 MB of text, 20 MB download, 256 MB unpacked; dot folders and `archive/` skipped. Streaming unzip, so an oversized or bomb entry is never loaded.
+- Logging: the debug `refs` command logs counts and fixed words; never the token, URL or file text. Fixtures in tests are generic.
+- Not covered: no real GitHub call was made; a phone check is still to do.

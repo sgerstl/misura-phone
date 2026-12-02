@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.util.Log
 import com.misura.phone.store.putPrivateString
+import com.misura.phone.store.putSecret
 import com.misura.core.exec.Attempt
 import com.misura.core.exec.AttemptStatus
 import com.misura.core.task.Payload
@@ -102,6 +103,18 @@ class DebugReceiver : BroadcastReceiver() {
                         }.isSuccess
                         // Fixed words only: never the value, the intent or the exception (it could carry input).
                         Log.i("MisuraDebug", "$cmd $known: ${if (saved) "saved and selected" else "rejected, nothing changed"}")
+                    }
+                    // refs: repo, branch, token64 (base64: survives adb quoting), refresh=yes. Logs fixed words and counts only: never the token or URL.
+                    "refs" -> ctx.getSharedPreferences("brain", Context.MODE_PRIVATE).let { p ->
+                        i.getStringExtra("repo")?.let { r -> synchronized(p) { p.edit().putString(com.misura.phone.brain.REF_REPO, r).commit() } }
+                        i.getStringExtra("branch")?.let { b -> synchronized(p) { p.edit().putString(com.misura.phone.brain.REF_BRANCH, b).commit() } }
+                        i.getStringExtra("token64")?.let { t ->
+                            val ok = runCatching { p.putSecret(com.misura.phone.brain.REF_TOKEN, String(java.util.Base64.getDecoder().decode(t.trim()), Charsets.UTF_8).trim()) }.getOrDefault(false)
+                            Log.i("MisuraDebug", "refs token: ${if (ok) "saved" else "not saved"}")
+                        }
+                        val refs = MisuraGraph.references
+                        val status = if (i.getStringExtra("refresh") == "yes") refs?.refresh() else refs?.status()
+                        Log.i("MisuraDebug", "refs: ${status?.files ?: 0} files, ${status?.lastError ?: "ok"}")
                     }
                     "notes" -> ctx.getSharedPreferences("brain", Context.MODE_PRIVATE).let { p ->
                         if (i.getStringExtra("clear") == "yes") p.edit().remove(com.misura.phone.brain.NOTES_KEY).apply()
