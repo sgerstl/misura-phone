@@ -44,8 +44,9 @@ class HomePendingDraftTest {
     @Test fun failedFollowUpShowsBothProblemAndPendingCard() = route(masked = false, problem = true)
     @Test fun recoveredDraftFromFailedFollowUpCanNotifyAllSent() = route(masked = false, problem = true, tap = true)
     @Test fun questionChoiceBesidePendingCardUsesTheAgentQueue() = route(masked = false, question = true)
+    @Test fun ownerDiscardRemovesHomeApprovalAndCannotBeApprovedAfterwards() = route(masked = false, discard = true)
 
-    private fun route(masked: Boolean, tap: Boolean = false, partial: Boolean = false, legacy: Boolean = false, problem: Boolean = false, question: Boolean = false) {
+    private fun route(masked: Boolean, tap: Boolean = false, partial: Boolean = false, legacy: Boolean = false, problem: Boolean = false, question: Boolean = false, discard: Boolean = false) {
         val app = ApplicationProvider.getApplicationContext<Context>()
         val db = Room.inMemoryDatabaseBuilder(app, MisuraDb::class.java).build()
         val key = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
@@ -68,8 +69,20 @@ class HomePendingDraftTest {
         var retry = false
         var replacing = false
         var retryAgain = false
+        var discardCalled = false
         val brain = object : Brain {
             override suspend fun next(system: String, turns: List<Turn>, tools: List<ToolSpec>): BrainReply {
+                if (!first && discard) {
+                    val name = if (tools.singleOrNull()?.name == OWNER_ASKED_TOOL) OWNER_ASKED_TOOL else if (!discardCalled) "discard_draft" else "answer"
+                    val a = buildJsonObject { when (name) {
+                        OWNER_ASKED_TOOL -> put("asked", true)
+                        "answer" -> put("line", "Not sending it.")
+                        else -> discardCalled = true
+                    } }
+                    return BrainReply.Calls(buildJsonObject { put("role", "model"); putJsonArray("parts") { addJsonObject {
+                        putJsonObject("functionCall") { put("name", name); put("args", a) }
+                    } } }, listOf(ToolCall(null, name, a)))
+                }
                 if (!first && problem) throw BrainError("fixture", code = "400")
                 if (!first && question && !turns.last().content.toString().contains("I picked Morning")) {
                     val ask = buildJsonObject { put("line", "Which time?"); putJsonArray("choices") { add("Morning"); add("Evening") } }
@@ -121,7 +134,7 @@ class HomePendingDraftTest {
                     assertEquals(listOf("Test message"), commits.toList())
                     return@runBlocking id to b
                 }
-                agent.followUp(id, "a follow-up question").join()
+                if (!discard) agent.followUp(id, "a follow-up question").join()
                 if (partial) {
                     val card = sessions.load(id)!!.say as Say.Approve
                     tasks.save(tasks.load(card.taskId)!!.copy(state = TaskState.DONE))
@@ -136,6 +149,22 @@ class HomePendingDraftTest {
             rule.setContent { HomeScreen(agent, sessions, null, null, sends = Sends(tasks, controller, scope)) }
             val row = if (partial) "2 messages" else "Message to Recipient"
             waitFor(row)
+            if (discard) {
+                runBlocking { agent.followUp(task.first, "don't send it").join() }
+                rule.waitUntil(10_000) { rule.onAllNodesWithText(row).fetchSemanticsNodes().isEmpty() }
+                rule.onNodeWithText("Send").assertDoesNotExist()
+                runBlocking {
+                    val t = tasks.load(task.second)!!
+                    assertEquals(TaskState.CANCELLED, t.state)
+                    assertEquals(null, tasks.approvalFor(t.id))
+                    assertEquals(null, controller.approve(t.id, t.payload!!.digest()))
+                    assertEquals(Say.Answer("Not sending it."), sessions.load(task.first)!!.say)
+                    newAgent().recover()
+                    assertEquals(Say.Answer("Not sending it."), sessions.load(task.first)!!.say)
+                }
+                assertEquals(emptyList<String>(), commits.toList())
+                return
+            }
             rule.onNodeWithText(row).performClick()
             if (partial) {
                 waitFor("Retry 1 unsent")

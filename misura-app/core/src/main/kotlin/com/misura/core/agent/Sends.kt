@@ -54,6 +54,7 @@ suspend fun Session.pendingDraft(load: suspend (List<String>) -> List<Draft.Read
 }
 
 const val DRAFT_MESSAGE = "draft_message"
+const val DISCARD_DRAFT = "discard_draft"
 /** The app hand's tool name (registered by the phone app); a card tap runs it directly. */
 const val USE_APP = "use_app"
 

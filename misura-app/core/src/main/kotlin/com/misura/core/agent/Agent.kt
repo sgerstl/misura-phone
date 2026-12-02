@@ -158,8 +158,30 @@ class Agent(
 ) {
     /** Sends the model was already told about: the controller and the open screen can both report one. In memory, so after a restart the screen's report still gets a list going again. */
     private val told: MutableSet<String> = ConcurrentHashMap.newKeySet()
-    private val tools = tools.associateBy { it.spec.name }
-    private val toolList = tools
+    private val toolList = tools + listOfNotNull(drafter?.let { d -> object : Tool {
+        override val spec = ToolSpec(DISCARD_DRAFT,
+            "When the owner says not to send, never mind, or discard a pending message, call this instead of answering. Discards every pending message on the current card; never sends. Then confirm in one short line: Not sending it.", schema())
+        override val ownerRequest = true
+        override val ownerSubject = "the pending message card"
+        override fun ownerAction(args: JsonObject) = "discard"
+        override val handsOver = true
+        override fun label(args: JsonObject) = "Discarding message draft"
+        override fun summary(result: JsonObject) = doneLine(result)
+        override fun doneLine(result: JsonObject) = if (result.containsKey("ok")) "Not sending it." else null
+        override suspend fun run(args: JsonObject): JsonObject {
+            val id = kotlinx.coroutines.currentCoroutineContext()[RunningFor]?.session ?: return error("no current message card")
+            val s = store.load(id) ?: return error("no current message card")
+            val waiting = s.latestDraftIds().filter { d.pending(it) != null }
+            if (waiting.isEmpty()) return error("no pending message draft")
+            // Once admitted, finish the whole group even if new words interrupt the turn. Controller owns task-state locks.
+            withContext(NonCancellable) {
+                waiting.forEach { d.discard(it) }
+                setSay(id, Say.Answer("Not sending it."))
+            }
+            return ok()
+        }
+    } })
+    private val tools = toolList.associateBy { it.spec.name }
     // A getter: use_app's spec lists the installed apps, which change while the app runs.
     private val specs get() = toolList.map { it.spec } + SHOW_PLACES + SHOW_ITEMS + ASK + ANSWER + listOfNotNull(DRAFT.takeIf { drafter != null })
     /** One ordered queue per session: work runs in the order it was sent, one item at a time. */
@@ -508,7 +530,8 @@ class Agent(
             ownerAsks[Triple(name, action, seen)]?.let { return it }
             if (++calls > maxCalls) throw TooManySteps()
             val date = java.time.Instant.ofEpochMilli(clock()).atZone(java.time.ZoneId.systemDefault()).toLocalDate()
-            val reply = withTimeout(callTimeoutMs) { brain.next("Today is $date. Did the owner, in their own latest words, ask to $action a note? Answer with the tool.", ownerMemoryTurns(history), listOf(OWNER_ASKED)) }
+            val subject = tools.getValue(name).ownerSubject
+            val reply = withTimeout(callTimeoutMs) { brain.next("Today is $date. Did the owner, in their own latest words, ask to $action $subject? Answer with the tool.", ownerMemoryTurns(history), listOf(OWNER_ASKED)) }
             reply.usage?.let { onStep("session $id owner-ask check: ${it.line()}") }
             val answer = (reply as? BrainReply.Calls)?.calls?.singleOrNull()?.takeIf { it.name == OWNER_ASKED_TOOL }?.args?.get("asked")
             return ((answer as? JsonPrimitive)?.takeIf { !it.isString }?.content == "true").also { ownerAsks[Triple(name, action, seen)] = it }
@@ -545,7 +568,9 @@ class Agent(
         // later call of that tool succeeds. The outcome decides what the turn says, never the model's words: "Noted" after a save that was
         // refused or could not be sealed is replaced (Codex P1, Task 5). Typed and voice alike.
         val unsaved = LinkedHashMap<String, String>()
-        fun notSaved() = unsaved.values.lastOrNull()?.let { "Not saved: " + it.replace(NOT_SAVED_PREFIX, "") }
+        fun notSaved() = unsaved.entries.lastOrNull()?.let { (name, reason) ->
+            (if (name == DISCARD_DRAFT) "Not discarded: " else "Not saved: ") + reason.replace(NOT_SAVED_PREFIX, "")
+        }
         while (true) {
             if (finalReplyUsed) throw TooManySteps()
             val finishing = calls >= maxCalls
@@ -640,7 +665,8 @@ class Agent(
                                 if (handed.isNotEmpty() && (c.name to t.effectKey(c.args)) in handed) error("not done again: this was already handed over in this turn")
                                 else if (c.name == "use_app" && c.args.text("app") in handedApps) error("not done: this turn already handed something to that app; do not do it again there")
                                 else if (t.userOnly && outside) error("not done: you read outside text in this turn, so nothing is written to memory now. If the user asked for it themselves, tell them to say it again on its own.")
-                                else if (t.ownerRequest && t.ownerAction(c.args)?.let { !ownerAsked(c.name, it) } == true) error(OWNER_REFUSAL)
+                                else if (t.ownerRequest && t.ownerAction(c.args)?.let { !ownerAsked(c.name, it) } == true)
+                                    error(if (c.name == DISCARD_DRAFT) "not done: the owner did not ask to discard the pending message card in their own words" else OWNER_REFUSAL)
                                 else {
                                     // The note's modality is the turn's own flag; whatever the model wrote there is replaced.
                                     val args = if (t.userOnly) ownerArgs(c.name)?.let { memoryArgs(t, it) }
