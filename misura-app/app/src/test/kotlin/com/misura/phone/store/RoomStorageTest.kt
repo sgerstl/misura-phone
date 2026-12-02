@@ -436,4 +436,14 @@ class RoomStorageTest {
         rejected { store.save(sess("a", 2)) }
         db.close()
     }
+
+    @Test fun memoCountsBypassesFailuresAndMissesByKind() {
+        MemoStats.take()
+        val turns = RowMemo<String>(10, 1_000_000, "turn")
+        val sessions = RowMemo<String>(10, 1_000_000, "session")
+        turns.get("x".repeat(RowMemo.MAX_ROW + 1)) { "big" }
+        turns.get("bad") { null }
+        sessions.get("s1") { "ok" }
+        assertEquals("memoHits=0 memoMisses=3 memoTurnMiss=2 memoOversize=1 memoFailed=1 memoEvict=0", MemoStats.take())
+    }
 }

@@ -96,8 +96,8 @@ class RoomSessionStore(private val db: MisuraDb, private val itemDir: java.io.Fi
     memoEntries: Int = 2_000, memoChars: Long = 16L * 1024 * 1024) : SessionStore {
     private val dao = db.dao()
     // Read-side only: the exact stored string -> what it decoded to. Write guards (requireReadable) never look here, so a lost key still blocks overwrites.
-    private val sessionMemo = RowMemo<Session>(memoEntries, memoChars)
-    private val turnMemo = RowMemo<Turn>(memoEntries, memoChars)
+    private val sessionMemo = RowMemo<Session>(memoEntries, memoChars, "session")
+    private val turnMemo = RowMemo<Turn>(memoEntries, memoChars, "turn")
     private fun session(json: String): Session? = sessionMemo.get(json) { cipher.unpack<Session>(json)?.upgraded() }
     private fun turn(json: String): Turn? = turnMemo.get(json) { cipher.unpack<Turn>(json) }
     override suspend fun load(id: String) = withContext(Dispatchers.IO) { dao.session(id)?.let { session(it.json) } }
@@ -154,7 +154,8 @@ class RoomSessionStore(private val db: MisuraDb, private val itemDir: java.io.Fi
 /** Debug measurement only (2 Dec speed work): row memo hits, misses and evictions since the last take. */
 object MemoStats {
     val hits = java.util.concurrent.atomic.AtomicLong(); val misses = java.util.concurrent.atomic.AtomicLong(); val evictions = java.util.concurrent.atomic.AtomicLong()
-    fun take(): String = "memoHits=${hits.getAndSet(0)} memoMisses=${misses.getAndSet(0)} memoEvict=${evictions.getAndSet(0)}"
+    val turnMisses = java.util.concurrent.atomic.AtomicLong(); val oversize = java.util.concurrent.atomic.AtomicLong(); val failed = java.util.concurrent.atomic.AtomicLong()
+    fun take(): String = "memoHits=${hits.getAndSet(0)} memoMisses=${misses.getAndSet(0)} memoTurnMiss=${turnMisses.getAndSet(0)} memoOversize=${oversize.getAndSet(0)} memoFailed=${failed.getAndSet(0)} memoEvict=${evictions.getAndSet(0)}"
 }
 
 /**
@@ -162,15 +163,16 @@ object MemoStats {
  * every entry is charged its key length plus a fixed overhead against [maxChars]; rows over [MAX_ROW] bypass it.
  * The lock covers only the map; decrypt/decode run outside it (two threads may both miss and both decode).
  */
-internal class RowMemo<T : Any>(private val maxEntries: Int, private val maxChars: Long) {
+internal class RowMemo<T : Any>(private val maxEntries: Int, private val maxChars: Long, private val kind: String = "") {
     private val map = LinkedHashMap<String, T>(16, 0.75f, true)
     private var chars = 0L
     private fun charge(key: String) = key.length + OVERHEAD
     fun get(key: String, decode: () -> T?): T? {
         synchronized(map) { map[key] }?.let { MemoStats.hits.incrementAndGet(); return it }
         MemoStats.misses.incrementAndGet()
-        val value = decode() ?: return null
-        if (key.length > MAX_ROW) return value
+        if (kind == "turn") MemoStats.turnMisses.incrementAndGet()
+        val value = decode() ?: run { MemoStats.failed.incrementAndGet(); return null }
+        if (key.length > MAX_ROW) { MemoStats.oversize.incrementAndGet(); return value }
         synchronized(map) {
             if (map.put(key, value) == null) chars += charge(key)
             val it = map.entries.iterator()
