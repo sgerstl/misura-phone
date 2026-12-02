@@ -17,6 +17,8 @@ data class Session(
     /** Hidden from home, still kept in Earlier. New words clear this. */
     val dismissedAt: Long? = null,
     val pendingCalls: PendingCalls? = null,
+    /** A later answer alongside a still-pending approval card. The card remains [say]; speech and screen keep this answer too. */
+    val approvalAnswer: Say.Answer? = null,
 )
 
 /** Durable evidence until the ordered result turn is appended. Older sessions have no evidence. */

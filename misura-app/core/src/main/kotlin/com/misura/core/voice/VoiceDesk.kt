@@ -190,7 +190,7 @@ class VoiceDesk(
             return when (val say = s.say) {
                 is Say.Answer -> say.line.trim().ifEmpty { found ?: "No result." }
                 is Say.Question -> if (say.gate != null) NEEDS_OK else (listOf(say.line) + if (say.choices.isEmpty()) emptyList() else listOf("Choices: " + say.choices.joinToString(", ") + ".")).joinToString(" ")
-                is Say.Approve -> NEEDS_OK
+                is Say.Approve -> s.approvalAnswer?.line ?: NEEDS_OK
                 is Say.Problem -> say.line
                 null -> found ?: "No result."
             }

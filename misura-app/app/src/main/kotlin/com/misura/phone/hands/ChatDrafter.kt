@@ -2,6 +2,7 @@ package com.misura.phone.hands
 
 import com.misura.core.agent.Draft
 import com.misura.core.agent.Drafter
+import com.misura.core.agent.pendingDraft
 import com.misura.core.exec.Controller
 import com.misura.core.exec.TaskStore
 import com.misura.core.task.Payload
@@ -49,6 +50,10 @@ class ChatDrafter(
     }
 
     override suspend fun discard(taskId: String) { controller.discard(taskId) }
+
+    override suspend fun pending(taskId: String): Draft.Ready? {
+        return tasks.load(taskId)?.pendingDraft()
+    }
 }
 
 /**

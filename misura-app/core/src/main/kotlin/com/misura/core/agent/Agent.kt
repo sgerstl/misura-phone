@@ -383,7 +383,7 @@ class Agent(
 
     private suspend fun turn(id: String, content: JsonObject, origin: TurnOrigin?, limit: Set<String> = emptySet(), direct: (suspend (String, Int) -> Unit)? = null, voice: Boolean = false) {
         if (queues[id]?.stopping == true) return
-        store.load(id)?.let { store.save(it.copy(status = SessionStatus.THINKING, dismissedAt = null)) } ?: return
+        store.load(id)?.let { store.save(it.copy(status = SessionStatus.THINKING, dismissedAt = null, approvalAnswer = null)) } ?: return
         // A tap on the card goes on with the owner's last request, so that request's limit goes with it (Codex P2).
         val deny = if (origin == TurnOrigin.APP) store.turns(id).lastOrNull { it.origin == TurnOrigin.OWNER }?.deny.orEmpty() else limit
         // Same for the modality: a card tap goes on as the owner's last request was said.
@@ -699,17 +699,17 @@ class Agent(
         }
     }
 
-    private suspend fun setPlaces(id: String, p: Places, line: String?) { val s = store.load(id)!!; store.save(s.copy(places = p, items = null, say = line?.let { Say.Answer(it) }, revision = s.revision + 1)) }
-    private suspend fun setItems(id: String, i: Items, line: String?) { val s = store.load(id)!!; store.save(s.copy(items = i, places = null, say = line?.let { Say.Answer(it) }, revision = s.revision + 1)) }
+    private suspend fun setPlaces(id: String, p: Places, line: String?) { val s = store.load(id)!!; store.save(withSay(s, line?.let { Say.Answer(it) }).copy(places = p, items = null)) }
+    private suspend fun setItems(id: String, i: Items, line: String?) { val s = store.load(id)!!; store.save(withSay(s, line?.let { Say.Answer(it) }).copy(items = i, places = null)) }
     /** The draft's card plus its will step. A replaced draft's step hides at render ([shownSteps]); the saved step stays. */
     /** [first] = the first draft of a model reply: it takes the card (what was there is retired). Later drafts of the same reply join it. */
     private suspend fun setDraft(id: String, turnNo: Int, d: Draft.Ready, more: Boolean, first: Boolean = true) {
         val s = store.load(id)!!
-        val old = s.say as? Say.Approve
+        val old = s.say as? Say.Approve ?: pendingDraft(s)
         val will = Step(UUID.randomUUID().toString(), turnNo, "Send to ${d.name}", StepState.WILL, null, clock(), taskId = d.taskId, app = d.pkg)
         val say = if (first || old == null) { old?.all?.filter { it != d.taskId }?.forEach { drafter?.discard(it) }; Say.Approve(d.taskId, d.name, d.app, more) }
             else old.copy(more = old.more || more, also = old.also + Say.Also(d.taskId, d.name))
-        store.save(s.copy(say = say, steps = s.steps + will, revision = s.revision + 1))
+        store.save(s.copy(say = say, approvalAnswer = null, steps = s.steps + will, revision = s.revision + 1))
     }
 
     /**
@@ -725,6 +725,7 @@ class Agent(
     /** The line of the card that ends this turn becomes [line]; a step's own gated question (its OK is asked on the phone) and a draft keep theirs. */
     private suspend fun replaceLine(id: String, line: String) {
         val s = store.load(id) ?: return
+        s.approvalAnswer?.takeIf { s.say is Say.Approve }?.let { setSay(id, it.copy(line = line)); return }
         val say = when (val now = s.say) {
             is Say.Question -> if (now.gate != null) now else now.copy(line = line)
             is Say.Approve, is Say.Problem -> now
@@ -732,7 +733,16 @@ class Agent(
         }
         if (say != s.say) store.save(s.copy(say = say, revision = s.revision + 1))
     }
-    private suspend fun setSay(id: String, say: Say) { val s = store.load(id)!!; store.save(s.copy(say = say, revision = s.revision + 1)) }
+    /** An answer cannot retire a send waiting for a tap. Recover older masked drafts from this session's steps too. */
+    private suspend fun pendingDraft(s: Session): Say.Approve? {
+        val d = drafter ?: return null
+        return s.pendingDraft(d::pending)
+    }
+    private suspend fun withSay(s: Session, say: Say?): Session {
+        val draft = if (say is Say.Answer || say == null) pendingDraft(s) else null
+        return s.copy(say = draft ?: say, approvalAnswer = if (draft != null) say as? Say.Answer else null, revision = s.revision + 1)
+    }
+    private suspend fun setSay(id: String, say: Say) { store.save(withSay(store.load(id)!!, say)) }
     private suspend fun idle(id: String) {
         val s = store.load(id)!!.copy(status = SessionStatus.IDLE); store.save(s)
         runCatching { onSettled(s) } // after persistence; an alert failing never fails the turn

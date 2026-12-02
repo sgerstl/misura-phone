@@ -14,12 +14,30 @@ interface Drafter {
         if (app == null) draft(to, text) else Draft.NoChat(to, emptyList())
     /** The draft on the card was replaced: retire it if nobody tapped it yet. */
     suspend fun discard(taskId: String)
+    /** The controller still awaits a tap on this exact task. Metadata comes from its saved payload, never the model. */
+    suspend fun pending(taskId: String): Draft.Ready? = null
 }
 
 sealed interface Draft {
     data class Ready(val taskId: String, val name: String, val app: String, val pkg: String? = null) : Draft
     /** No usable chat for [to]; [known] are reachable chats, newest first; [apps] are learned (label, package) pairs. */
     data class NoChat(val to: String, val known: List<String>, val apps: List<Pair<String, String>> = emptyList()) : Draft
+}
+
+/** Read only the controller's waiting task; recovery never re-resolves a recipient or changes a payload. */
+fun Task.pendingDraft(): Draft.Ready? {
+    if (state != TaskState.NEEDS_APPROVAL || kind != "message") return null
+    val p = payload ?: return null
+    return Draft.Ready(id, p["name"] ?: return null, p["app"] ?: return null, p["pkg"])
+}
+
+/** Retain grouping/continuation on a current card; recover masked older tasks only from this session's step ids. */
+suspend fun Session.pendingDraft(load: suspend (String) -> Draft.Ready?): Say.Approve? {
+    val current = say as? Say.Approve
+    if (current != null && current.all.any { load(it) != null }) return current
+    val pending = steps.mapNotNull { it.taskId }.distinct().mapNotNull { load(it) }
+    val first = pending.firstOrNull() ?: return null
+    return Say.Approve(first.taskId, first.name, first.app, also = pending.drop(1).map { Say.Also(it.taskId, it.name) })
 }
 
 const val DRAFT_MESSAGE = "draft_message"
