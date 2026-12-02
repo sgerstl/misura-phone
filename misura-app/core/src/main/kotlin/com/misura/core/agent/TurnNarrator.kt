@@ -53,7 +53,8 @@ class TurnNarrator(private val soonMetres: Int) {
             } else {
                 close = near
                 line = if (near) said else "In ${spokenDistance(metres!!)}, ${lower(said)}"
-                key = said
+                // The whole line: the same turn now close is news even if it was said from afar (Codex P2).
+                key = line
             }
             // After a reroute, a route that goes on the same way is not news.
             val repeat = rerouted && key == lastKey

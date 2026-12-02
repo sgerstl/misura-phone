@@ -50,6 +50,11 @@ class TurnNarratorTest {
         n.reroute()
         n.next(1, "Head north on Main Street", 0, depart = true, road = "Main Street", after = NextStep(2, "Turn right onto Elm Road", 300)) shouldBe
             "Follow Main Street for 300 metres, then turn right onto Elm Road"
+        // Codex review: the same turn, now close after a reroute, is still said.
+        val m = TurnNarrator(soonMetres = 25)
+        m.next(2, "Turn left onto Park Lane", 500) shouldBe "In 500 metres, turn left onto Park Lane"
+        m.reroute()
+        m.next(2, "Turn left onto Park Lane", 10) shouldBe "Turn left onto Park Lane"
         // A step number reused by the new route is still news.
         n.reroute()
         n.next(2, "Turn left onto Oak Street", 200) shouldBe "In 200 metres, turn left onto Oak Street"

@@ -50,6 +50,8 @@ class VoiceDesk(
     private val onStep: (String) -> Unit = {},
     /** A session to carry on instead of opening one: the owner clicked again soon after the last conversation. */
     resume: String? = null,
+    /** What the last conversation handed over in [resume]: a turn still running with its words is still this conversation's (Codex P2). */
+    handedOver: List<String> = emptyList(),
 ) {
     @Volatile private var closed = false
     /** Everything runs one at a time in the order it came: a tool call must never overtake the words it is about. */
@@ -67,7 +69,9 @@ class VoiceDesk(
     /** The owner just stopped: what they said may be a correction on its way, so a result waits until the voice has dealt with it. */
     private var settling = false
     private var speech = 0
-    private val ours = mutableListOf<String>()
+    private val ours = handedOver.toMutableList()
+    /** What this conversation handed over, for the next one if it carries the session on. */
+    val ownWords: List<String> get() = ours.toList()
     /** Pieces that went over before their item was complete: what still comes for that item must not go over twice. */
     private val sent = HashMap<String, String>()
 
@@ -127,7 +131,9 @@ class VoiceDesk(
         if (text.isEmpty()) { onStep("hand-over without words"); if (waiting == call) waiting = null; reply(call, NO_WORDS); return }
         onStep("hand-over (${text.length} chars)")
         ours += text
-        val id = session
+        // A carried-on session deleted meanwhile (cleared on the phone) is not followed into nothing: start afresh (Codex P2).
+        val id = session?.takeIf { load(it) != null }
+        if (id == null) session = null
         try {
             if (id == null) { jobs++; try { session = start(text) } finally { jobs-- } ; look() }
             else { val job = followUp(id, text); jobs++; scope.launch { job.join(); work.trySend { jobs--; look() } } }

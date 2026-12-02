@@ -87,6 +87,16 @@ class VoiceRouteTest {
         r.store.s.size shouldBe 2
         r.link.close(); advanceUntilIdle()
     }
+    @Test fun aCarriedOnSessionDeletedMeanwhileStartsAfresh() = runTest {
+        // Codex review (2 Dec): the owner cleared it on the phone; the next click must not follow it into nothing.
+        val r = Rig(this, says("Navigating."), says("Hello again."))
+        r.heard("navigate me to the cafe"); r.call("c1"); advanceUntilIdle()
+        r.store.s.clear(); r.link.close(); r.clock += 60_000
+        r.link = r.connect(); r.heard("hi"); r.call("c2"); advanceUntilIdle()
+        r.store.s.size shouldBe 1
+        r.results().last() shouldBe ("c2" to "Hello again.")
+        r.link.close(); advanceUntilIdle()
+    }
     @Test fun audioBeforeReadyIsHeldAndSentInOrder() = runTest {
         val r = Rig(this); r.link.mic(byteArrayOf(1)); r.link.mic(byteArrayOf(2)); r.sent.size shouldBe 1 // only the setup
         r.link.message("""{"type":"session.updated"}"""); r.sent.drop(1).map { Json.parseToJsonElement(it).jsonObject["audio"]!!.jsonPrimitive.content } shouldBe listOf("AQ==", "Ag==")

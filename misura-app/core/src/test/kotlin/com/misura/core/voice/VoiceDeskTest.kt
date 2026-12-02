@@ -118,6 +118,17 @@ class VoiceDeskTest {
         heard("coffee"); call("a"); step(); heard("quiet"); call("b"); step(); heard("open late"); call("c"); step(); typed = "quiet open late"
         jobs.forEach { it.complete(Unit) }; settle("Place"); go(); replies.last() shouldBe ("c" to "Place")
     }
+    /** Codex review (2 Dec): a click carried on a session whose step took "quiet" from the last conversation; "quiet open late" is still ours. */
+    @Test fun aCarriedOnSessionKeepsWhatTheLastConversationHandedOver() = runTest {
+        val replies = mutableListOf<Pair<String, String>>()
+        var s = Session("s", SessionStatus.THINKING, 0, 0)
+        val desk = VoiceDesk(this, { error("no new session") }, { _, _ -> Job().also { it.complete() } }, { s }, { "quiet open late" }, { c, t -> replies += c to t },
+            resume = "s", handedOver = listOf("coffee", "quiet"))
+        desk.on(VoiceEvent.Heard("i", "open late", true)); desk.on(VoiceEvent.HandOver("c")); testScheduler.runCurrent()
+        s = s.copy(status = SessionStatus.IDLE, say = Say.Answer("Place")); desk.settled(s); advanceUntilIdle()
+        replies shouldBe listOf("c" to "Place")
+        desk.close()
+    }
     /** Codex review: Home went on in the same session; its answer must not be spoken as this call's. */
     @Test fun anAnswerToWordsTypedOnThePhoneIsNotSpoken() = rig {
         heard("coffee"); call("a"); step(); typed = "and what about Anna's letter"; settle("Private answer"); go()

@@ -40,7 +40,7 @@ class NavVoice(private val app: Context) {
     private var tts: TextToSpeech? = null
     private val attrs = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()
 
-    init { CoroutineScope(SupervisorJob() + Dispatchers.IO).launch { for (l in lines) if (l.epoch == epoch && l.waiting == waiting) runCatching { speak(l.epoch, l.text, l.headphonesOnly) }.onFailure { Log.i(TAG, "speak failed ${it.javaClass.simpleName}") } } }
+    init { CoroutineScope(SupervisorJob() + Dispatchers.IO).launch { for (l in lines) if (l.epoch == epoch && l.waiting == waiting) runCatching { speak(l.epoch, l.waiting, l.text, l.headphonesOnly) }.onFailure { Log.i(TAG, "speak failed ${it.javaClass.simpleName}") } } }
 
     /** [headphonesOnly]: said in Misura's voice on connected headphones, else not at all (never the phone's speaker or its own voice). */
     fun say(line: String, headphonesOnly: Boolean = false) { lines.trySend(Line(epoch, waiting, line, headphonesOnly)) }
@@ -51,9 +51,12 @@ class NavVoice(private val app: Context) {
     /** Drops what waits and stops what plays. */
     fun clear() { epoch++; tts?.stop() }
 
-    private suspend fun speak(e: Int, line: String, headphonesOnly: Boolean) {
+    private suspend fun speak(e: Int, w: Int, line: String, headphonesOnly: Boolean) {
         val pcm = com.misura.phone.MisuraGraph.openAiVoiceKey()?.let { key -> runCatching { openAi(key, line) }.getOrNull() }
-        if (e != epoch) return
+        // Checked again after the speech came back: a reroute or a stop while it was made drops it (Codex P2).
+        if (e != epoch || w != waiting) return
+        // A line about the conversation having ended is stale once a new one is on (a click while it was made, Codex P2).
+        if (headphonesOnly && com.misura.phone.voice.live.VoiceWork.running) return
         val ears = if (headphonesOnly) headphones() ?: run { Log.i(TAG, "not said: no headphones"); return }  else null
         if (headphonesOnly && pcm == null) { Log.i(TAG, "not said: no voice"); return }
         val focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK).setAudioAttributes(attrs).build()

@@ -17,14 +17,16 @@ internal class VoiceWork(private val scope: CoroutineScope, private val agent: (
      * A conversation, one at a time. Within [RESUME_MS] of the last one it carries on that one's session, so a second click (2 Dec walk:
      * music had ended the first) keeps the place, the route and what was said; otherwise its own session, opened by the first hand-over.
      * The Agent sees the earlier turns and their results, so nothing done already runs again.
-     * ponytail: no "new conversation" command; add one if a carried-on session ever gets in the way.
+     * ponytail: no "new conversation" command; add one if a carried-on session ever gets in the way. A click while the first hand-over is
+     * still opening its session (seconds) starts a new one; hand the pending start over here if that ever shows up (Codex P2, accepted).
      */
     fun open(reply: (String, String) -> Unit, onStep: (String) -> Unit = {}): VoiceDesk {
         val prev = desk; prev?.close()
         val resume = prev?.sessionId?.takeIf { now() - lastAt < RESUME_MS }
         if (resume != null) onStep("carries on the last conversation")
         return VoiceDesk(scope, { agent().start(it, TurnOrigin.OWNER, DENIED) }, { id, text -> agent().followUp(id, text, deny = DENIED) }, load,
-            { com.misura.core.agent.ownerUtterances(turns(it)).lastOrNull() }, reply, onStep = { lastAt = now(); onStep(it) }, resume = resume).also { desk = it }
+            { com.misura.core.agent.ownerUtterances(turns(it)).lastOrNull() }, reply, onStep = { lastAt = now(); onStep(it) }, resume = resume,
+            handedOver = if (resume != null) prev.ownWords else emptyList()).also { desk = it }
     }
 
     /** The Agent's onSettled with the voice joined to it. A throw on one side never keeps the other from hearing. */
