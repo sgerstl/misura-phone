@@ -29,7 +29,7 @@ import java.util.concurrent.TimeUnit
  * navigation-guidance usage, so a running conversation pauses for it and comes back (VoiceService).
  */
 class NavVoice(private val app: Context) {
-    private class Line(val epoch: Int, val waiting: Int, val text: String, val headphonesOnly: Boolean)
+    private class Line(val epoch: Int, val waiting: Int, val text: String, val headphonesOnly: Boolean, val seq: Int)
     private val lines = Channel<Line>(Channel.CONFLATED)
     /** Moves on with every [clear]: a line from an older epoch is never started, and one playing stops (Codex P1: no turn after stop). */
     @Volatile private var epoch = 0
@@ -40,21 +40,27 @@ class NavVoice(private val app: Context) {
     private var tts: TextToSpeech? = null
     private val attrs = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()
 
-    init { CoroutineScope(SupervisorJob() + Dispatchers.IO).launch { for (l in lines) if (l.epoch == epoch && l.waiting == waiting) runCatching { speak(l.epoch, l.waiting, l.text, l.headphonesOnly) }.onFailure { Log.i(TAG, "speak failed ${it.javaClass.simpleName}") } } }
+    init { CoroutineScope(SupervisorJob() + Dispatchers.IO).launch { for (l in lines) if (l.epoch == epoch && l.waiting == waiting) runCatching { speak(l.epoch, l.waiting, l.text, l.headphonesOnly, l.seq) }.onFailure { Log.i(TAG, "speak failed ${it.javaClass.simpleName}") } } }
 
     /** [headphonesOnly]: said in Misura's voice on connected headphones, else not at all (never the phone's speaker or its own voice). */
-    fun say(line: String, headphonesOnly: Boolean = false) { unplayed = true; lines.trySend(Line(epoch, waiting, line, headphonesOnly)) }
-    /** A line was handed in and has not started playing (waiting, or its speech still being made). */
-    @Volatile private var unplayed = false
+    fun say(line: String, headphonesOnly: Boolean = false) {
+        // Only navigation lines count for [dropWaiting]; the end-of-conversation line is not a turn (Codex re-check 2).
+        val n = if (headphonesOnly) 0 else synchronized(this) { ++handed }
+        lines.trySend(Line(epoch, waiting, line, headphonesOnly, n))
+    }
+    /** The last navigation line handed in, and the last one that started to sound: different = the newest was not heard yet. */
+    private var handed = 0
+    private var started = 0
+    private fun sounding(seq: Int) { if (seq > 0) synchronized(this) { started = maxOf(started, seq) } }
 
     /** Drops what waits; what plays goes on. */
     /** Returns whether a line that had not played yet was dropped. */
-    fun dropWaiting(): Boolean { waiting++; return unplayed.also { unplayed = false } }
+    fun dropWaiting(): Boolean = synchronized(this) { waiting++; (handed != started).also { started = handed } }
 
     /** Drops what waits and stops what plays. */
     fun clear() { epoch++; tts?.stop() }
 
-    private suspend fun speak(e: Int, w: Int, line: String, headphonesOnly: Boolean) {
+    private suspend fun speak(e: Int, w: Int, line: String, headphonesOnly: Boolean, seq: Int) {
         val pcm = com.misura.phone.MisuraGraph.openAiVoiceKey()?.let { key -> runCatching { openAi(key, line) }.getOrNull() }
         // Checked again after the speech came back: a reroute or a stop while it was made drops it (Codex P2).
         if (e != epoch || w != waiting) return
@@ -68,8 +74,8 @@ class NavVoice(private val app: Context) {
             if (pcm != null) {
                 // The last checks right before sound: a reroute, a stop or a new conversation meanwhile drops it (Codex re-check).
                 if (e != epoch || w != waiting || (headphonesOnly && com.misura.phone.voice.live.VoiceWork.running)) return
-                unplayed = false; play(e, pcm, ears)
-            } else phoneVoice(e, w, line)
+                sounding(seq); play(e, pcm, ears) { !(headphonesOnly && com.misura.phone.voice.live.VoiceWork.running) }
+            } else phoneVoice(e, w, line, seq)
             Log.i(TAG, "${if (e == epoch) "said" else "cut off"} ${line.length} chars (${if (pcm != null) "Misura's voice" else "phone voice"})")
         } finally { audio.abandonAudioFocusRequest(focus) }
     }
@@ -85,17 +91,19 @@ class NavVoice(private val app: Context) {
     }
 
     /** [ears]: only there; silent until Android says the line is routed to it (the music route reports its device late). */
-    private suspend fun play(e: Int, pcm: ByteArray, ears: AudioDeviceInfo? = null) {
+    private suspend fun play(e: Int, pcm: ByteArray, ears: AudioDeviceInfo? = null, still: () -> Boolean = { true }) {
         val t = AudioTrack.Builder().setAudioAttributes(attrs).setTransferMode(AudioTrack.MODE_STATIC).setBufferSizeInBytes(pcm.size)
             .setAudioFormat(AudioFormat.Builder().setSampleRate(24_000).setEncoding(AudioFormat.ENCODING_PCM_16BIT).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build()).build()
         try {
             if (ears != null) {
                 t.preferredDevice = ears; t.setVolume(0f)
-                val loud = { runCatching { t.setVolume(if (t.routedDevice?.type == ears.type) 1f else 0f) } }
+                val loud = { runCatching { t.setVolume(if (t.routedDevice?.type == ears.type && still()) 1f else 0f) } }
                 t.addOnRoutingChangedListener({ _ -> loud() }, android.os.Handler(android.os.Looper.getMainLooper()))
                 t.write(pcm, 0, pcm.size); t.play(); delay(60); loud()
                 val until = System.currentTimeMillis() + pcm.size / 48L + 150
-                while (System.currentTimeMillis() < until && e == epoch) delay(50)
+                // A new conversation while it waited for the route: stays silent and stops (Codex re-check 2).
+                while (System.currentTimeMillis() < until && e == epoch && still()) delay(50)
+                if (!still()) runCatching { t.setVolume(0f); t.stop() }
                 if (e != epoch) runCatching { t.stop() }
                 return
             }
@@ -123,10 +131,10 @@ class NavVoice(private val app: Context) {
     }
 
     /** Holds the focus until the engine says the line is done (or failed), at most 15 s (Codex P2). */
-    private suspend fun phoneVoice(e: Int, w: Int, line: String) {
+    private suspend fun phoneVoice(e: Int, w: Int, line: String, seq: Int) {
         val engine = engine() ?: return
         if (e != epoch || w != waiting) return // stopped or rerouted while the engine was starting (Codex P1, re-check)
-        unplayed = false
+        sounding(seq) // ponytail: the phone's own voice queues inside the engine; a reroute before it starts still says it (no OpenAI key only)
         val done = kotlinx.coroutines.CompletableDeferred<Unit>()
         engine.setOnUtteranceProgressListener(object : android.speech.tts.UtteranceProgressListener() {
             override fun onStart(id: String?) {}
