@@ -529,7 +529,7 @@ class Agent(
             if (selected.isEmpty() && args.text("note") == null) return null
             return JsonObject((args - "replaces") + selected)
         }
-        // Changes the owner asked for ([Tool.ownerRequest]) that did not happen in this turn, by tool: the last such call's error, until a
+        // Changes the owner asked for ([Tool.changesOwnerData]) that did not happen in this turn, by tool: the last such call's error, until a
         // later call of that tool succeeds. The outcome decides what the turn says, never the model's words: "Noted" after a save that was
         // refused or could not be sealed is replaced (Codex P1, Task 5). Typed and voice alike.
         val unsaved = LinkedHashMap<String, String>()
@@ -585,7 +585,7 @@ class Agent(
                                 unfinishedWork = true
                                 val skipped = error("not started: work call budget exhausted; show verified results or ask for missing details")
                                 // A change the owner asked for that never started did not happen: the ending line says so (final review P2).
-                                tools[c.name]?.takeIf { it.ownerRequest && it.ownerAction(c.args) != null }?.let { unsaved[c.name] = (skipped["error"] as JsonPrimitive).content }
+                                tools[c.name]?.takeIf { it.changesOwnerData(c.args) }?.let { unsaved[c.name] = (skipped["error"] as JsonPrimitive).content }
                                 return@mapIndexed c to skipped
                             }
                             calls++
@@ -649,7 +649,7 @@ class Agent(
                                 // A tool that stopped before something that commits asks through its own card and ends the turn.
                                 ?.also { r -> toolQuestion(r)?.let { q -> pending += { setSay(id, q) }; ended = true; asking = true } } ?: error("unknown tool ${c.name}")
                         }
-                        tools[c.name]?.takeIf { it.ownerRequest && it.ownerAction(c.args) != null }?.let {
+                        tools[c.name]?.takeIf { it.changesOwnerData(c.args) }?.let {
                             unsaved.remove(c.name)
                             (result["error"] as? JsonPrimitive)?.content?.let { e -> unsaved[c.name] = e }
                         }

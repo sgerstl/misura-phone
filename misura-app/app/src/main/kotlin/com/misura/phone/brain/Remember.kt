@@ -26,6 +26,7 @@ const val NOTES_KEY = "notes"
 class Remember(private val prefs: SharedPreferences, private val today: () -> LocalDate = LocalDate::now, private val cipher: StorageCipher = StorageCipher.shared) : Tool, MemoryTargets {
     override val app = com.misura.core.agent.NOTE
     override val userOnly = true
+    override fun changesOwnerData(args: JsonObject) = true
     override val spec = ToolSpec(
         "remember",
         "Keep one short line about the user for later conversations (a preference, a person in their life, a routine, how they want something done), or change what you kept. note = the line, in plain words, complete without this conversation. replaces = words from an earlier note that this one corrects or that should be forgotten; with replaces and no note, the earlier note is only removed.",
