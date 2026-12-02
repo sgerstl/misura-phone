@@ -129,13 +129,37 @@ class ReferencesTest {
         served = zip("t/a.md" to md("---\ntitle: x\nmetadata:\n  modified: 2026-11-20\n---\nbody"), "t/b.md" to md("plain, changed"), "t/c.md" to md("new"))
         r.refresh()
         val b2 = r.files().first { it.path == "b.md" }; val c = r.files().first { it.path == "c.md" }
-        assertEquals(now, b2.changedAt); assertEquals("today", r.ageOf(b2)); assertEquals(now, c.changedAt)
+        assertEquals(now, b2.changedAt); assertEquals("just now", r.ageOf(b2)); assertEquals(now, c.changedAt)
         val a2 = r.files().first { it.path == "a.md" }
         assertNull(a2.changedAt) // unchanged sha keeps what it had
         now += 5 * DAY
         served = zip("t/a.md" to md("---\nmodified: 2026-11-20\n---\nbody"), "t/b.md" to md("plain, changed"), "t/c.md" to md("new"))
         r.refresh()
         assertEquals("5 days ago", r.ageOf(r.files().first { it.path == "b.md" }))
+    }
+
+    @Test fun ageUnderADayIsInHours() = runBlocking {
+        served = zip("t/a.md" to md("one")); val r = refs(); r.refresh()
+        now += DAY
+        served = zip("t/a.md" to md("two")); r.refresh()
+        val f = r.files().single()
+        assertEquals("just now", r.ageOf(f))
+        now += 3 * 3600_000L + 60_000
+        assertEquals("3 h ago", r.ageOf(f))
+        now += 22 * 3600_000L
+        assertEquals("yesterday", r.ageOf(f))
+    }
+
+    @Test fun indexIsTopLevelMemoryThenReadmeThenIndex() = runBlocking {
+        served = zip("t/sub/MEMORY.md" to md("deep memory"), "t/README.md" to md("root readme"), "t/index.md" to md("root index"))
+        val r = refs(); r.refresh()
+        assertEquals("root readme", r.indexHead(100))
+        served = zip("t/sub/MEMORY.md" to md("deep memory"), "t/index.md" to md("root index"))
+        r.refresh()
+        assertEquals("root index", r.indexHead(100))
+        served = zip("t/sub/MEMORY.md" to md("deep memory"), "t/a.md" to md("a"))
+        r.refresh()
+        assertEquals("a.md\nsub/MEMORY.md", r.indexHead(100))
     }
 
     @Test fun indexHeadPrefersMemoryMd() = runBlocking {

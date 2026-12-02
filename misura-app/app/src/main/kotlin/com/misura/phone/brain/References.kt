@@ -41,6 +41,17 @@ private const val INFLATE_MAX = 256L * 1024 * 1024 // every byte the zip unpacks
 private const val STALE_MS = 30 * 60_000L
 private const val DAY_MS = 86_400_000L
 
+private fun dayAge(at: Long, now: Long): String {
+    val days = ((now - at) / DAY_MS).coerceAtLeast(0)
+    return when { days == 0L -> "today"; days == 1L -> "yesterday"; days < 60 -> "$days days ago"; else -> "${days / 30} months ago" }
+}
+
+/** Age of a moment with a real time of day: hours under a day, else days. */
+fun ageWords(at: Long, now: Long): String {
+    val hours = ((now - at) / 3_600_000L).coerceAtLeast(0)
+    return when { hours < 1 -> "just now"; hours < 24 -> "$hours h ago"; else -> dayAge(at, now) }
+}
+
 @Serializable data class RefFile(val path: String, val text: String, val sha: String, val changedAt: Long?)
 data class RefStatus(val files: Int, val lastOk: Long?, val lastError: String?)
 @Serializable private data class Stored(val files: List<RefFile>, val lastOk: Long?)
@@ -227,12 +238,13 @@ class References(
         return inner.joinToString("/")
     }
 
-    /** MEMORY.md (shallowest) cut to [max] characters when there is one, else the file paths, one per line; null = nothing synced. */
+    /** The top-level `MEMORY.md`, else `README.md`, else `index.md` (any case) cut to [max] characters, else the file paths, one per line; null = nothing synced. */
     fun indexHead(max: Int): String? {
         val all = files()
         if (all.isEmpty()) return null
-        val memory = all.filter { it.path.substringAfterLast('/').equals("MEMORY.md", ignoreCase = true) }.minByOrNull { it.path.count { c -> c == '/' } }
-        if (memory != null) return memory.text.take(max)
+        for (name in listOf("MEMORY.md", "README.md", "index.md")) {
+            all.firstOrNull { '/' !in it.path && it.path.equals(name, ignoreCase = true) }?.let { return it.text.take(max) }
+        }
         val sb = StringBuilder()
         for (f in all.sortedBy { it.path }) {
             val add = (if (sb.isEmpty()) "" else "\n") + f.path
@@ -242,16 +254,14 @@ class References(
         return sb.toString().ifEmpty { null }
     }
 
-    /** "today", "yesterday", "12 days ago", "3 months ago": from the file's own `modified:` date, else when the phone first saw it change; null = unknown. */
+    /**
+     * "just now", "3 h ago" (under a day, from when the phone first saw the file change), "today", "yesterday", "12 days ago", "3 months ago":
+     * a `modified:` date has no time of day, so it is read in days only; null = unknown.
+     */
     fun ageOf(f: RefFile): String? {
-        val at = frontmatterModified(f.text) ?: f.changedAt ?: return null
-        val days = ((clock() - at) / DAY_MS).coerceAtLeast(0)
-        return when {
-            days == 0L -> "today"
-            days == 1L -> "yesterday"
-            days < 60 -> "$days days ago"
-            else -> "${days / 30} months ago"
-        }
+        frontmatterModified(f.text)?.let { return dayAge(it, clock()) }
+        val at = f.changedAt ?: return null
+        return ageWords(at, clock())
     }
 
     /**

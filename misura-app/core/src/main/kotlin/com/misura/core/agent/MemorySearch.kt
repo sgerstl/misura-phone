@@ -7,7 +7,6 @@ data class Excerpt(val source: String, val text: String, val age: String?)
 private val STOP = setOf("the", "and", "for", "with", "that", "this", "from", "what", "have", "you", "are", "was", "were", "will", "about", "into")
 private const val EXCERPT_MAX = 600
 private const val BODY_CAP = 5
-private const val MIN_TAIL = 80
 
 private val SPLIT = Regex("[^\\p{L}\\p{N}]+")
 private val BLANK = Regex("\\n\\s*\\n")
@@ -29,11 +28,27 @@ private fun counts(s: String, terms: Set<String>): Map<String, Int> {
     return out
 }
 
-private fun frontmatter(text: String): List<String> {
+/** Splits a document into its frontmatter lines (between the first two `---` lines) and the rest. */
+private fun split(text: String): Pair<List<String>, String> {
     val lines = text.lines()
-    if (lines.firstOrNull()?.trim() != "---") return emptyList()
-    val end = lines.drop(1).indexOfFirst { it.trim() == "---" }.takeIf { it >= 0 } ?: return emptyList()
-    return lines.subList(1, end + 1)
+    if (lines.firstOrNull()?.trim() != "---") return emptyList<String>() to text
+    val end = lines.drop(1).indexOfFirst { it.trim() == "---" }.takeIf { it >= 0 } ?: return emptyList<String>() to text
+    return lines.subList(1, end + 1) to lines.drop(end + 2).joinToString("\n")
+}
+
+/** The VALUES of the column-0 `name:` and `description:` keys, with the indented continuation lines of folded or block values; never the keys. */
+private fun fieldValues(front: List<String>): String {
+    val out = StringBuilder()
+    var inField = false
+    for (line in front) {
+        val indented = line.isNotEmpty() && line[0].isWhitespace()
+        if (!indented && line.isNotBlank()) {
+            val key = line.substringBefore(':', "").trim()
+            inField = ':' in line && (key == "name" || key == "description")
+            if (inField) out.append(' ').append(line.substringAfter(':').trim().takeIf { it !in setOf(">", "|", ">-", "|-", ">+", "|+") }.orEmpty())
+        } else if (inField) out.append(' ').append(line.trim())
+    }
+    return out.toString()
 }
 
 /**
@@ -46,10 +61,11 @@ fun rankMemory(query: String, docs: List<MemDoc>, maxChars: Int): List<Excerpt> 
     if (terms.isEmpty() || maxChars <= 0) return emptyList()
     val termSet = terms.toSet()
     val scored = docs.mapNotNull { d ->
-        val front = frontmatter(d.text)
-        val important = words(d.title + " " + front.filter { it.trimStart().let { l -> l.startsWith("name:") || l.startsWith("description:") } }.joinToString(" "))
-        val headings = counts(d.text.lineSequence().filter { it.startsWith("#") }.joinToString(" "), termSet)
-        val body = counts(d.text, termSet)
+        val (front, rest) = split(d.text)
+        val important = words(d.title + " " + fieldValues(front))
+        val restLines = rest.lines()
+        val headings = counts(restLines.filter { it.startsWith("#") }.joinToString(" "), termSet)
+        val body = counts(restLines.filterNot { it.startsWith("#") }.joinToString("\n"), termSet)
         val score = terms.sumOf { t ->
             3 * important.count { it == t } + 2 * (headings[t] ?: 0) + minOf(BODY_CAP, body[t] ?: 0)
         }
@@ -58,9 +74,10 @@ fun rankMemory(query: String, docs: List<MemDoc>, maxChars: Int): List<Excerpt> 
     val out = mutableListOf<Excerpt>()
     var left = maxChars
     for ((d, _) in scored) {
-        val best = d.text.split(BLANK).maxByOrNull { p -> val w = words(p).toSet(); terms.count { it in w } } ?: continue
+        val best = split(d.text).second.ifBlank { d.text }.split(BLANK).maxByOrNull { p -> val w = words(p).toSet(); terms.count { it in w } } ?: continue
         val cut = best.trim().take(EXCERPT_MAX)
-        val fit = if (cut.length <= left) cut else if (left >= MIN_TAIL) cut.take(left) else break
+        val fit = cut.take(left)
+        if (fit.isEmpty()) break
         out += Excerpt(d.source, fit, d.age)
         left -= fit.length
     }

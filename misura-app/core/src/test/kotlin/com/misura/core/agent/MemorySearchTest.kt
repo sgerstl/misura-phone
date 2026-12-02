@@ -37,4 +37,27 @@ class MemorySearchTest {
         rankMemory("zebra", listOf(doc("a.md", "Harbor", "boats")), 4000) shouldBe emptyList()
         rankMemory("", listOf(doc("a.md", "Harbor", "boats")), 4000) shouldBe emptyList()
     }
+
+    @Test fun headingHitsAreNotAlsoBodyHits() {
+        val heading = doc("h.md", "Misc", "# Harbor\nnothing")
+        val title = doc("t.md", "Harbor", "nothing")
+        rankMemory("harbor", listOf(heading, title), 4000).map { it.source } shouldBe listOf("t.md", "h.md")
+    }
+
+    @Test fun frontmatterScoresValuesNotKeys() {
+        rankMemory("description", listOf(doc("a.md", "A", "---\nname: x\ndescription: foo\n---\nbar")), 4000) shouldBe emptyList()
+        val folded = doc("f.md", "F", "---\nname: x\ndescription: >\n  harbor harbor\n---\nbody")
+        val bodyOnly = doc("b.md", "B", "harbor harbor harbor harbor harbor")
+        rankMemory("harbor", listOf(bodyOnly, folded), 4000).map { it.source } shouldBe listOf("f.md", "b.md")
+    }
+
+    @Test fun lastExcerptIsCutToTheRemainingBudget() {
+        val out = rankMemory("harbor", listOf(doc("a.md", "A", "harbor " + "x".repeat(132))), 79).single()
+        out.text.length shouldBe 79
+    }
+
+    @Test fun excerptIsNotTheFrontmatter() {
+        val text = "---\ndescription: harbor kayak dock\n---\n\nplain intro\n\nharbor note"
+        rankMemory("harbor kayak dock", listOf(doc("a.md", "A", text)), 4000).single().text shouldBe "harbor note"
+    }
 }

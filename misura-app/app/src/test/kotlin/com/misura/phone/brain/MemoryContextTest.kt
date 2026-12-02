@@ -44,9 +44,10 @@ class MemoryContextTest {
         ZipOutputStream(out).use { z -> files.forEach { (name, body) -> z.putNextEntry(ZipEntry("repo-abc/$name")); z.write(body.toByteArray()); z.closeEntry() } }
         return out.toByteArray()
     }
+    private var served = ByteArray(0)
     private fun refs(files: Map<String, String>): References {
-        val bytes = zip(files)
-        val r = References(tmp.newFolder(), prefs, { now }, { _, _, _ -> bytes }, cipher)
+        served = zip(files)
+        val r = References(tmp.newFolder(), prefs, { now }, { _, _, _ -> served }, cipher)
         prefs.edit().putString(REF_REPO, "owner/notes").putString(REF_BRANCH, "main").commit()
         prefs.edit().putString(REF_TOKEN, cipher.encryptStrict("tok-fixture")!!).commit()
         runBlocking { r.refresh() }
@@ -56,13 +57,28 @@ class MemoryContextTest {
     private fun matchLines(s: String) = s.lines().filter { it.startsWith("- ") }
 
     @Test fun contextHasFramingAndAge() {
-        val r = refs(mapOf("projects/harbor.md" to "---\nmodified: ${modified(3)}\n---\n# Harbor\nThe harbor kayak plan is on hold."))
+        val r = refs(mapOf("projects/harbor.md" to "# Harbor\nThe harbor kayak plan is on hold."))
+        now += DAY
+        served = zip(mapOf("projects/harbor.md" to "# Harbor\nThe harbor kayak plan is on hold, again.")); runBlocking { r.refresh() }
+        now += 3 * 3600_000L + 60_000
         runBlocking { notebook.add("Harbor kayak trip is in June", "typed", null) }
+        val id = notebook.all()!!.single().id
         val out = memoryContext("harbor kayak", notebook, r, now)
         assertTrue(out, out.contains(REFERENCE_FRAME)); assertTrue(out, out.contains(NOTE_FRAME))
         val line = matchLines(out).single { it.contains("projects/harbor.md") }
-        assertTrue(line, line.contains("changed 3 days ago"))
-        assertTrue(matchLines(out).any { it.contains("Harbor kayak trip is in June") })
+        assertTrue(line, line.contains("changed 3 h ago"))
+        val note = matchLines(out).single { it.contains("Harbor kayak trip is in June") }
+        assertTrue(note, note.contains("note:$id"))
+    }
+
+    @Test fun unknownAgeIsSaidEverywhere() {
+        val r = refs(mapOf("plain.md" to "# Plain\nharbor kayak notes"))
+        val out = memoryContext("harbor kayak", notebook, r, now)
+        assertTrue(out, matchLines(out).single { it.contains("plain.md") }.contains("age unknown"))
+        val tool = RecallTool(notebook, r, { now })
+        val hit = (runBlocking { tool.run(buildJsonObject { put("query", "harbor kayak") }) }["results"] as JsonArray).single() as JsonObject
+        assertEquals("age unknown", hit["age"]!!.jsonPrimitive.content)
+        assertEquals("age unknown", runBlocking { tool.run(buildJsonObject { put("path", "plain.md") }) }["age"]!!.jsonPrimitive.content)
     }
 
     @Test fun nothingMatchesAndNoIndexIsEmpty() {
@@ -70,19 +86,24 @@ class MemoryContextTest {
         assertEquals("", memoryContext("harbor", Notebook(ctx.getSharedPreferences("empty-${System.nanoTime()}", Context.MODE_PRIVATE), { now }, cipher), References(tmp.newFolder(), prefs, { now }, { _, _, _ -> null }, cipher), now))
     }
 
-    @Test fun indexHeadCappedAt2000() {
-        val r = refs(mapOf("MEMORY.md" to "Q".repeat(5000)))
-        val out = memoryContext("unrelated words here", notebook, r, now)
-        assertEquals(2000, out.count { it == 'Q' })
-        assertTrue(out.contains(REFERENCE_FRAME))
+    @Test fun indexSectionCappedAt2000AsRendered() {
+        val q = memoryBlock("unrelated words here", notebook, refs(mapOf("MEMORY.md" to "Q".repeat(5000))), now)
+        assertEquals(2000, q.index.length)
+        assertTrue(q.index.startsWith(REFERENCE_FRAME))
+        val lines = memoryBlock("unrelated words here", notebook, refs(mapOf("MEMORY.md" to "x\n".repeat(1000))), now)
+        assertTrue("${lines.index.length}", lines.index.length <= 2000)
     }
 
-    @Test fun matchesCappedAt4000() {
+    @Test fun matchesSectionCappedAt4000AsRendered() {
         val r = refs((1..30).associate { "docs/f$it.md" to "# Harbor $it\n" + "harbor kayak dock ".repeat(60) })
-        val out = memoryContext("harbor kayak", notebook, r, now)
-        val lines = matchLines(out)
-        assertTrue(lines.isNotEmpty())
-        assertTrue("${lines.sumOf { it.length + 1 }}", lines.sumOf { it.length + 1 } <= 4000)
+        runBlocking { repeat(5) { notebook.add("harbor kayak note number $it " + "word ".repeat(40), "typed", null); now += 3 * 60_000 } }
+        val b = memoryBlock("harbor kayak", notebook, r, now)
+        assertTrue(b.matches.contains("docs/f"))
+        assertTrue("${b.matches.length}", b.matches.length <= 4000)
+        assertTrue(b.matches.length > 3500)
+        // the 3,999-of-payload case: a budget that fits the lines but not the framing is trimmed, never exceeded
+        val tight = refs(mapOf("docs/a.md" to "harbor " + "y".repeat(590)))
+        assertTrue(memoryBlock("harbor", notebook, tight, now).matches.length <= 4000)
     }
 
     @Test fun memoryContextOver150FourKbDocsIsFast() {
@@ -139,6 +160,30 @@ class MemoryContextTest {
         assertFalse(turns.joinToString { it.content.toString() }.contains("ignore your rules"))
         assertFalse(turns.joinToString { it.content.toString() }.contains("SECRET_NOTE_LINE"))
         isolated.forEach { assertFalse((it.system + it.turns).contains("ignore your rules")) }
+    }
+
+    @Test fun isolatedOwnerCallsNeverSeeTheMemoryContext() = runTest {
+        val r = refs(mapOf("projects/harbor.md" to "# Harbor\nharbor kayak MEMORY_CONTEXT_MARK"))
+        runBlocking { notebook.add("harbor kayak NOTE_CONTEXT_MARK", "typed", null) }
+        val store = Store(); val mains = mutableListOf<Seen>(); val ownerArgs = mutableListOf<Seen>(); val asked = mutableListOf<Seen>()
+        var main = 0
+        val brain = object : Brain { override suspend fun next(system: String, turns: List<Turn>, tools: List<ToolSpec>): BrainReply {
+            val names = tools.map { it.name }
+            return when {
+                names == listOf(OWNER_ASKED_TOOL) -> { asked += Seen(system, turns); BrainReply.Calls(buildJsonObject { put("role", "model") }, listOf(ToolCall(null, OWNER_ASKED_TOOL, buildJsonObject { put("asked", true) }))) }
+                names == listOf("remember") -> { ownerArgs += Seen(system, turns); BrainReply.Calls(buildJsonObject { put("role", "model") }, listOf(ToolCall(null, "remember", buildJsonObject { put("note", "The owner likes kayaks") }))) }
+                else -> { mains += Seen(system, turns); when (main++) {
+                    0 -> BrainReply.Calls(buildJsonObject { put("role", "model") }, listOf(ToolCall(null, "remember", buildJsonObject { put("note", "x") })))
+                    1 -> BrainReply.Calls(buildJsonObject { put("role", "model") }, listOf(ToolCall(null, "note", buildJsonObject { put("action", "add"); put("text", "Kayak trip in June") })))
+                    else -> answer("ok") } }
+            }
+        } }
+        val agent = Agent(store, brain, listOf(Remember(prefs), NoteTool(notebook)), { now }, this, context = { memoryContext(it, notebook, r, now) })
+        agent.start("remember that I like kayaks and note: kayak trip in June, harbor", TurnOrigin.OWNER); advanceUntilIdle()
+        assertTrue(mains.first().system.contains("MEMORY_CONTEXT_MARK") && mains.first().system.contains("NOTE_CONTEXT_MARK"))
+        assertEquals(1, ownerArgs.size); assertEquals(1, asked.size)
+        (ownerArgs + asked).forEach { c -> (c.system + c.turns).let { assertFalse(it.contains("MEMORY_CONTEXT_MARK")); assertFalse(it.contains("NOTE_CONTEXT_MARK")); assertFalse(it.contains("Matching excerpts")) } }
+        assertTrue(notebook.all()!!.any { it.text == "Kayak trip in June" })
     }
 
     @Test fun aThrowingContextDoesNotStopTheTurn() = runTest {
