@@ -99,9 +99,10 @@ class HomeRefreshTest {
             maxInFlight.accumulateAndGet(inFlight.incrementAndGet(), ::maxOf)
             try { return f() } finally { inFlight.decrementAndGet() }
         }
+        // A held read takes its snapshot first, then waits: a write made while it waits is NOT in it (Codex P3), so only a later read shows it.
         override suspend fun recent(limit: Int) = read(homeReads) {
-            holdNextRecent?.let { gate -> holdNextRecent = null; heldRecent.complete(Unit); gate.await() }
-            inner.recent(limit)
+            val gate = holdNextRecent
+            if (gate == null) inner.recent(limit) else { holdNextRecent = null; inner.recent(limit).also { heldRecent.complete(Unit); gate.await() } }
         }
         override suspend fun load(id: String) = read(openReads) { synchronized(holdLoad) { holdLoad[id] }?.await(); inner.load(id) }
     }
@@ -205,9 +206,11 @@ class HomeRefreshTest {
         store.holdNextRecent = gate
         question("first", "First errand")
         rule.waitUntil(5_000) { store.heldRecent.isCompleted }   // that write's read is in flight and suspended
-        question("second", "Second errand")                      // written while it waits
+        question("second", "Second errand")                      // written while it waits, after its snapshot
+        val held = store.homeReads.get()
         gate.complete(Unit)
         waitShown("Second errand")
+        assertTrue("the second write came from a read after the held one", store.homeReads.get() > held)
         waitShown("First errand")
     }
 

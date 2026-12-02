@@ -368,8 +368,13 @@ class Agent(
             if (last.origin == TurnOrigin.OWNER) last.deny else emptySet(), voice = last.voice)
     }
 
-    /** At app start: a turn the process died in can't resume; it says so. (Old Places content is hidden at render time, not here.) */
-    suspend fun recover() {
+    /**
+     * At app start: a turn the process died in can't resume; it says so. (Old Places content is hidden at render time, not here.)
+     * [isSent] = whether a send task went out. A list whose messages all went out but whose next step never started (the process
+     * died between the send's confirm and that step, or the controller repaired the task on restart without a live confirm) carries
+     * on from here, so it doesn't wait for Home to come to the front (Home reads only while resumed since 2 Dec, Codex P2).
+     */
+    suspend fun recover(isSent: suspend (String) -> Boolean = { false }) {
         val now = clock()
         // Each fix goes through the session's own queue and re-reads first, so it never overwrites a newer answer.
         store.recent(500).filter { it.id !in live }.map { s0 -> enqueue(s0.id) {
@@ -380,6 +385,11 @@ class Agent(
                     pendingCalls = null, steps = s.steps.closeRunning("Interrupted", now)))
             }
         } }.awaitAll()
+        // ponytail: the latest CONFIRM_LOOKBACK tasks, as far back as a live confirm looks; [sent] says it only once per task.
+        for (s in store.recent(CONFIRM_LOOKBACK)) {
+            val a = s.say as? Say.Approve ?: continue
+            if (a.more && s.dismissedAt == null && s.status != SessionStatus.THINKING && a.all.all { isSent(it) }) sent(s.id, a.taskId)
+        }
     }
 
     private class TooManySteps : Exception()

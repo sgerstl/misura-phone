@@ -170,4 +170,22 @@ class CompoundRequestTest {
         (store.load(id)!!.say as Say.Approve).all shouldBe listOf("FriendB")
         drafted shouldBe listOf("FriendA", "FriendB", "FriendB")
     }
+
+    // Codex P2 (2 Dec): Home only reads while resumed, so a list whose message went out before the process died must carry on from
+    // app start (Agent.recover, the route MisuraApp takes), not wait for Home. Partly sent, unknown or dismissed cards never carry on.
+    @Test fun restartCarriesOnAListWhoseMessagesAllWentOut() = runTest {
+        val store = InMemorySessionStore()
+        suspend fun card(id: String, more: Boolean = true, dismissed: Long? = null, also: List<String> = emptyList()) = store.save(Session(id, SessionStatus.IDLE, 0, 0,
+            say = Say.Approve("$id-a", "Friend", "app", more, also.map { Say.Also(it, "Friend2") }), dismissedAt = dismissed))
+        card("sent"); card("unknown"); card("dismissed", dismissed = 1); card("partly", also = listOf("partly-b")); card("finished", more = false)
+        val brain = ScriptedBrain(call("answer", obj("line" to JsonPrimitive("Sent."))))
+        val agent = Agent(store, brain, emptyList(), { 0 }, this)
+        val sent = setOf("sent-a", "dismissed-a", "partly-a", "finished-a")
+        agent.recover { it in sent }; advanceUntilIdle()
+        brain.seen.size shouldBe 1
+        store.turns("sent").first().content.toString() shouldContain "Go on with what is left"
+        listOf("unknown", "dismissed", "partly", "finished").forEach { store.turns(it).size shouldBe 0 }
+        agent.recover { it in sent }; advanceUntilIdle()
+        brain.seen.size shouldBe 1
+    }
 }
