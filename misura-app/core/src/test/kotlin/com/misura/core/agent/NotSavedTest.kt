@@ -63,4 +63,15 @@ class NotSavedTest {
         store.load(id)!!.say shouldBe Say.Question("Not saved: the note could not be stored securely; nothing changed", listOf("Yes", "No"))
         thread(store.turns(id)).single().answer shouldBe "Not saved: the note could not be stored securely; nothing changed"
     }
+    /** Final review P2: a change skipped because the call budget ran out did not happen either: "Noted." never stands. */
+    @Test fun anAddSkippedByTheCallBudgetSaysNotSaved() = runTest {
+        val store = InMemorySessionStore()
+        val find = Triple("keep", buildJsonObject { put("action", "find") }, null as String?)
+        val addCall = Triple("keep", buildJsonObject { put("action", "add") }, null as String?)
+        val keeper = Keeper(emptyList())
+        val agent = Agent(store, ScriptedBrain(Calls(listOf(find, addCall)), text("Noted.")), listOf(keeper), { 0 }, this, maxCalls = 1)
+        val id = agent.start("note this", TurnOrigin.OWNER); advanceUntilIdle()
+        (store.load(id)!!.say as Say.Answer).line.startsWith("Not saved") shouldBe true
+        thread(store.turns(id)).single().answer!!.startsWith("Not saved") shouldBe true
+    }
 }

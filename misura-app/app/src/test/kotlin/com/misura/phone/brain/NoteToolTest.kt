@@ -137,17 +137,17 @@ class NoteToolTest {
     }
 
     @Test fun findMatchesProject() = runTest {
-        notebook.add("Three check-in questions", "typed", "Hula")
+        notebook.add("Three check-in questions", "typed", "Garden")
         now += 5_000
         notebook.add("Buy tape", "voice", null)
-        assertEquals(listOf("Three check-in questions"), notebook.find("hula").map { it.text })
+        assertEquals(listOf("Three check-in questions"), notebook.find("garden").map { it.text })
         assertEquals(listOf("Buy tape"), notebook.find("TAPE").map { it.text })
         now += 5_000
-        notebook.add("Hula pricing page", "typed", null)
-        assertEquals(listOf("Hula pricing page", "Three check-in questions"), notebook.find("hula").map { it.text }) // newest first
+        notebook.add("Garden pricing page", "typed", null)
+        assertEquals(listOf("Garden pricing page", "Three check-in questions"), notebook.find("garden").map { it.text }) // newest first
         // And through the Agent: find needs no owner gate, and returns the notes.
-        val r = Rig(script = { turns -> if (lastIsResponse(turns)) say("Found.") else calls("note", noteArgs("find", query = "hula")) })
-        val id = r.agent(this).start("what notes do I have on Hula", TurnOrigin.OWNER); advanceUntilIdle()
+        val r = Rig(script = { turns -> if (lastIsResponse(turns)) say("Found.") else calls("note", noteArgs("find", query = "garden")) })
+        val id = r.agent(this).start("what notes do I have on Garden", TurnOrigin.OWNER); advanceUntilIdle()
         assertEquals(0, r.asks)
         assertEquals(StepState.DONE, r.steps(id).single().state)
         assertTrue(store(r, id).contains("Three check-in questions"))

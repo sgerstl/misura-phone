@@ -16,7 +16,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -28,6 +30,9 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.misura.core.agent.Nav
 import com.misura.core.agent.Screen
 import com.misura.phone.TaskLine
@@ -106,11 +111,24 @@ fun NotesPane(nav: Nav, onNav: (Nav) -> Unit, onHome: () -> Unit, notebook: Note
     var status by remember { mutableStateOf<RefStatus?>(null) }
     var line by remember { mutableStateOf<String?>(null) }
     val top = nav.top
-    // Read from the store (never a copy that could be stale) at the start and each time the list comes back to the front; opening a note reads nothing.
-    LaunchedEffect(notebook, top == Screen.Notes) {
-        if (loaded && top !is Screen.Notes) return@LaunchedEffect
+    // The activity can outlive a lock or a trip to another app while the notebook changes (a note saved or deleted by voice): after each resume
+    // the store is read again, whatever screen of Notes is open (final review P2).
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    var resumes by remember { mutableIntStateOf(0) }
+    DisposableEffect(lifecycle) {
+        var paused = false
+        val observer = LifecycleEventObserver { _, e -> if (e == Lifecycle.Event.ON_PAUSE) paused = true else if (e == Lifecycle.Event.ON_RESUME && paused) { paused = false; resumes++ } }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+    var handled by remember { mutableIntStateOf(0) }
+    // Read from the store (never a copy that could be stale) at the start, each time the list comes back to the front and on resume; opening a note reads nothing.
+    LaunchedEffect(notebook, top == Screen.Notes, resumes) {
+        if (loaded && top !is Screen.Notes && handled == resumes) return@LaunchedEffect
+        handled = resumes
         withContext(Dispatchers.IO) { notebook.all() to runCatching(refStatus).getOrNull() }.let { (all, refs) -> notes = all; status = refs; loaded = true; line = null }
     }
+    val scope = rememberCoroutineScope()
     fun back() { nav.back()?.let(onNav) ?: onHome() }
     Column(modifier) {
         if (top is Screen.Note) {
@@ -132,7 +150,8 @@ fun NotesPane(nav: Nav, onNav: (Nav) -> Unit, onHome: () -> Unit, notebook: Note
                     if (!withContext(Dispatchers.IO) { notebook.delete(n.id) }) { line = "Not deleted. Try again."; error("not deleted") }
                     line = null; notes = withContext(Dispatchers.IO) { notebook.all() }
                 },
-                onExport = { notes?.let { line = shareOutcome(notesMarkdown(it.matching("")), onExport) } })
+                // The notebook as it is at the tap, never what the screen last read.
+                onExport = { scope.launch { val all = withContext(Dispatchers.IO) { notebook.all() }; notes = all; all?.let { line = shareOutcome(notesMarkdown(it.matching("")), onExport) } } })
         }
     }
 }

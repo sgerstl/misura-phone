@@ -583,7 +583,10 @@ class Agent(
                         } else {
                             if (calls >= maxCalls) {
                                 unfinishedWork = true
-                                return@mapIndexed c to error("not started: work call budget exhausted; show verified results or ask for missing details")
+                                val skipped = error("not started: work call budget exhausted; show verified results or ask for missing details")
+                                // A change the owner asked for that never started did not happen: the ending line says so (final review P2).
+                                tools[c.name]?.takeIf { it.ownerRequest && it.ownerAction(c.args) != null }?.let { unsaved[c.name] = (skipped["error"] as JsonPrimitive).content }
+                                return@mapIndexed c to skipped
                             }
                             calls++
                         }

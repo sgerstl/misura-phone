@@ -211,4 +211,17 @@ class MemoryContextTest {
         assertEquals("Harbor kayak in June", tool.run(buildJsonObject { put("path", "note:$noteId") })["text"]!!.jsonPrimitive.content)
         assertNotNull(tool.run(buildJsonObject { })["error"])
     }
+
+    /** Final review P3: a reference file named like a note id is still a reference: its label, its ranking bucket and recall of it. */
+    @Test fun aReferenceNamedLikeANoteStaysAReference() {
+        val r = refs(mapOf("note:ideas.md" to "# Ideas\nzebra harbor plan lives in this file."))
+        val out = memoryContext("zebra harbor", notebook, r, now)
+        assertTrue(out, out.contains(REFERENCE_FRAME)); assertFalse(out, out.contains(NOTE_FRAME))
+        val tool = RecallTool(notebook, r, { now })
+        val hit = (runBlocking { tool.run(buildJsonObject { put("query", "zebra harbor") }) }["results"] as JsonArray).single() as JsonObject
+        for (path in listOf(hit["source"]!!.jsonPrimitive.content, "note:ideas.md")) {
+            val read = runBlocking { tool.run(buildJsonObject { put("path", path) }) }
+            assertTrue("$path: $read", read["text"]!!.jsonPrimitive.content.contains("zebra harbor plan"))
+        }
+    }
 }

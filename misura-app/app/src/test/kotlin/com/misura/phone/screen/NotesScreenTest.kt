@@ -282,7 +282,58 @@ class NotesScreenTest {
         rule.onNodeWithText("Notes ›").performClick()
         rule.waitUntil(5_000) { runCatching { rule.onNodeWithText("One note").assertExists() }.isSuccess }
         rule.onNodeWithText("Export").performClick()
+        rule.waitUntil(5_000) { exported.isNotEmpty() }
         assertEquals(1, exported.size)
         assertTrue(exported.single().contains("origin: voice") && exported.single().endsWith("One note\n"))
+    }
+
+    private class TestOwner : androidx.lifecycle.LifecycleOwner {
+        private val registry = androidx.lifecycle.LifecycleRegistry.createUnsafe(this)
+        override val lifecycle: androidx.lifecycle.Lifecycle get() = registry
+        fun to(e: androidx.lifecycle.Lifecycle.Event) = registry.handleLifecycleEvent(e)
+    }
+
+    /** Final review P2: the activity survives a lock; a note saved or deleted by voice meanwhile shows on resume (list, references and export), without leaving Notes. */
+    @Test fun resumingRereadsTheNotebookReferencesAndExport() {
+        seed(Triple("Old note", "typed", null))
+        val owner = TestOwner().also { it.to(androidx.lifecycle.Lifecycle.Event.ON_CREATE); it.to(androidx.lifecycle.Lifecycle.Event.ON_START); it.to(androidx.lifecycle.Lifecycle.Event.ON_RESUME) }
+        var refs = RefStatus(1, now, null)
+        val exported = mutableListOf<String>()
+        val restoration = StateRestorationTester(rule)
+        restoration.setContent {
+            androidx.compose.runtime.CompositionLocalProvider(androidx.lifecycle.compose.LocalLifecycleOwner provides owner) {
+                MisuraSurface {
+                    var nav by rememberSaveable(stateSaver = NavSaver) { mutableStateOf(Nav().open(Screen.Notes)) }
+                    NotesPane(nav, { nav = it }, { nav = Nav() }, notebook, "", now, { refs }, { exported += it })
+                }
+            }
+        }
+        rule.waitUntil(5_000) { runCatching { rule.onNodeWithText("Old note").assertExists() }.isSuccess }
+        rule.onNodeWithText("References: 1 file, updated just now").assertExists()
+        // Locked: the activity is paused, and meanwhile the notebook changes outside this screen.
+        rule.runOnUiThread { owner.to(androidx.lifecycle.Lifecycle.Event.ON_PAUSE); owner.to(androidx.lifecycle.Lifecycle.Event.ON_STOP) }
+        runBlocking { now += 60_000; notebook.add("Added by voice", "voice", null); notebook.delete(notebook.all()!!.first { it.text == "Old note" }.id) }
+        refs = RefStatus(5, now, null)
+        rule.runOnUiThread { owner.to(androidx.lifecycle.Lifecycle.Event.ON_START); owner.to(androidx.lifecycle.Lifecycle.Event.ON_RESUME) }
+        rule.waitUntil(5_000) { runCatching { rule.onNodeWithText("Added by voice").assertExists() }.isSuccess }
+        rule.onNodeWithText("Old note").assertDoesNotExist()
+        rule.onNodeWithText("References: 5 files, updated just now").assertExists()
+        rule.onNodeWithText("Export").performClick()
+        rule.waitUntil(5_000) { exported.isNotEmpty() }
+        assertTrue(exported.single().contains("Added by voice") && !exported.single().contains("Old note"))
+    }
+
+    /** Export takes the notebook as it is at the tap, not what the screen last read. */
+    @Test fun exportReadsAFreshSnapshotAtTapTime() {
+        seed(Triple("Shown note", "typed", null))
+        val exported = mutableListOf<String>()
+        val restoration = StateRestorationTester(rule)
+        host(restoration, exported = exported)
+        rule.onNodeWithText("Notes ›").performClick()
+        rule.waitUntil(5_000) { runCatching { rule.onNodeWithText("Shown note").assertExists() }.isSuccess }
+        runBlocking { now += 60_000; notebook.add("Added behind the screen", "voice", null) }
+        rule.onNodeWithText("Export").performClick()
+        rule.waitUntil(5_000) { exported.isNotEmpty() }
+        assertTrue(exported.single().contains("Added behind the screen"))
     }
 }

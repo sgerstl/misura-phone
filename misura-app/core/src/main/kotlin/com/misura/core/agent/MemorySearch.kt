@@ -1,8 +1,9 @@
 package com.misura.core.agent
 
 /** One searchable text: a reference file ([source] = its path) or a note. [age] is words ("3 days ago") or null. */
-data class MemDoc(val source: String, val title: String, val text: String, val age: String?)
-data class Excerpt(val source: String, val text: String, val age: String?)
+data class MemDoc(val source: String, val title: String, val text: String, val age: String?, val note: Boolean = false)
+/** [note] says which store it came from, never a prefix of [source] (a file name can imitate any prefix). */
+data class Excerpt(val source: String, val text: String, val age: String?, val note: Boolean = false)
 
 private val STOP = setOf("the", "and", "for", "with", "that", "this", "from", "what", "have", "you", "are", "was", "were", "will", "about", "into")
 private const val EXCERPT_MAX = 600
@@ -78,7 +79,7 @@ fun rankMemory(query: String, docs: List<MemDoc>, maxChars: Int): List<Excerpt> 
         val cut = best.trim().take(EXCERPT_MAX)
         val fit = cut.take(left)
         if (fit.isEmpty()) break
-        out += Excerpt(d.source, fit, d.age)
+        out += Excerpt(d.source, fit, d.age, d.note)
         left -= fit.length
     }
     return out
