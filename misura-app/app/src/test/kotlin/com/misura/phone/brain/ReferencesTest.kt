@@ -194,6 +194,29 @@ class ReferencesTest {
         assertEquals(listOf("one"), r.files().map { it.text })
     }
 
+    @Test fun corruptedEntryWithUnchangedCrcKeepsOldCopyAndNothingLingersOnDisk() = runBlocking {
+        val dir = tmp.newFolder(); val r = refs(dir); served = zip("t/a.md" to md("one")); r.refresh()
+        val out = ByteArrayOutputStream()
+        val content = md("hello stored text")
+        ZipOutputStream(out).use { z ->
+            z.setMethod(ZipOutputStream.STORED)
+            val e = ZipEntry("t/a.md"); e.size = content.size.toLong(); e.compressedSize = content.size.toLong()
+            e.crc = java.util.zip.CRC32().also { it.update(content) }.value
+            z.putNextEntry(e); z.write(content); z.closeEntry()
+        }
+        val bytes = out.toByteArray()
+        val at = (0..bytes.size - content.size).first { i -> content.indices.all { bytes[i + it] == content[it] } }
+        bytes[at + 2] = (bytes[at + 2] + 1).toByte() // one flipped byte, CRC untouched
+        served = bytes
+        assertNotNull(r.refresh().lastError)
+        assertEquals(listOf("one"), r.files().map { it.text })
+        assertTrue(dir.listFiles()!!.none { it.name.endsWith(".tmp") })
+        java.io.File(dir, "references.zip.tmp").writeText("old build leftover")
+        served = zip("t/a.md" to md("two")); r.refresh()
+        assertEquals(listOf("two"), r.files().map { it.text })
+        assertEquals(listOf("references.bin"), dir.listFiles()!!.map { it.name })
+    }
+
     @Test fun totalCapCountsUtf8Bytes() = runBlocking {
         val body = "é".repeat(30_000).toByteArray() // 60,000 bytes, 30,000 characters
         served = zip(*(1..40).map { "t/f%02d.md".format(it) to body }.toTypedArray())

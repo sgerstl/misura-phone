@@ -23,7 +23,7 @@ import java.time.LocalDate
 import java.time.ZoneOffset
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
-import java.util.zip.ZipFile
+import java.util.zip.ZipInputStream
 import kotlin.concurrent.thread
 import kotlin.coroutines.resume
 
@@ -96,6 +96,7 @@ class References(
 
     private suspend fun run() {
         lastAttempt = clock()
+        File(dir, "references.zip.tmp").delete() // left by an earlier build that wrote the archive to disk
         val repo = prefs.getString(REF_REPO, null)?.trim().orEmpty()
         val branch = prefs.getString(REF_BRANCH, null)?.trim().orEmpty().ifEmpty { "main" }
         val token = prefs.privateString(REF_TOKEN, cipher)?.trim().orEmpty()
@@ -138,53 +139,65 @@ class References(
     private class Refused(message: String) : Exception(message)
 
     /**
-     * Reads the zip through [ZipFile] (its central directory: a truncated or damaged archive fails on open, nothing is published).
-     * Only Markdown candidates are read, each through a bounded read (the header size is not trusted: never past 64 KB + 1), and
-     * all reading stops at [INFLATE_MAX]. Too many entries or files = refused; the text cap stops adding (the archive is already valid).
+     * Walks the downloaded bytes in memory (never written to disk: the repo text must only ever rest sealed) with [ZipInputStream], through
+     * EVERY entry to the end, so each entry's CRC and size are verified; past a cap an entry is drained, not kept. A bad entry throws
+     * (no copy is published). Completeness: the end-of-central-directory record must exist and state exactly the entries seen.
+     * Only the first 64 KB + 1 of a candidate is kept; all reading stops at [INFLATE_MAX]; too many entries or files = refused.
      */
     private fun unpack(zip: ByteArray): Unpacked {
-        dir.mkdirs()
-        val tmp = File(dir, "references.zip.tmp")
-        try {
-            tmp.writeBytes(zip)
-            val out = mutableListOf<Pair<String, String>>()
-            var total = 0
-            var read = 0L
-            var capped = false
-            var scanned = 0
-            var wrapper: String? = null
-            ZipFile(tmp).use { zf ->
-                val buffer = ByteArray(8192)
-                for (entry in zf.entries()) {
-                    if (++scanned > ENTRIES_MAX) throw Refused("zip has over $ENTRIES_MAX entries")
-                    val first = entry.name.takeIf { cleanPath(it) }?.split('/')?.first()
-                    if (wrapper == null) wrapper = first
-                    val path = if (entry.isDirectory || first == null || first != wrapper) null else wanted(entry.name)
-                    if (path == null) continue
-                    val body = ByteArrayOutputStream()
-                    var tooBig = false
-                    zf.getInputStream(entry).use { input ->
-                        while (true) {
-                            val n = input.read(buffer, 0, minOf(buffer.size, FILE_MAX + 1 - body.size()))
-                            if (n < 0) break
-                            read += n
-                            require(read <= INFLATE_MAX) { "zip unpacks too large" }
-                            body.write(buffer, 0, n)
-                            if (body.size() > FILE_MAX) { tooBig = true; break }
-                        }
-                    }
-                    if (tooBig) continue
-                    val raw = body.toByteArray()
-                    if (raw.any { it == 0.toByte() }) continue
-                    if (total + raw.size > TEXT_MAX) { capped = true; continue } // keep scanning only to count entries; nothing more is added
-                    if (out.size >= FILES_MAX) throw Refused("over $FILES_MAX Markdown files")
-                    total += raw.size
-                    out += path to raw.toString(Charsets.UTF_8)
+        val out = mutableListOf<Pair<String, String>>()
+        var total = 0
+        var inflated = 0L
+        var capped = false
+        var scanned = 0
+        var wrapper: String? = null
+        ZipInputStream(ByteArrayInputStream(zip)).use { z ->
+            val buffer = ByteArray(8192)
+            while (true) {
+                val entry = z.nextEntry ?: break
+                if (++scanned > ENTRIES_MAX) throw Refused("zip has over $ENTRIES_MAX entries")
+                val first = entry.name.takeIf { cleanPath(it) }?.split('/')?.first()
+                if (wrapper == null) wrapper = first
+                val path = if (entry.isDirectory || first == null || first != wrapper) null else wanted(entry.name)
+                val keep = path != null && !capped
+                val body = ByteArrayOutputStream()
+                var tooBig = false
+                while (true) {
+                    val n = z.read(buffer)
+                    if (n < 0) break
+                    inflated += n
+                    require(inflated <= INFLATE_MAX) { "zip unpacks too large" }
+                    if (keep && !tooBig) { body.write(buffer, 0, n); if (body.size() > FILE_MAX) { tooBig = true; body.reset() } }
                 }
+                z.closeEntry()
+                if (!keep || tooBig) continue
+                val raw = body.toByteArray()
+                if (raw.any { it == 0.toByte() }) continue
+                if (total + raw.size > TEXT_MAX) { capped = true; continue } // the rest is still read to the end and checked
+                if (out.size >= FILES_MAX) throw Refused("over $FILES_MAX Markdown files")
+                total += raw.size
+                out += path!! to raw.toString(Charsets.UTF_8)
             }
-            require(scanned > 0) { "no entries" }
-            return Unpacked(out, capped)
-        } finally { tmp.delete() }
+        }
+        require(scanned > 0) { "no entries: not a zip" }
+        require(declaredEntries(zip) == scanned) { "zip is incomplete" }
+        return Unpacked(out, capped)
+    }
+
+    /** Entry count from the end-of-central-directory record, or -1 when there is none (a truncated download) or the archive is zip64. */
+    private fun declaredEntries(z: ByteArray): Int {
+        var i = z.size - 22
+        val lowest = maxOf(0, z.size - 22 - 65535)
+        while (i >= lowest) {
+            if (z[i] == 0x50.toByte() && z[i + 1] == 0x4b.toByte() && z[i + 2] == 5.toByte() && z[i + 3] == 6.toByte()) {
+                fun u16(o: Int) = (z[o].toInt() and 0xff) or ((z[o + 1].toInt() and 0xff) shl 8)
+                fun u32(o: Int) = u16(o).toLong() or (u16(o + 2).toLong() shl 16)
+                val count = u16(i + 10)
+                return if (count != 0xFFFF && u32(i + 12) + u32(i + 16) <= i) count else -1
+            }
+            i--
+        }
+        return -1
     }
 
     /** No empty, `.` or `..` segment and no leading slash (one trailing slash for a folder is fine). */

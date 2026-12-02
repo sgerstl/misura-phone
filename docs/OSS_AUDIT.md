@@ -284,6 +284,6 @@ Evidence (direct hand/tool calls on the real fixture unless named; the Agent dis
 ## References from a private repo — 2 Dec 2026 (branch `memory-design`, debug builds only)
 
 - New destination: `api.github.com` and `codeload.github.com` (https only), reached by `ZipDownload` with the owner's GitHub token (`Authorization: Bearer`, sent to `api.github.com` only: dropped on a host change; at most 3 redirects, other hosts refused). The token is stored with `putSecret` (sealed, fail-closed); the downloaded Markdown is one sealed file, never plaintext. Read-only: Misura has no write path to the repo.
-- Bounds: `*.md` only, 64 KB per file, 2 MB of text (UTF-8 bytes), 20,000 entries scanned, 2,000 files kept, zip opened with ZipFile (central directory must be intact), 20 MB download, 256 MB unpacked; dot folders and `archive/` skipped. Bounded per-entry reads, so an oversized or bomb entry is never loaded.
+- Bounds: `*.md` only, 64 KB per file, 2 MB of text (UTF-8 bytes), 20,000 entries scanned, 2,000 files kept, zip walked in memory to the end (CRC checked) with an end record whose entry count matches, 20 MB download, 256 MB unpacked; dot folders and `archive/` skipped. Bounded per-entry reads, the archive is never written to disk, so an oversized or bomb entry is never loaded.
 - Logging: the debug `refs` command logs counts and fixed words; never the token, URL or file text. Fixtures in tests are generic.
 - Not covered: no real GitHub call was made; a phone check is still to do.
