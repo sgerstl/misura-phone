@@ -54,4 +54,13 @@ class NotSavedTest {
         val id = agent.start("note this", TurnOrigin.OWNER); advanceUntilIdle()
         store.load(id)!!.say shouldBe Say.Answer("Noted.")
     }
+    /** Codex re-check: a question's line is replaced too (its options stay), on the card and in the thread on screen. */
+    @Test fun aQuestionAfterAFailedSaveSaysNotSaved() = runTest {
+        val store = InMemorySessionStore()
+        val ask = call("ask", buildJsonObject { put("line", "Noted. Anything else?"); put("choices", kotlinx.serialization.json.JsonArray(listOf(JsonPrimitive("Yes"), JsonPrimitive("No")))) })
+        val agent = Agent(store, ScriptedBrain(add(), yes, ask), listOf(Keeper(listOf(true))), { 0 }, this)
+        val id = agent.start("note this", TurnOrigin.OWNER); advanceUntilIdle()
+        store.load(id)!!.say shouldBe Say.Question("Not saved: the note could not be stored securely; nothing changed", listOf("Yes", "No"))
+        thread(store.turns(id)).single().answer shouldBe "Not saved: the note could not be stored securely; nothing changed"
+    }
 }

@@ -58,6 +58,8 @@ private val FINAL_VIEWS = VIEWS - DRAFT_MESSAGE
 const val STEER_NOTE = "(I said this while the step above was working. It took it into account from where it was; read its result with that in mind.)"
 const val SENT_NOTE = "(the app says this once the message went out)"
 /** Said when a search found sources but the model named none: an end, not a result (no result alert). */
+/** In a view call's response: the line the app showed instead of the model's ([Agent] after a change that did not happen). */
+const val SHOWN = "shown"
 private val NOT_SAVED_PREFIX = Regex("^not saved:\\s*", RegexOption.IGNORE_CASE)
 const val OWNER_REFUSAL = "not done: the owner did not ask for a note change in their own words"
 const val NO_RESULT_LINE = "The search returned sources, but the answer did not identify which result to show."
@@ -594,8 +596,7 @@ class Agent(
                             "show_places" -> view { val (p, line) = parseShowPlaces(c.args, facts.keys, facts.mapValues { it.value.label }); pending += { setPlaces(id, p, line) } }
                             "show_items" -> view { val (i, line) = parseShowItems(c.args, items); pending += { setItems(id, i, line) } }
                             "ask" -> view { val q = parseAsk(c.args); pending += { setSay(id, q) } }
-                            "answer" -> if (notSaved() != null) error("not shown: ${notSaved()}. Say plainly that it was not saved; never that it was.")
-                                else if (reply.calls.any { tools[it.name]?.handsOver == true }) error("not shown: answer on its own, once you see what was handed over; never say it is set") else {
+                            "answer" -> if (reply.calls.any { tools[it.name]?.handsOver == true }) error("not shown: answer on its own, once you see what was handed over; never say it is set") else {
                                 val records = if ("lookup_id" in c.args) sourcedLookups(store.turns(id)) else emptyMap()
                                 var sourced: Say.Answer? = null
                                 val accepted = view {
@@ -669,7 +670,15 @@ class Agent(
                         // ponytail: a message drafted in that same reply keeps its task without a card; discard it if this ever shows up.
                         val dropped = ended && said.isNotEmpty() && !asking
                         if (ended && !dropped) pending.forEach { it() }
-                        val responses = results.map { (c, r) -> response(c, if (dropped && c.name in VIEWS && r.containsKey("ok")) error("not shown: the user said something new while you worked, see their words below") else r) }
+                        // Every ending's line goes through here (answer, ask, show_* and code's hand-over lines): after a change that did not
+                        // happen it says so, whatever the model wrote; the card's places, items or choices stay (Codex re-check P1).
+                        val shown = if (ended && !dropped) notSaved()?.also { line -> replaceLine(id, line) } else null
+                        val responses = results.map { (c, r) -> response(c, when {
+                            dropped && c.name in VIEWS && r.containsKey("ok") -> error("not shown: the user said something new while you worked, see their words below")
+                            // The thread on screen and the model read what was shown, not the line the model wrote.
+                            shown != null && c.name in FINAL_VIEWS && r.containsKey("ok") -> JsonObject(r + (SHOWN to JsonPrimitive(shown)))
+                            else -> r
+                        }) }
                         // The model refuses (HTTP 400) a turn that mixes function responses with text: the words are their own turn, right after.
                         val words = said.takeIf { it.isNotEmpty() }?.let { listOf(buildJsonObject { put("text", it.joinToString(" ")) }, buildJsonObject { put("text", STEER_NOTE) }) }.orEmpty()
                         store.append(id, Turn("user", buildJsonObject { put("role", "user"); put("parts", JsonArray(responses)) }))
@@ -709,6 +718,16 @@ class Agent(
         // By their place on the card (the order you drafted them), never by name: chat names are outside data and this goes in as the user.
         fun nos(l: List<Int>) = l.joinToString(", ") { "number ${it + 1}" }
         turn(sessionId, userText("Of the messages you drafted on the card, ${if (went.isEmpty()) "none went out" else nos(went) + " went out"} and ${nos(failed)} did not. Draft again only the ones that did not go out, with the same words, all in one reply; never the ones that went out.", SENT_NOTE), TurnOrigin.APP)
+    }
+    /** The line of the card that ends this turn becomes [line]; a step's own gated question (its OK is asked on the phone) and a draft keep theirs. */
+    private suspend fun replaceLine(id: String, line: String) {
+        val s = store.load(id) ?: return
+        val say = when (val now = s.say) {
+            is Say.Question -> if (now.gate != null) now else now.copy(line = line)
+            is Say.Approve, is Say.Problem -> now
+            is Say.Answer, null -> Say.Answer(line)
+        }
+        if (say != s.say) store.save(s.copy(say = say, revision = s.revision + 1))
     }
     private suspend fun setSay(id: String, say: Say) { val s = store.load(id)!!; store.save(s.copy(say = say, revision = s.revision + 1)) }
     private suspend fun idle(id: String) {

@@ -187,23 +187,32 @@ class VoiceNoteRouteTest {
         return com.misura.phone.brain.Notebook(prefs, { 1_000_000L }, com.misura.phone.store.StorageCipher({ if (broken) throw IllegalStateException() else key }, { }))
     }
     /** One call: the voice brainstorms, the owner says "make a note of that idea", and the model claims "Noted" whatever happened. */
-    private suspend fun kotlinx.coroutines.test.TestScope.route(notebook: com.misura.phone.brain.Notebook, ownerAsked: Boolean = true): Route {
+    private val noted: BrainReply = BrainReply.Text(model { put("text", "Noted: A rooftop garden for the office.") }, "Noted: A rooftop garden for the office.")
+    private fun ending(name: String, args: JsonObject) = calls(name, args)
+    /** A tool that finds one item, so the model can show a card. */
+    private val look = object : Tool { override val spec = ToolSpec("look", "look", JsonObject(emptyMap()))
+        override suspend fun run(args: JsonObject) = buildJsonObject { putJsonArray("items") { addJsonObject { put("id", "b1"); put("title", "Garden bench") } } }
+        override fun label(args: JsonObject) = "Looking"; override fun summary(result: JsonObject): String? = null }
+    private suspend fun kotlinx.coroutines.test.TestScope.route(notebook: com.misura.phone.brain.Notebook, ownerAsked: Boolean = true, end: BrainReply = noted): Route {
         val store = Mem(); val sent = mutableListOf<String>(); var asked = emptyList<Turn>()
         val brain = object : Brain {
             override suspend fun next(system: String, turns: List<Turn>, tools: List<ToolSpec>): BrainReply {
                 // The isolated owner-ask check sees only the owner's words: never the transcript.
                 if (tools.singleOrNull()?.name == OWNER_ASKED_TOOL) { asked = turns; return calls(OWNER_ASKED_TOOL, buildJsonObject { put("asked", ownerAsked) }) }
                 val last = turns.last().content["parts"]!!.jsonArray
-                if (last.any { it.jsonObject.containsKey("functionResponse") }) return BrainReply.Text(model { put("text", "Noted: A rooftop garden for the office.") }, "Noted: A rooftop garden for the office.")
+                if (last.any { it.jsonObject.containsKey("functionResponse") }) return end
                 // The model takes the idea from the voice's own line in the background part.
                 val background = last.getOrNull(1)?.jsonObject?.get("text")?.jsonPrimitive?.content.orEmpty()
                 check("Misura: A rooftop garden for the office" in background) { "no transcript" }
-                return calls("note", buildJsonObject { put("action", "add"); put("text", "A rooftop garden for the office.") })
+                val add = buildJsonObject { put("action", "add"); put("text", "A rooftop garden for the office.") }
+                return BrainReply.Calls(buildJsonObject { put("role", "model"); putJsonArray("parts") {
+                    addJsonObject { putJsonObject("functionCall") { put("name", "note"); put("args", add) } }
+                    addJsonObject { putJsonObject("functionCall") { put("name", "look"); putJsonObject("args") {} } } } }, listOf(ToolCall(null, "note", add), ToolCall(null, "look", JsonObject(emptyMap()))))
             }
         }
         lateinit var agent: Agent
         val work = VoiceWork(this, { agent }, store::load, store::turns, { 0L }, about = { "Works on a garden app." }, index = { "MEMORY head" })
-        agent = Agent(store, brain, listOf(com.misura.phone.brain.NoteTool(notebook)), { 0 }, this, onSettled = work.joined { })
+        agent = Agent(store, brain, listOf(com.misura.phone.brain.NoteTool(notebook), look), { 0 }, this, onSettled = work.joined { })
         // As MisuraGraph builds it: the codec reads the instructions VoiceWork made when the conversation opened.
         val link = VoiceLink(OpenAiVoice("k", instructions = { work.instructions }), object : VoiceOut { override fun play(itemId: String, pcm: ByteArray) = Unit; override fun interrupt() = emptyMap<String, Long>() }, { reply -> work.open(reply) }, { })
         link.opened(object : VoiceSocket { override fun send(text: String): Boolean { sent += text; return true }; override fun close() = Unit })
@@ -233,6 +242,15 @@ class VoiceNoteRouteTest {
     @Test fun aSaveRefusedByTheOwnerCheckIsSpokenAsNotSaved() = runTest {
         val r = route(notebook(), ownerAsked = false)
         r.notebook.all()!!.isEmpty() shouldBe true
+        r.spoken.single().startsWith("Not saved") shouldBe true; r.spoken.single() shouldNotContain "Noted"
+    }
+    /** Codex re-check P1: every ending's line, not only the final text. A question claiming the save is not spoken as one. */
+    @Test fun aFailedSaveEndingOnAQuestionIsSpokenAsNotSaved() = runTest {
+        val r = route(notebook(broken = true), end = ending("ask", buildJsonObject { put("line", "Noted. Anything else?") }))
+        r.spoken.single().startsWith("Not saved") shouldBe true; r.spoken.single() shouldNotContain "Noted"
+    }
+    @Test fun aFailedSaveEndingOnACardIsSpokenAsNotSaved() = runTest {
+        val r = route(notebook(broken = true), end = ending("show_items", buildJsonObject { putJsonArray("itemIds") { add("b1") }; put("line", "Noted. Here is the bench.") }))
         r.spoken.single().startsWith("Not saved") shouldBe true; r.spoken.single() shouldNotContain "Noted"
     }
 }
