@@ -37,7 +37,8 @@ private const val FIND_MAX = 20
  * through [putSecret], so a note is never stored in plain text and a save that was not confirmed is reported as not saved.
  * Every change reads, edits and writes under one lock: two sessions saving at once keep both notes.
  */
-class Notebook(private val prefs: SharedPreferences, private val clock: () -> Long, private val cipher: StorageCipher = StorageCipher.shared) {
+class Notebook(private val prefs: SharedPreferences, private val clock: () -> Long, private val cipher: StorageCipher = StorageCipher.shared,
+    /** Test seam: runs between a first read's "nothing cached" check and its load. */ private val afterCacheMiss: () -> Unit = {}) {
     private val lock = Mutex()
     private val json = Json { ignoreUnknownKeys = true }
     private val list = ListSerializer(Note.serializer())
@@ -47,36 +48,42 @@ class Notebook(private val prefs: SharedPreferences, private val clock: () -> Lo
     /** Every note, oldest first; null = the store holds something that can't be read (nothing is changed then). */
     fun all(): List<Note>? {
         confirmed?.let { return it }
-        val stored = prefs.privateString(NOTEBOOK_KEY, cipher)
-        val read = if (stored == null) { if (prefs.contains(NOTEBOOK_KEY)) return null else emptyList() }
-        else runCatching { json.decodeFromString(list, stored) }.getOrNull() ?: return null
-        confirmed = read
-        return read
+        // The first read and every change publish under [state]: a read cannot slip in between a change's write and its confirmation and cache an unconfirmed note.
+        return synchronized(state) {
+            confirmed?.let { return@synchronized it }
+            afterCacheMiss()
+            val stored = prefs.privateString(NOTEBOOK_KEY, cipher)
+            val read = if (stored == null) { if (prefs.contains(NOTEBOOK_KEY)) return@synchronized null else emptyList() }
+            else runCatching { json.decodeFromString(list, stored) }.getOrNull() ?: return@synchronized null
+            confirmed = read
+            read
+        }
     }
+    private val state = Any()
 
     private fun save(notes: List<Note>) = prefs.putSecret(NOTEBOOK_KEY, json.encodeToString(list, notes), cipher).also { if (it) confirmed = notes }
 
     /** The saved note, or the one already saved from the same words within 2 minutes (a retried or repeated save); null = not saved. */
-    suspend fun add(text: String, origin: String, project: String?): Note? = lock.withLock {
-        val notes = all() ?: return@withLock null
+    suspend fun add(text: String, origin: String, project: String?): Note? = lock.withLock { synchronized(state) {
+        val notes = all() ?: return@synchronized null
         val now = clock()
         val words = text.trim()
-        notes.firstOrNull { now - it.created < DUPLICATE_WINDOW_MS && it.text.trim().equals(words, ignoreCase = true) }?.let { return@withLock it }
+        notes.firstOrNull { now - it.created < DUPLICATE_WINDOW_MS && it.text.trim().equals(words, ignoreCase = true) }?.let { return@synchronized it }
         val note = Note(UUID.randomUUID().toString(), now, now, words, origin, project?.trim()?.takeIf { it.isNotEmpty() })
         if (save(notes + note)) note else null
-    }
+    } }
 
-    suspend fun edit(id: String, text: String): Boolean = lock.withLock {
-        val notes = all() ?: return@withLock false
-        if (notes.none { it.id == id }) return@withLock false
+    suspend fun edit(id: String, text: String): Boolean = lock.withLock { synchronized(state) {
+        val notes = all() ?: return@synchronized false
+        if (notes.none { it.id == id }) return@synchronized false
         save(notes.map { if (it.id == id) it.copy(text = text.trim(), edited = clock()) else it })
-    }
+    } }
 
-    suspend fun delete(id: String): Boolean = lock.withLock {
-        val notes = all() ?: return@withLock false
-        if (notes.none { it.id == id }) return@withLock false
+    suspend fun delete(id: String): Boolean = lock.withLock { synchronized(state) {
+        val notes = all() ?: return@synchronized false
+        if (notes.none { it.id == id }) return@synchronized false
         save(notes.filterNot { it.id == id })
-    }
+    } }
 
     /** Case-insensitive match on text or project, newest first. */
     fun find(query: String): List<Note> = all().orEmpty().matching(query)

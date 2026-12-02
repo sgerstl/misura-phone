@@ -212,6 +212,29 @@ class NotesScreenTest {
         assertEquals("Second, changed", book.all()!!.single().text)
     }
 
+    /** A commit that keeps the value in memory but reports failure, every time. */
+    private class AlwaysFailing(val base: android.content.SharedPreferences) : android.content.SharedPreferences by base {
+        override fun edit(): android.content.SharedPreferences.Editor = object : android.content.SharedPreferences.Editor by base.edit() {
+            val e = base.edit()
+            override fun putString(k: String, v: String?) = apply { e.putString(k, v) }
+            override fun commit(): Boolean { e.commit(); return false }
+        }
+    }
+
+    /** A first reader that has seen "nothing cached" and is held there while a failed add runs completely: the unconfirmed note is never cached as confirmed. */
+    @Test fun aFirstReadRacingAFailedAddNeverCachesTheUnconfirmedNote() {
+        val checked = java.util.concurrent.CountDownLatch(1); val go = java.util.concurrent.CountDownLatch(1)
+        val first = java.util.concurrent.atomic.AtomicBoolean(true)
+        val book = Notebook(AlwaysFailing(prefs), { now }, cipher, afterCacheMiss = { if (first.getAndSet(false)) { checked.countDown(); go.await() } })
+        val reader = Thread { book.all() }.also { it.start() }
+        checked.await()
+        Thread { Thread.sleep(400); go.countDown() }.start()            // the reader is released only after the add has run (or has had its chance to)
+        assertNull(runBlocking { book.add("Racing idea", "typed", null) })
+        reader.join()
+        assertTrue(book.all()!!.isEmpty())
+        assertNull(runBlocking { book.add("Racing idea", "typed", null) }) // the retry commits for real (fails again here), never "noted" from a cached copy
+    }
+
     @Test fun typingIsIgnoredWhileSaving() {
         val gate = kotlinx.coroutines.CompletableDeferred<Boolean>()
         rule.setContent { MisuraSurface { NoteCard(n("a", 1, "Words"), onSave = { gate.await() }, onDelete = { true }) } }
