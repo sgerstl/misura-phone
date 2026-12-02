@@ -80,11 +80,13 @@ class Notebook(private val prefs: SharedPreferences, private val clock: () -> Lo
     }
 
     /** Case-insensitive match on text or project, newest first. */
-    fun find(query: String): List<Note> {
-        val q = query.trim()
-        return all().orEmpty().filter { q.isEmpty() || it.text.contains(q, ignoreCase = true) || it.project?.contains(q, ignoreCase = true) == true }
-            .sortedByDescending { it.created }
-    }
+    fun find(query: String): List<Note> = all().orEmpty().matching(query)
+}
+
+/** The notes whose text or project contains [query] (blank = all), newest first: one rule for the tool's find and the Notes screen's search. */
+fun List<Note>.matching(query: String): List<Note> {
+    val q = query.trim()
+    return filter { q.isEmpty() || it.text.contains(q, ignoreCase = true) || it.project?.contains(q, ignoreCase = true) == true }.sortedByDescending { it.created }
 }
 
 /**

@@ -169,9 +169,9 @@ private val Row.visibleOnHome get() = fresh && kind != com.misura.core.agent.Hom
 /** How many tasks the Earlier list shows; open ones further back are added to it. */
 private const val EARLIER_ROWS = 30
 
-private val NavSaver = Saver<Nav, String>(
-    save = { n -> (listOf("${n.index}") + n.stack.map { when (it) { Screen.Root -> "r"; Screen.FullMap -> "m"; Screen.History -> "h"; is Screen.Detail -> "d:${it.placeId}" } }).joinToString("|") },
-    restore = { s -> s.split("|").let { p -> Nav(p.drop(1).map { when { it == "m" -> Screen.FullMap; it == "h" -> Screen.History; it.startsWith("d:") -> Screen.Detail(it.drop(2)); else -> Screen.Root } }, p[0].toInt()) } },
+internal val NavSaver = Saver<Nav, String>(
+    save = { n -> (listOf("${n.index}") + n.stack.map { when (it) { Screen.Root -> "r"; Screen.FullMap -> "m"; Screen.History -> "h"; Screen.Notes -> "n"; is Screen.Note -> "n:${it.id}"; is Screen.Detail -> "d:${it.placeId}" } }).joinToString("|") },
+    restore = { s -> s.split("|").let { p -> Nav(p.drop(1).map { when { it == "m" -> Screen.FullMap; it == "h" -> Screen.History; it == "n" -> Screen.Notes; it.startsWith("n:") -> Screen.Note(it.drop(2)); it.startsWith("d:") -> Screen.Detail(it.drop(2)); else -> Screen.Root } }, p[0].toInt()) } },
 )
 
 /**
@@ -186,6 +186,8 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
     openTarget: suspend (com.misura.core.shortcut.Target) -> Boolean = { false },
     /** The app list's Home items ("+ Home", "Add to Home"); null = none. */
     sheetHome: com.misura.phone.screen.SheetHome? = null,
+    /** Debug builds only: the owner's notebook (Home's "Notes ›" link and the Notes screens) and the reference files' status for its last line; null = no Notes. */
+    notebook: com.misura.phone.brain.Notebook? = null, referenceStatus: () -> com.misura.phone.brain.RefStatus? = { null },
     /** Home's navigation counter; the activity passes its own so an arriving intent bumps it synchronously. Null = Home keeps one. */
     navEpoch: java.util.concurrent.atomic.AtomicInteger? = null, openApp: (String) -> Unit = {}) {
     // Every shortcut mutation goes through the keeper; a Home built with only a store (tests, previews) gets one with no pin work.
@@ -226,6 +228,10 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
     var listening by remember { mutableStateOf(false) }
     // The list of all tasks, finished ones included: one tap away from home, never on it.
     var earlier by rememberSaveable { mutableStateOf(false) }
+    // Debug builds: the Notes screens sit on Home's nav stack while no task is open (reads state, so closures see it fresh).
+    fun notesOpen() = notebook != null && openId == null && (nav.top is Screen.Notes || nav.top is Screen.Note)
+    // What the bottom field says on the Notes list ("Search notes").
+    var notesQuery by rememberSaveable { mutableStateOf("") }
     val fieldFocus = remember { FocusRequester() }
     val parentScope = rememberCoroutineScope()
     val scope = remember(parentScope) { com.misura.phone.store.storageChildScope(parentScope) }
@@ -233,11 +239,13 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
     val focus = LocalFocusManager.current
     val context = LocalContext.current
     val sheet = rememberAppSheetState()
-    val plainHome = openId == null && !earlier
+    val plainHome = openId == null && !earlier && !notesOpen()
+    val notesOn = notesOpen()
+    LaunchedEffect(notesOn) { if (!notesOn) notesQuery = "" }
     val view = LocalView.current
     val requestIme = remember(view, nativeKeyboard, fieldFocus, focus) {
         com.misura.phone.screen.RequestKeyboard(view, nativeKeyboard,
-            { openId == null && !earlier && !sheet.engaged && !listening },
+            { openId == null && !earlier && !notesOpen() && !sheet.engaged && !listening },
             { fieldFocus.requestFocus() }, { focus.clearFocus() })
     }
     val animateRequest = plainHome && !sheet.engaged && !listening
@@ -345,7 +353,7 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
     // made (Agent.start suspends on its session save). Otherwise it is a normal task in the list, behind what the owner chose.
     suspend fun startShortcutTask(t: String, epoch: Int) {
         val new = agent.start(t, com.misura.core.agent.TurnOrigin.SHORTCUT)
-        if (navEpoch.get() == epoch && openId == null && !earlier) { openId = new; nav = Nav(); targetId = null; targetSession = null; cleared = false }
+        if (navEpoch.get() == epoch && openId == null && !earlier && !notesOpen()) { openId = new; nav = Nav(); targetId = null; targetSession = null; cleared = false }
     }
     fun startShortcut(sc: com.misura.core.shortcut.Shortcut) {
         if (startingShortcut || android.os.SystemClock.uptimeMillis() < directUntil || sheet.moving || sheet.engaged || sheet.searching || openId != null) return
@@ -357,7 +365,7 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
                 if (target != null) {
                     val opened = try { withContext(Dispatchers.IO) { openTarget(target) } } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { false }
                     // Something newer was asked or opened while the open waited: the late answer starts nothing and notes nothing.
-                    val current = navEpoch.get() == epoch && openId == null && !earlier
+                    val current = navEpoch.get() == epoch && openId == null && !earlier && !notesOpen()
                     if (opened) directUntil = android.os.SystemClock.uptimeMillis() + android.view.ViewConfiguration.getDoubleTapTimeout()
                     else if (!current) return@launch
                     // A target that will not open falls back to the saved words when there are some; otherwise the line says so and stays.
@@ -377,11 +385,11 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
     // It folds when you leave (screen off, another app), never on a timer that could pull it away while you read.
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { if (finished) goHome() }
     LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
-        if (focused && openId == null && !earlier && !sheet.engaged && !listening) {
+        if (focused && openId == null && !earlier && !notesOpen() && !sheet.engaged && !listening) {
             requestIme.focusLost(); requestIme.cancel(); focus.clearFocus()
         }
     }
-    BackHandler(enabled = openId != null || earlier) { navEpoch.incrementAndGet(); if (openId == null) earlier = false else nav = nav.back() ?: run { goHome(); nav } }
+    BackHandler(enabled = openId != null || earlier || notesOpen()) { navEpoch.incrementAndGet(); if (openId == null) { if (earlier) earlier = false else nav = nav.back() ?: Nav() } else nav = nav.back() ?: run { goHome(); nav } }
     BackHandler(enabled = animateRequest && focused) { requestIme.hide() }
 
     MisuraSurface {
@@ -389,7 +397,7 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
             if (requestKeyboard) detectTapGestures { requestIme.hide() }
         }) {
         HomeDecoration(sheet, listening && plainHome, { voice?.level ?: 0f }, atmosphereOf(
-            plainHome, earlier, requestKeyboard, listening, homeHasLines, open?.takeIf { it.s.id == openId }, nav, openId != null))
+            plainHome, earlier || notesOn, requestKeyboard, listening, homeHasLines, open?.takeIf { it.s.id == openId }, nav, openId != null))
         Column(Modifier.fillMaxSize().systemBarsPadding().imePadding()
             .onGloballyPositioned { sheet.gestureOffset = it.positionInWindow() }
             .appSheetGesture(sheet, plainHome).padding(M.m), verticalArrangement = Arrangement.spacedBy(M.p)) {
@@ -409,7 +417,10 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
             val lookingFront = front?.looking() ?: items.getOrNull(nav.index)?.looking()
             val say = o?.s?.say?.let { if (o.stale && it is Say.Answer && it.citations.isEmpty()) Say.Answer("Older answer. Ask again for current details.") else it }
 
-            if (openId == null && earlier) Column(Modifier.weight(1f)) {
+            if (notebook != null && notesOn) com.misura.phone.screen.NotesPane(nav, { next -> navEpoch.incrementAndGet(); keyboard?.hide(); focus.clearFocus(); focused = false; nav = next },
+                { navEpoch.incrementAndGet(); keyboard?.hide(); focus.clearFocus(); focused = false; nav = Nav() }, notebook, notesQuery, now, referenceStatus,
+                { md -> com.misura.phone.screen.shareNotes(context, md) }, Modifier.weight(1f))
+            else if (openId == null && earlier) Column(Modifier.weight(1f)) {
                 NavLine("Home", "Earlier", 0, onBack = { navEpoch.incrementAndGet(); earlier = false }, onSteps = {}, Modifier.padding(horizontal = M.gutter - M.m))
                 Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = M.gutter - M.m)) {
                     // Open ones first, each with its sign, then everything else newest first.
@@ -428,7 +439,8 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
                         // A failed write throws: the line springs back (SwipeTaskLine) and the shortcut stays kept.
                         withContext(Dispatchers.IO) { keeper?.remove(sc.id) }
                         shortcuts = shortcuts.filter { it.id != sc.id }
-                    }, note = lineNote, menuFor = menuFor, onMenu = { menuFor = it }, onNote = { lineNote = it }, onEarlier = { if (!sheet.searching) { navEpoch.incrementAndGet(); earlier = true } }, onDismiss = { ids ->
+                    }, note = lineNote, menuFor = menuFor, onMenu = { menuFor = it }, onNote = { lineNote = it }, onEarlier = { if (!sheet.searching) { navEpoch.incrementAndGet(); earlier = true } },
+                        onNotes = if (notebook == null) null else ({ if (!sheet.searching) { navEpoch.incrementAndGet(); notesQuery = ""; nav = nav.open(Screen.Notes) } }), onDismiss = { ids ->
                         if (!sheet.searching) { ids.map { agent.dismiss(it) }.forEach { it.await() }; rows = rows.map { if (it.id in ids) it.copy(fresh = false) else it } }
                     }, hint = { com.misura.phone.screen.FirstUseHints(sheet, !focused && !listening && !homeHasLines) }) {
                         if (!sheet.searching) { navEpoch.incrementAndGet(); openId = it; nav = Nav() }
@@ -440,7 +452,7 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
                 val openHistory = { if (nav.top != Screen.History) nav = nav.open(Screen.History) }
                 // At the root, your words already show as the echo while Misura works or asks: the nav line doesn't repeat them.
                 val echoed = thinking || (say is Say.Approve && !finished) || (places.isEmpty() && items.isEmpty() && say !is Say.Approve)
-                NavLine(backLabel(o.s, o.facts, nav), when (val t = nav.top) { is Screen.Detail -> o.facts[t.placeId]?.label ?: ""; Screen.FullMap -> "Map"; Screen.History -> "Steps"; Screen.Root -> if (echoed) "" else o.asked },
+                NavLine(backLabel(o.s, o.facts, nav), when (val t = nav.top) { is Screen.Detail -> o.facts[t.placeId]?.label ?: ""; Screen.FullMap -> "Map"; Screen.History -> "Steps"; Screen.Notes -> "Notes"; is Screen.Note -> "Note"; Screen.Root -> if (echoed) "" else o.asked },
                     o.steps.size, onBack = { nav = nav.back() ?: run { keyboard?.hide(); focus.clearFocus(); goHome(); nav } }, onSteps = openHistory,
                     Modifier.padding(horizontal = M.gutter - M.m))
                 Box(Modifier.weight(1f).fillMaxWidth().pointerInput(Unit) { awaitEachGesture { awaitFirstDown(requireUnconsumed = false); pressed = true; waitForUpOrCancellation(); pressed = false } }) {
@@ -454,6 +466,8 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
                             if (o.thread.isEmpty()) o.steps.groupBy { it.turn }.forEach { (_, st) -> Steps(st, now) }
                             else o.thread.forEach { x -> Past(x.asked, o.steps.filter { it.turn in x.turn..x.last }, x.answer, now, cited = x.citedAnswer) }
                         }
+                        // Notes sit on Home, never inside a task (nav is reset when one opens): nothing to draw here.
+                        Screen.Notes, is Screen.Note -> {}
                         is Screen.Detail -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(M.p)) {
                             if (say is Say.Approve && !thinking) Drafted(o, say, turnSteps, now, openHistory)
                             else if (thinking) Working(o, turnSteps, now, openHistory, thinking = true)
@@ -615,7 +629,9 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
             }
             // A phone with a side key has no talk button (his call, 15 Nov); the Listening sign in the field's place says it hears you.
             val sideKey = com.misura.phone.hidden.SideKey.seen
-            HomeInput(sheet, plainHome, plainHome && homeHasLines, text, onTextChange = { text = it }, listening = listening,
+            // An open note has its own card at the bottom; the list searches with this field.
+            if (!(notesOn && nav.top is Screen.Note)) HomeInput(sheet, plainHome, plainHome && homeHasLines, text, onTextChange = { text = it },
+                notesSearch = notesOn && nav.top is Screen.Notes, notesQuery = notesQuery, onNotesQuery = { notesQuery = it }, listening = listening,
                 requestIme = if (animateRequest) requestIme else null,
                 level = { voice?.level ?: 0f }, fieldFocus = fieldFocus, onFocus = { isFocused ->
                     if (!(plainHome && sheet.searching) && isFocused && !focused) { targetId = lookingFront?.id; targetSession = openId; cleared = false }
@@ -706,10 +722,13 @@ private fun HomeDecoration(sheet: AppSheetState, listening: Boolean, level: () -
 /** Only this input leaf switches field mode and removes the home action, after release. */
 @Composable
 private fun HomeInput(sheet: AppSheetState, plainHome: Boolean, homeHasLines: Boolean, text: String, onTextChange: (String) -> Unit,
+    notesSearch: Boolean = false, notesQuery: String = "", onNotesQuery: (String) -> Unit = {},
     requestIme: androidx.compose.ui.platform.SoftwareKeyboardController?,
     listening: Boolean, level: () -> Float, fieldFocus: FocusRequester, onFocus: (Boolean) -> Unit,
     openFirstApp: () -> Unit, action: @Composable () -> Unit) {
     val searchingApps = plainHome && sheet.searching
+    // The Notes list reuses the "Search apps" look of this field: a search icon, one line, no Ask or talk button.
+    val searching = searchingApps || notesSearch
     // The field sets the row's height; the button beside it fills that height and never adds to it, so the row doesn't jump when
     // Ask comes and goes (owner, 26 Nov: the button was ~15 dp taller than the field).
     Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(M.gap)) {
@@ -719,8 +738,8 @@ private fun HomeInput(sheet: AppSheetState, plainHome: Boolean, homeHasLines: Bo
             // Route the field's own tap/show requests through the same owner too.
             val fieldKeyboard = if (sheet.engaged) sheet.keyboard else requestIme ?: LocalSoftwareKeyboardController.current
             CompositionLocalProvider(LocalSoftwareKeyboardController provides fieldKeyboard) {
-                Field(if (searchingApps) sheet.typed else text,
-                    { if (searchingApps) sheet.typed = it else onTextChange(it) }, homePlaceholder(searchingApps, homeHasLines),
+                Field(if (searchingApps) sheet.typed else if (notesSearch) notesQuery else text,
+                    { if (searchingApps) sheet.typed = it else if (notesSearch) onNotesQuery(it) else onTextChange(it) }, if (notesSearch) com.misura.phone.screen.NOTES_SEARCH else homePlaceholder(searchingApps, homeHasLines),
                     Modifier.alpha(if (listening) 0f else 1f)
                         .focusRequester(fieldFocus).focusRequester(sheet.fieldFocus)
                         .onFocusChanged { onFocus(it.isFocused) }.pointerInput(searchingApps, requestIme) {
@@ -738,20 +757,21 @@ private fun HomeInput(sheet: AppSheetState, plainHome: Boolean, homeHasLines: Bo
                                 true
                             } else false
                         },
-                    leading = if (searchingApps) ({ com.misura.phone.screen.LineIcon(com.misura.phone.screen.Icon.Search, Modifier.size(16.dp)) }) else null,
-                    keyboardOptions = KeyboardOptions(imeAction = if (sheet.engaged) ImeAction.Go else ImeAction.Default,
+                    leading = if (searching) ({ com.misura.phone.screen.LineIcon(com.misura.phone.screen.Icon.Search, Modifier.size(16.dp)) }) else null,
+                    keyboardOptions = KeyboardOptions(imeAction = if (sheet.engaged) ImeAction.Go else if (notesSearch) ImeAction.Search else ImeAction.Default,
                         showKeyboardOnFocus = !sheet.engaged && requestIme == null),
-                    useStateField = true, label = if (searchingApps) "Search apps" else ASK_FIELD, acceptInput = !listening,
-                    onKeyboardAction = if (searchingApps) ({ openFirstApp() }) else null,
-                    singleLine = sheet.engaged)
+                    useStateField = true, label = if (searchingApps) "Search apps" else if (notesSearch) com.misura.phone.screen.NOTES_SEARCH else ASK_FIELD, acceptInput = !listening,
+                    onKeyboardAction = if (searchingApps) ({ openFirstApp() }) else if (notesSearch) ({ fieldKeyboard?.hide() }) else null,
+                    singleLine = sheet.engaged || notesSearch)
                 androidx.compose.runtime.SideEffect { if (sheet.engaged) sheet.keyboard.fieldReady() }
             }
 
             if (listening) com.misura.phone.screen.Listening(Modifier.padding(start = M.gutter - M.m), level = level)
         }
-        if (!searchingApps) action()
+        if (!searching) action()
     }
 }
+
 
 /** The request field's placeholder: Home with lines on it asks (the headline has gone); empty Home invites typing. */
 internal fun homePlaceholder(searchingApps: Boolean, homeHasLines: Boolean): String = when {
@@ -824,7 +844,7 @@ const val EARLIER = "Earlier ›"
 @Composable
 private fun Home(rows: List<Row>, now: Long, modifier: Modifier, shortcuts: List<com.misura.core.shortcut.Shortcut> = emptyList(),
     onShortcut: (com.misura.core.shortcut.Shortcut) -> Unit = {}, onRemoveShortcut: suspend (com.misura.core.shortcut.Shortcut) -> Unit = {},
-    note: Pair<String, String>? = null, menuFor: String? = null, onMenu: (String?) -> Unit = {}, onNote: (Pair<String, String>?) -> Unit = {}, onEarlier: (() -> Unit)? = null, onDismiss: suspend (List<String>) -> Unit = {},
+    note: Pair<String, String>? = null, menuFor: String? = null, onMenu: (String?) -> Unit = {}, onNote: (Pair<String, String>?) -> Unit = {}, onEarlier: (() -> Unit)? = null, onNotes: (() -> Unit)? = null, onDismiss: suspend (List<String>) -> Unit = {},
     hint: @Composable () -> Unit = {}, onOpen: (String) -> Unit) = androidx.compose.foundation.layout.BoxWithConstraints(modifier.fillMaxWidth()) {
     val density = LocalDensity.current
     val removeScope = androidx.compose.runtime.rememberCoroutineScope()
@@ -845,7 +865,7 @@ private fun Home(rows: List<Row>, now: Long, modifier: Modifier, shortcuts: List
     val running = open.filter { it.kind == com.misura.core.agent.HomeKind.RUNNING }
     val runningName = if (running.size == 1) running[0].name else "Working on ${running.size} things"
     val allOpen = rows.count { it.kind != com.misura.core.agent.HomeKind.DONE }
-    val earlierReserve = if (rows.isEmpty()) 0.dp else maxOf(48.dp,
+    val earlierReserve = if (rows.isEmpty() && onNotes == null) 0.dp else maxOf(48.dp,
         heightOf(if (allOpen > 0) "Earlier · $allOpen still open ›" else EARLIER, ST.nav) + 32.dp)
     val rowHeight = maxOf(48.dp, (yoursAll + failedAll).map { heightOf(it.name, ST.step, 1) }
         .plus(shortcuts.map { heightOf(it.title, ST.step, 1) })
@@ -915,8 +935,16 @@ private fun Home(rows: List<Row>, now: Long, modifier: Modifier, shortcuts: List
                 }
                 note?.takeIf { noteShown && it.first == sc.id }?.let { Text(it.second, style = ST.step, color = M.text2, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }) }
             } } }
-            if (rows.isNotEmpty()) Text(if (hidden > 0) "Earlier · $hidden still open ›" else EARLIER, style = ST.nav, color = if (hidden > 0) M.text else M.text2,
-                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = Role.Button, onClickLabel = "Earlier tasks", onClick = onEarlier).padding(vertical = 16.dp))
+            // Notes (debug builds) sits beside Earlier as the same small link: no new tile, nothing else on Home changes.
+            if (rows.isNotEmpty() || onNotes != null) Row(Modifier.fillMaxWidth()) {
+                if (rows.isNotEmpty()) Text(if (hidden > 0) "Earlier · $hidden still open ›" else EARLIER, style = ST.nav, color = if (hidden > 0) M.text else M.text2,
+                    maxLines = if (onNotes != null) 1 else Int.MAX_VALUE, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    modifier = (if (onNotes != null) Modifier.weight(1f, fill = false) else Modifier.fillMaxWidth()).heightIn(min = 48.dp)
+                        .clickable(role = Role.Button, onClickLabel = "Earlier tasks", onClick = onEarlier).padding(vertical = 16.dp))
+                if (onNotes != null) Text("Notes ›", style = ST.nav, color = M.text, maxLines = 1,
+                    modifier = Modifier.heightIn(min = 48.dp).clickable(role = Role.Button, onClickLabel = "Notes", onClick = onNotes)
+                        .padding(start = if (rows.isNotEmpty()) 24.dp else 0.dp, top = 16.dp, bottom = 16.dp))
+            }
         }
     }
 }
@@ -935,16 +963,20 @@ private fun ShortcutSign(app: String?) = Box(Modifier.requiredSize(16.u), conten
 
 /** One tappable line of screen text, with its sign in front when it has one. Opens, never commits. */
 @Composable
-private fun TaskLine(text: String, says: String = text, sign: (@Composable () -> Unit)? = null, maxLines: Int = 1,
-    action: String = "Dismiss", onRemove: (suspend () -> Unit)? = null, onLongClick: (() -> Unit)? = null, onClick: () -> Unit) {
+internal fun TaskLine(text: String, says: String = text, sign: (@Composable () -> Unit)? = null, maxLines: Int = 1,
+    action: String = "Dismiss", onRemove: (suspend () -> Unit)? = null, onLongClick: (() -> Unit)? = null, detail: String? = null, onClick: () -> Unit) {
     val line: @Composable (Modifier) -> Unit = { actions ->
         Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).then(
                 if (onLongClick == null) Modifier.clickable(role = Role.Button, onClickLabel = "Open", onClick = onClick)
                 else Modifier.combinedClickable(role = Role.Button, onClickLabel = "Open", onLongClickLabel = "Remove from Home", onLongClick = onLongClick, onClick = onClick))
-            .semantics(mergeDescendants = true) { contentDescription = says }.then(actions).padding(vertical = 12.dp),
+            .semantics(mergeDescendants = true) { contentDescription = if (detail != null) "$says, $detail" else says }.then(actions).padding(vertical = 12.dp),
             verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.u)) {
             if (sign != null) Box(Modifier.width(14.u), contentAlignment = androidx.compose.ui.Alignment.Center) { sign() }
-            Text(text, style = ST.step, maxLines = maxLines, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            // A second, quieter line (a note's project and how it came in) sits under the text; the line is still one tap target.
+            Column(Modifier.weight(1f)) {
+                Text(text, style = ST.step, maxLines = maxLines, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                if (detail != null) Text(detail, style = ST.date, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+            }
         }
     }
     if (onRemove != null) com.misura.phone.screen.SwipeTaskLine(action, onRemove, content = line) else line(Modifier)

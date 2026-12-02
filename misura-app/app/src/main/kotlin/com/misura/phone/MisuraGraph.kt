@@ -38,6 +38,8 @@ object MisuraGraph {
     lateinit var agent: Agent; private set
     /** The owner's own Markdown files from a private repo (debug builds only; null in release). */
     var references: com.misura.phone.brain.References? = null; private set
+    /** Debug builds only, with [references]: the one notebook (its lock must be the only one); Home's Notes screens read and edit through it. */
+    var notebook: com.misura.phone.brain.Notebook? = null; private set
     /** The realtime voice's way to the agent (debug builds declare the service). */
     internal val voice = com.misura.phone.voice.live.VoiceWork(scope, { agent }, { sessions.load(it) }, { sessions.turns(it) },
         about = { voiceAbout() }, index = { references?.indexHead(com.misura.phone.voice.live.VOICE_INDEX_MAX) })
@@ -154,7 +156,8 @@ object MisuraGraph {
             targets = shortcutLauncher, ownerWords = { id -> com.misura.core.agent.ownerUtterances(sessions.turns(id)) }, installedApps = { apps })
         val gates = cardGates(calendar, routineTool, shortcutTool, useApp)
         // Debug builds only: the owner's notes and reference files, one shared notebook (its lock must be the only one).
-        val memory = references?.let { refs -> com.misura.phone.brain.Notebook(brainPrefs, System::currentTimeMillis) to refs }
+        notebook = references?.let { com.misura.phone.brain.Notebook(brainPrefs, System::currentTimeMillis) }
+        val memory = references?.let { refs -> notebook!! to refs }
         agent = Agent(sessions, ConfiguredBrain, listOf(com.misura.phone.notify.ReadNotifications(app), places, lookup, com.misura.phone.brain.Remember(brainPrefs)) + (memory?.let { (notebook, refs) -> listOf(com.misura.phone.brain.NoteTool(notebook), com.misura.phone.brain.RecallTool(notebook, refs)) } ?: emptyList()) + listOf(useApp, com.misura.phone.hands.OpenApp(app, { apps }) { bringParked(it) }, calendar, com.misura.phone.hands.Clock(app, useApp::beforeHiddenOpen), com.misura.phone.hands.Contacts(app), com.misura.core.agent.Directions({ url -> openDirections(app, url) }, guide = com.misura.phone.nav.Guides, times = com.misura.phone.brain.routedTravelTimes(app)), routineTool, shortcutTool), System::currentTimeMillis, scope, turnTimeoutMs = 300_000, callTimeoutMs = 60_000, // the call after a long app run carries its items and was timing out at 30 s on a slow evening
             turnContext = routes::capture,
             // Matching notes and reference excerpts, per model call; a refresh starts in the background when the last one is over 30 minutes old and the turn never waits for it.
