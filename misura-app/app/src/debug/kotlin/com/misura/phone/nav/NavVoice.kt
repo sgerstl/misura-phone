@@ -43,10 +43,13 @@ class NavVoice(private val app: Context) {
     init { CoroutineScope(SupervisorJob() + Dispatchers.IO).launch { for (l in lines) if (l.epoch == epoch && l.waiting == waiting) runCatching { speak(l.epoch, l.waiting, l.text, l.headphonesOnly, l.seq) }.onFailure { Log.i(TAG, "speak failed ${it.javaClass.simpleName}") } } }
 
     /** [headphonesOnly]: said in Misura's voice on connected headphones, else not at all (never the phone's speaker or its own voice). */
-    fun say(line: String, headphonesOnly: Boolean = false) {
+    fun say(line: String, headphonesOnly: Boolean = false) = synchronized(this) {
         // Only navigation lines count for [dropWaiting]; the end-of-conversation line is not a turn (Codex re-check 2).
-        val n = if (headphonesOnly) 0 else synchronized(this) { ++handed }
+        // Conflation covers the channel, not a line already waiting on synthesis. Retire that one too;
+        // playback checks only epoch, so a line that has started sounding still finishes.
+        val n = if (headphonesOnly) 0 else { waiting++; ++handed }
         lines.trySend(Line(epoch, waiting, line, headphonesOnly, n))
+        Unit
     }
     /** The last navigation line handed in, and the last one that started to sound: different = the newest was not heard yet. */
     private var handed = 0
