@@ -27,19 +27,20 @@ internal class VoiceWork(private val scope: CoroutineScope, private val agent: (
      */
     fun open(reply: (String, String) -> Unit, onStep: (String) -> Unit = {}): VoiceDesk {
         val prev = desk; prev?.close()
-        val resume = prev?.sessionId?.takeIf { now() - lastAt < RESUME_MS }
-        if (resume != null) onStep("carries on the last conversation")
+        // The last conversation was active until its last hand-over, answer or line said on either side: a brainstorm with no hand-over
+        // (no session yet) is a conversation too (Codex P2).
+        val active = prev != null && now() - maxOf(lastAt, prev.transcript.changedAt ?: Long.MIN_VALUE) < RESUME_MS
+        val resume = prev?.sessionId?.takeIf { active }
+        if (active) onStep("carries on the last conversation")
         // A memory that cannot be read leaves the voice without it, never without a conversation.
         instructions = voicePrompt(runCatching { about() }.getOrNull(), runCatching { index() }.getOrNull())
-        // Both sides of the talk, per session: only the carried-on session's is kept, so a click within RESUME_MS keeps it and a later one starts afresh.
-        transcripts = if (resume != null) mapOf(resume to prev.transcript) else emptyMap()
-        val transcript = transcripts[resume]?.also { it.carry() } ?: Transcript()
+        // Both sides of the talk, kept with the last conversation whether or not it has a session: a click within RESUME_MS carries it on.
+        val transcript = if (active) prev!!.transcript.also { it.carry() } else Transcript(now)
         return VoiceDesk(scope, { text, context -> agent().start(text, TurnOrigin.OWNER, DENIED, voice = true, context = context) },
             { id, text, context -> agent().followUp(id, text, deny = DENIED, voice = true, context = context) }, load,
             { com.misura.core.agent.ownerUtterances(turns(it)).lastOrNull() }, reply, onStep = { lastAt = now(); onStep(it) }, resume = resume,
             handedOver = if (resume != null) prev.ownWords else emptyList(), transcript = transcript).also { desk = it }
     }
-    @Volatile private var transcripts: Map<String, Transcript> = emptyMap()
 
     /** The Agent's onSettled with the voice joined to it. A throw on one side never keeps the other from hearing. */
     fun joined(others: (Session) -> Unit): (Session) -> Unit = { s -> runCatching { others(s) }; desk?.settled(s) }

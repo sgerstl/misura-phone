@@ -58,6 +58,7 @@ private val FINAL_VIEWS = VIEWS - DRAFT_MESSAGE
 const val STEER_NOTE = "(I said this while the step above was working. It took it into account from where it was; read its result with that in mind.)"
 const val SENT_NOTE = "(the app says this once the message went out)"
 /** Said when a search found sources but the model named none: an end, not a result (no result alert). */
+private val NOT_SAVED_PREFIX = Regex("^not saved:\\s*", RegexOption.IGNORE_CASE)
 const val OWNER_REFUSAL = "not done: the owner did not ask for a note change in their own words"
 const val NO_RESULT_LINE = "The search returned sources, but the answer did not identify which result to show."
 
@@ -526,6 +527,11 @@ class Agent(
             if (selected.isEmpty() && args.text("note") == null) return null
             return JsonObject((args - "replaces") + selected)
         }
+        // Changes the owner asked for ([Tool.ownerRequest]) that did not happen in this turn, by tool: the last such call's error, until a
+        // later call of that tool succeeds. The outcome decides what the turn says, never the model's words: "Noted" after a save that was
+        // refused or could not be sealed is replaced (Codex P1, Task 5). Typed and voice alike.
+        val unsaved = LinkedHashMap<String, String>()
+        fun notSaved() = unsaved.values.lastOrNull()?.let { "Not saved: " + it.replace(NOT_SAVED_PREFIX, "") }
         while (true) {
             if (finalReplyUsed) throw TooManySteps()
             val finishing = calls >= maxCalls
@@ -545,6 +551,10 @@ class Agent(
             if (reply is BrainReply.Calls) savePending(id, PendingCalls())
             if (reply is BrainReply.Text && sourcedThisTurn) {
                 val line = NO_RESULT_LINE
+                store.append(id, Turn("model", JsonObject(userText(line) + ("role" to JsonPrimitive("model")))))
+                setSay(id, Say.Answer(line)); idle(id); return
+            }
+            if (reply is BrainReply.Text) notSaved()?.let { line ->
                 store.append(id, Turn("model", JsonObject(userText(line) + ("role" to JsonPrimitive("model")))))
                 setSay(id, Say.Answer(line)); idle(id); return
             }
@@ -584,7 +594,8 @@ class Agent(
                             "show_places" -> view { val (p, line) = parseShowPlaces(c.args, facts.keys, facts.mapValues { it.value.label }); pending += { setPlaces(id, p, line) } }
                             "show_items" -> view { val (i, line) = parseShowItems(c.args, items); pending += { setItems(id, i, line) } }
                             "ask" -> view { val q = parseAsk(c.args); pending += { setSay(id, q) } }
-                            "answer" -> if (reply.calls.any { tools[it.name]?.handsOver == true }) error("not shown: answer on its own, once you see what was handed over; never say it is set") else {
+                            "answer" -> if (notSaved() != null) error("not shown: ${notSaved()}. Say plainly that it was not saved; never that it was.")
+                                else if (reply.calls.any { tools[it.name]?.handsOver == true }) error("not shown: answer on its own, once you see what was handed over; never say it is set") else {
                                 val records = if ("lookup_id" in c.args) sourcedLookups(store.turns(id)) else emptyMap()
                                 var sourced: Say.Answer? = null
                                 val accepted = view {
@@ -633,6 +644,10 @@ class Agent(
                                 ?.also { if (c.name == FIND_PLACES) facts.putAll(factsFromResult(it)); items.putAll(itemsFromResult(it)) }
                                 // A tool that stopped before something that commits asks through its own card and ends the turn.
                                 ?.also { r -> toolQuestion(r)?.let { q -> pending += { setSay(id, q) }; ended = true; asking = true } } ?: error("unknown tool ${c.name}")
+                        }
+                        tools[c.name]?.takeIf { it.ownerRequest && it.ownerAction(c.args) != null }?.let {
+                            unsaved.remove(c.name)
+                            (result["error"] as? JsonPrimitive)?.content?.let { e -> unsaved[c.name] = e }
                         }
                         withContext(NonCancellable) {
                             savePending(id, PendingCalls(index + 1, journal.outcomes + result))

@@ -135,6 +135,21 @@ class GeminiVoiceTest {
         (b != id) shouldBe true
         c.parse("""{"serverContent":{"interrupted":true}}""") shouldBe listOf(VoiceEvent.Said(b, "Second thought"), VoiceEvent.SpeechStarted, VoiceEvent.Interrupted)
     }
+    /** Codex P2: a cut turn keeps its id until its own end; words that come late update that same (talked-over) line, not the next turn's. */
+    @Test fun geminiLateWordsOfACutTurnStayWithIt() {
+        val a = (c.parse("""{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"data":"AQI="}}]},"outputTranscription":{"text":"old "}}}""").single() as VoiceEvent.Audio).itemId
+        c.parse("""{"serverContent":{"interrupted":true}}""") shouldBe listOf(VoiceEvent.Said(a, "old"), VoiceEvent.SpeechStarted, VoiceEvent.Interrupted)
+        c.parse("""{"serverContent":{"outputTranscription":{"text":"ending."}}}""").shouldBeEmpty()
+        c.parse("""{"serverContent":{"turnComplete":true}}""") shouldBe listOf(VoiceEvent.Said(a, "old ending."))
+        val b = (c.parse("""{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"data":"AQI="}}]},"outputTranscription":{"text":"New reply."}}}""").single() as VoiceEvent.Audio).itemId
+        (b != a) shouldBe true
+        c.parse("""{"serverContent":{"turnComplete":true}}""") shouldBe listOf(VoiceEvent.Said(b, "New reply."), VoiceEvent.SpeechStopped, VoiceEvent.SpeechDone) // the cut began the owner's speech
+    }
+    /** Codex P2: a carried-on transcript holds the last socket's ids; a new socket's first turn must not reuse them. */
+    @Test fun geminiIdsDifferAcrossSockets() {
+        fun first(v: GeminiVoice) = (v.parse("""{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"data":"AQI="}}]}}}""").single() as VoiceEvent.Audio).itemId
+        (first(GeminiVoice({ "t" }, "p")) != first(GeminiVoice({ "t" }, "p"))) shouldBe true
+    }
     @Test fun resultWaitsForSilenceOnTheServer() {
         val r = json(c.result("f1", "Rain").single()).obj("toolResponse")!!.arr("functionResponses")!!.single().jsonObject
         r.str("id") shouldBe "f1"; r.str("name") shouldBe "do_work"; r.obj("response")!!.str("result") shouldBe "Rain"; r.obj("response")!!.str("scheduling") shouldBe "WHEN_IDLE"

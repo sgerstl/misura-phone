@@ -1,0 +1,57 @@
+package com.misura.core.agent
+
+import io.kotest.matchers.shouldBe
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import org.junit.jupiter.api.Test
+
+/** Codex P1 (Task 5): after a change the owner asked for did not happen, the turn's answer says so; the model's "Noted" is never shown or spoken. */
+class NotSavedTest {
+    /** An owner-request tool whose changes fail while [fails] holds; reads ("find") always work. */
+    private class Keeper(var fails: List<Boolean>) : Tool {
+        override val spec = ToolSpec("keep", "test", JsonObject(emptyMap()))
+        override val ownerRequest = true
+        override fun ownerAction(args: JsonObject) = (args["action"] as? JsonPrimitive)?.content?.takeIf { it != "find" }
+        override suspend fun run(args: JsonObject): JsonObject {
+            if (ownerAction(args) == null) return buildJsonObject { put("error", "nothing found") }
+            val fail = fails.first(); fails = fails.drop(1)
+            return if (fail) buildJsonObject { put("error", "not saved: the note could not be stored securely; nothing changed") } else buildJsonObject { put("noted", "x") }
+        }
+        override fun label(args: JsonObject) = "Keeping"
+        override fun summary(result: JsonObject): String? = null
+    }
+    private fun add() = call("keep", buildJsonObject { put("action", "add") })
+    private val yes = call(OWNER_ASKED_TOOL, buildJsonObject { put("asked", true) })
+    private val no = call(OWNER_ASKED_TOOL, buildJsonObject { put("asked", false) })
+
+    @Test fun aFailedSaveReplacesTheAnswer() = runTest {
+        val store = InMemorySessionStore()
+        val agent = Agent(store, ScriptedBrain(add(), yes, text("Noted.")), listOf(Keeper(listOf(true))), { 0 }, this)
+        val id = agent.start("note this", TurnOrigin.OWNER); advanceUntilIdle()
+        store.load(id)!!.say shouldBe Say.Answer("Not saved: the note could not be stored securely; nothing changed")
+        thread(store.turns(id)).single().answer shouldBe "Not saved: the note could not be stored securely; nothing changed"
+    }
+    @Test fun aRefusedChangeReplacesTheAnswer() = runTest {
+        val store = InMemorySessionStore()
+        val agent = Agent(store, ScriptedBrain(add(), no, text("Noted.")), listOf(Keeper(emptyList())), { 0 }, this)
+        val id = agent.start("note this", TurnOrigin.OWNER); advanceUntilIdle()
+        store.load(id)!!.say shouldBe Say.Answer("Not saved: $OWNER_REFUSAL")
+    }
+    @Test fun anAnswerCallAfterAFailedSaveIsNotShown() = runTest {
+        val store = InMemorySessionStore()
+        val agent = Agent(store, ScriptedBrain(add(), yes, call("answer", buildJsonObject { put("line", "Noted.") }), text("Noted, really.")), listOf(Keeper(listOf(true))), { 0 }, this)
+        val id = agent.start("note this", TurnOrigin.OWNER); advanceUntilIdle()
+        (store.load(id)!!.say as Say.Answer).line.startsWith("Not saved: ") shouldBe true
+        thread(store.turns(id)).single().answer!!.startsWith("Not saved: ") shouldBe true
+    }
+    @Test fun aLaterSuccessAndAFailedReadLeaveTheAnswerAlone() = runTest {
+        val store = InMemorySessionStore()
+        val agent = Agent(store, ScriptedBrain(add(), yes, add(), call("keep", buildJsonObject { put("action", "find") }), text("Noted.")), listOf(Keeper(listOf(true, false))), { 0 }, this)
+        val id = agent.start("note this", TurnOrigin.OWNER); advanceUntilIdle()
+        store.load(id)!!.say shouldBe Say.Answer("Noted.")
+    }
+}

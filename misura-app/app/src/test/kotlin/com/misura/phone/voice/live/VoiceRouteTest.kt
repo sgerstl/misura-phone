@@ -17,6 +17,7 @@ import org.junit.Test
 /** The whole road: a provider's messages, the link, the desk, the wiring MisuraGraph uses, a real Agent with a tool, and the message that goes back. */
 @OptIn(ExperimentalCoroutinesApi::class)
 class VoiceRouteTest {
+    private val RESUME_SOON = 2 * 60_000L
     private class Mem : SessionStore {
         val s = LinkedHashMap<String, Session>(); val t = HashMap<String, MutableList<Turn>>()
         override suspend fun load(id: String) = s[id]
@@ -106,6 +107,21 @@ class VoiceRouteTest {
         r.seen.last { it.role == "user" }.content.toString() shouldNotContain "rooftop" // a later click starts afresh, transcript and all
         r.link.close(); advanceUntilIdle()
     }
+    /** Codex P2: a brainstorm with no hand-over (no session yet) still carries to the next click within RESUME_MS of its last line. */
+    @Test fun aBrainstormWithoutAHandOverCarriesToTheNextClick() = runTest {
+        val r = Rig(this, says("Noted."), says("Hello."))
+        r.said("o1", "A rooftop garden could work."); r.heard("tell me more about that"); r.said("o2", "Plants on the roof, a bench."); r.clock += 14 * 60_000 // the brainstorm began over 15 minutes before the click; its last line did not
+        r.said("o3", "And shade sails."); advanceUntilIdle()
+        r.link.failed("audio taken by another app"); r.clock += RESUME_SOON
+        r.link = r.connect(); r.heard("note that idea"); r.call("c1"); advanceUntilIdle()
+        r.seen.last { it.role == "user" }.content.toString() shouldContain "Misura: A rooftop garden could work."
+        r.store.s.size shouldBe 1
+        r.link.close(); advanceUntilIdle()
+        r.clock += VoiceWork.RESUME_MS + 1
+        r.link = r.connect(); r.heard("hi"); r.call("c2"); advanceUntilIdle()
+        r.seen.last { it.role == "user" }.content.toString() shouldNotContain "rooftop"
+        r.link.close(); advanceUntilIdle()
+    }
     @Test fun aCarriedOnSessionDeletedMeanwhileStartsAfresh() = runTest {
         // Codex review (2 Dec): the owner cleared it on the phone; the next click must not follow it into nothing.
         val r = Rig(this, says("Navigating."), says("Hello again."))
@@ -162,15 +178,21 @@ class VoiceNoteRouteTest {
     private fun model(p: JsonObjectBuilder.() -> Unit) = buildJsonObject { put("role", "model"); putJsonArray("parts") { addJsonObject(p) } }
     private fun calls(n: String, args: JsonObject): BrainReply = BrainReply.Calls(model { putJsonObject("functionCall") { put("name", n); put("args", args) } }, listOf(ToolCall(null, n, args)))
 
-    @Test fun aNoteOfTheVoicesIdeaIsSavedAsVoiceAndSpoken() = runTest {
+    private class Route(val notebook: com.misura.phone.brain.Notebook, val sent: List<String>, val asked: List<Turn>) {
+        val spoken get() = sent.filter { "function_call_output" in it }.map { Json.parseToJsonElement(it).jsonObject["item"]!!.jsonObject["output"]!!.jsonPrimitive.content }
+    }
+    private fun notebook(broken: Boolean = false): com.misura.phone.brain.Notebook {
         val key = javax.crypto.KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
         val prefs = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>().getSharedPreferences("voice-note-${System.nanoTime()}", android.content.Context.MODE_PRIVATE)
-        val notebook = com.misura.phone.brain.Notebook(prefs, { 1_000_000L }, com.misura.phone.store.StorageCipher({ key }, { }))
+        return com.misura.phone.brain.Notebook(prefs, { 1_000_000L }, com.misura.phone.store.StorageCipher({ if (broken) throw IllegalStateException() else key }, { }))
+    }
+    /** One call: the voice brainstorms, the owner says "make a note of that idea", and the model claims "Noted" whatever happened. */
+    private suspend fun kotlinx.coroutines.test.TestScope.route(notebook: com.misura.phone.brain.Notebook, ownerAsked: Boolean = true): Route {
         val store = Mem(); val sent = mutableListOf<String>(); var asked = emptyList<Turn>()
         val brain = object : Brain {
             override suspend fun next(system: String, turns: List<Turn>, tools: List<ToolSpec>): BrainReply {
                 // The isolated owner-ask check sees only the owner's words: never the transcript.
-                if (tools.singleOrNull()?.name == OWNER_ASKED_TOOL) { asked = turns; return calls(OWNER_ASKED_TOOL, buildJsonObject { put("asked", true) }) }
+                if (tools.singleOrNull()?.name == OWNER_ASKED_TOOL) { asked = turns; return calls(OWNER_ASKED_TOOL, buildJsonObject { put("asked", ownerAsked) }) }
                 val last = turns.last().content["parts"]!!.jsonArray
                 if (last.any { it.jsonObject.containsKey("functionResponse") }) return BrainReply.Text(model { put("text", "Noted: A rooftop garden for the office.") }, "Noted: A rooftop garden for the office.")
                 // The model takes the idea from the voice's own line in the background part.
@@ -185,17 +207,32 @@ class VoiceNoteRouteTest {
         // As MisuraGraph builds it: the codec reads the instructions VoiceWork made when the conversation opened.
         val link = VoiceLink(OpenAiVoice("k", instructions = { work.instructions }), object : VoiceOut { override fun play(itemId: String, pcm: ByteArray) = Unit; override fun interrupt() = emptyMap<String, Long>() }, { reply -> work.open(reply) }, { })
         link.opened(object : VoiceSocket { override fun send(text: String): Boolean { sent += text; return true }; override fun close() = Unit })
-        sent.first() shouldContain "Works on a garden app."; sent.first() shouldContain "MEMORY head"
         link.message("""{"type":"response.output_audio_transcript.done","item_id":"o1","transcript":"A rooftop garden for the office could calm things down."}""")
         link.message("""{"type":"input_audio_buffer.committed","item_id":"i1"}""")
         link.message("""{"type":"conversation.item.input_audio_transcription.completed","item_id":"i1","transcript":"make a note of that idea"}""")
         link.message("""{"type":"response.done","response":{"status":"completed","output":[{"type":"function_call","name":"do_work","call_id":"c1","arguments":"{}"}]}}""")
         advanceUntilIdle()
-        val note = notebook.all()!!.single()
-        note.text shouldBe "A rooftop garden for the office."; note.origin shouldBe "voice"
-        asked.toString() shouldNotContain "rooftop"
-        val out = sent.filter { "function_call_output" in it }.map { Json.parseToJsonElement(it).jsonObject["item"]!!.jsonObject["output"]!!.jsonPrimitive.content }
-        out shouldBe listOf("Noted: A rooftop garden for the office.")
         link.close(); advanceUntilIdle()
+        return Route(notebook, sent, asked)
+    }
+
+    @Test fun aNoteOfTheVoicesIdeaIsSavedAsVoiceAndSpoken() = runTest {
+        val r = route(notebook())
+        r.sent.first() shouldContain "Works on a garden app."; r.sent.first() shouldContain "MEMORY head"
+        val note = r.notebook.all()!!.single()
+        note.text shouldBe "A rooftop garden for the office."; note.origin shouldBe "voice"
+        r.asked.toString() shouldNotContain "rooftop"
+        r.spoken shouldBe listOf("Noted: A rooftop garden for the office.")
+    }
+    /** Codex P1: the outcome decides what is said, not the model's words. A save that could not be sealed is never spoken as "Noted". */
+    @Test fun aFailedSaveIsSpokenAsNotSaved() = runTest {
+        val r = route(notebook(broken = true))
+        r.notebook.all()!!.isEmpty() shouldBe true
+        r.spoken.single().startsWith("Not saved") shouldBe true; r.spoken.single() shouldNotContain "Noted"
+    }
+    @Test fun aSaveRefusedByTheOwnerCheckIsSpokenAsNotSaved() = runTest {
+        val r = route(notebook(), ownerAsked = false)
+        r.notebook.all()!!.isEmpty() shouldBe true
+        r.spoken.single().startsWith("Not saved") shouldBe true; r.spoken.single() shouldNotContain "Noted"
     }
 }
