@@ -62,7 +62,8 @@ class HomeNotesTest {
         restoration.setContent { HomeScreen(agent, store, null, null, notebook = notebook, referenceStatus = { RefStatus(2, System.currentTimeMillis() - 3_600_000L * 3, null) }) }
         rule.onNodeWithText("Notes ›").performClick()
         waitFor("Walk idea")
-        rule.onNodeWithText("References: 2 files, updated 3 h ago").assertExists()
+        // The status is read when the screen opens, a moment after Home's clock last ticked (once a second since 2 Dec): the age settles on the next tick.
+        waitFor("References: 2 files, updated 3 h ago")
         rule.onNodeWithText("Walk idea").performClick()
         waitFor("Save")
         restoration.emulateSavedInstanceStateRestore()   // Home's saved nav state brings the open note back

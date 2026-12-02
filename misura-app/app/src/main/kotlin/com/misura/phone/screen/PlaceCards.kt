@@ -220,7 +220,9 @@ private fun Attribution(authors: List<Pair<String, String?>>, modifier: Modifier
 
 /** One place, full card under the nav line: bigger mosaic, title + rating, kind · price, hours today (week on tap), Directions. */
 @Composable
-fun PlaceDetail(p: PlaceFact, photos: PhotoLoader?, modifier: Modifier = Modifier) {
+fun PlaceDetail(p: PlaceFact, photos: PhotoLoader?, modifier: Modifier = Modifier,
+    /** Today, from the screen's clock: a detail left open past midnight moves on to the new day's hours without a new read. */
+    today: LocalDate = LocalDate.now()) {
     val ctx = LocalContext.current
     var week by remember { mutableStateOf(false) }
     Column(modifier.fillMaxWidth().background(M.surface, RoundedCornerShape(LocalRadii.current.card)).padding(M.p), verticalArrangement = Arrangement.spacedBy(M.p)) {
@@ -228,16 +230,15 @@ fun PlaceDetail(p: PlaceFact, photos: PhotoLoader?, modifier: Modifier = Modifie
         Column(Modifier.padding(horizontal = 6.u), verticalArrangement = Arrangement.spacedBy(4.u)) {
             Text(p.label, style = T.who)
             // Today's hours come from the week; find_places' "hours" may be for the searched day, so it never says "today".
-            val today = LocalDate.now().dayOfWeek.getDisplayName(TextStyle.FULL, Locale.ENGLISH)
-            val todayHours = p.week.firstOrNull { it.startsWith("$today:", ignoreCase = true) }?.substringAfter(":")?.trim()
+            val dayName = today.dayOfWeek.getDisplayName(TextStyle.FULL, Locale.ENGLISH)
+            val todayHours = p.week.firstOrNull { it.startsWith("$dayName:", ignoreCase = true) }?.substringAfter(":")?.trim()
             FactsRow(p, listOfNotNull(facts(p), todayHours?.let { "open today $it" }).joinToString(" · ").ifEmpty { null })
             p.why?.let { Why(it) }
             if (p.week.isNotEmpty()) {
                 Text(if (week) "Hours this week ▴" else "Hours this week ▾", style = T.src.copy(color = M.text),
                     modifier = Modifier.heightIn(min = 48.dp).clickable(role = Role.Button) { week = !week }.padding(vertical = 8.u))
                 if (week) {
-                    val today = LocalDate.now().dayOfWeek.getDisplayName(TextStyle.FULL, Locale.ENGLISH)
-                    p.week.forEach { d -> Text(d, style = if (d.startsWith(today)) T.msg else T.msg.copy(color = M.text2)) }
+                    p.week.forEach { d -> Text(d, style = if (d.startsWith(dayName)) T.msg else T.msg.copy(color = M.text2)) }
                 }
             }
         }

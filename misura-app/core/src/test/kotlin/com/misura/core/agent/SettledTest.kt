@@ -65,6 +65,16 @@ class SettledTest {
         r.store.load(id)!!.say shouldBe Say.Approve("task-2", "Guest", "Testchat")
     }
 
+    // Home no longer polls in the background (2 Dec), so the controller's confirmation must reach as far back as Home looked (200).
+    @Test fun aConfirmedSendCarriesOnAListBehindMoreThan50NewerTasks() = runTest {
+        val brain = ScriptedBrain(Calls(listOf(draft("NeighborB", more = true))), Calls(listOf(draft("Guest"))))
+        val r = run(brain)
+        val id = r.agent.start("say hi to NeighborB, then Guest", TurnOrigin.OWNER); advanceUntilIdle()
+        repeat(60) { r.store.save(Session("newer-$it", SessionStatus.IDLE, 0, 1_000L + it, say = Say.Answer("done"))) }
+        r.agent.taskSent("task-1"); advanceUntilIdle()
+        r.store.load(id)!!.say shouldBe Say.Approve("task-2", "Guest", "Testchat")
+    }
+
     @Test fun anUnknownTaskIsNeverAllSent() = runTest {
         val r = run(ScriptedBrain(Calls(listOf(draft("NeighborB")))))
         r.agent.start("say hi to NeighborB", TurnOrigin.OWNER); advanceUntilIdle()

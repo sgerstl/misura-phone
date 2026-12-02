@@ -56,6 +56,8 @@ private val VIEWS = setOf("show_places", "show_items", "ask", "answer", DRAFT_ME
 private val FINAL_VIEWS = VIEWS - DRAFT_MESSAGE
 /** Follows words the user said while a step was working. The step saw them as they came; this tells the model so. */
 const val STEER_NOTE = "(I said this while the step above was working. It took it into account from where it was; read its result with that in mind.)"
+/** How many recent tasks a confirmed send is looked for in (Home looks as far). */
+const val CONFIRM_LOOKBACK = 200
 const val SENT_NOTE = "(the app says this once the message went out)"
 /** Said when a search found sources but the model named none: an end, not a result (no result alert). */
 /** In a view call's response: the line the app showed instead of the model's ([Agent] after a change that did not happen). */
@@ -272,8 +274,9 @@ class Agent(
     /** A send was confirmed. If its draft is on a card with more to do, that task carries on (from wherever the user is). */
     /** [isSent] = whether another message on the same card went out too: a card with several carries on only once all of them did. */
     suspend fun taskSent(taskId: String, isSent: suspend (String) -> Boolean = { it == taskId }) {
-        // ponytail: looks through the latest 50 tasks; a list older than that waits until it is opened (the screen checks too).
-        val s = store.recent(50).firstOrNull { (it.say as? Say.Approve)?.let { a -> taskId in a.all } == true } ?: return
+        // ponytail: looks through the latest 200 tasks, as far back as Home looks; a list older than that waits until it is opened.
+        // Home only checks while it is in front (2 Dec), so this confirmation is what carries a list on in the background.
+        val s = store.recent(CONFIRM_LOOKBACK).firstOrNull { (it.say as? Say.Approve)?.let { a -> taskId in a.all } == true } ?: return
         val a = s.say as Say.Approve
         if (!a.all.all { it == taskId || isSent(it) }) return
         // A finished card: the whole job is done, unless the user dismissed it or new work is running on it.
