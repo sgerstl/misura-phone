@@ -64,8 +64,17 @@ class StorageCipher(
     companion object {
         const val PREFIX = "misura:enc:v1:"
         private const val FAMILY = "misura:enc:"
-        val shared = StorageCipher()
+        val shared = StorageCipher(CachedKey(::storageKey))
     }
+}
+
+/**
+ * Keeps the key handle after the first successful lookup so each read does not re-open the Keystore.
+ * A failure is never cached (a temporary Keystore error is retried next call); the Cipher stays per operation.
+ */
+class CachedKey(private val load: () -> SecretKey) : () -> SecretKey {
+    @Volatile private var cached: SecretKey? = null
+    override fun invoke(): SecretKey = cached ?: synchronized(this) { cached ?: load().also { cached = it } }
 }
 
 /** Debug measurement only (2 Dec speed work): time spent fetching the key vs running the cipher on reads. */
@@ -77,7 +86,7 @@ object CipherTiming {
 
 private fun ByteArray.startsWith(prefix: ByteArray) = size >= prefix.size && prefix.indices.all { this[it] == prefix[it] }
 
-@Synchronized private fun storageKey(): SecretKey {
+@Synchronized internal fun storageKey(): SecretKey {
     val alias = "misura.storage.v1"
     val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
     // Never replace an existing alias: doing so would strand previously encrypted data.

@@ -114,6 +114,22 @@ class RoomSessionStore(private val db: MisuraDb, private val itemDir: java.io.Fi
         found
     }
     override suspend fun turns(id: String) = withContext(Dispatchers.IO) { dao.turnsOf(id).mapNotNull { cipher.unpack<Turn>(it.json) } }
+    // Same order and same predicate as turns(id), but small pages decrypted one at a time: Home only needs the first line, not the whole history.
+    override suspend fun firstText(id: String): String? = withContext(Dispatchers.IO) {
+        var after = 0L
+        var found: String? = null
+        var more = true
+        while (more && found == null) {
+            val page = dao.turnsAfter(id, after, 8)
+            for (row in page) {
+                val turn = cipher.unpack<Turn>(row.json) ?: continue
+                if (com.misura.core.agent.isFirstText(turn)) { found = com.misura.core.agent.turnTexts(turn).first(); break }
+            }
+            more = page.size == 8
+            if (more) after = page.last().rowId
+        }
+        found
+    }
     override suspend fun append(id: String, t: Turn) = withContext(Dispatchers.IO) { dao.insertTurn(TurnRow(sessionId = id, json = cipher.pack(t))) }
     override suspend fun delete(id: String) = withContext(Dispatchers.IO) {
         val root = itemDir?.canonicalFile

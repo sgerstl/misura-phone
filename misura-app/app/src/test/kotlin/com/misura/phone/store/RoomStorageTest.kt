@@ -340,4 +340,31 @@ class RoomStorageTest {
             } finally { db.close() }
         } finally { helper.close(); ctx.deleteDatabase(name) }
     }
+
+    @Test fun firstTextSkipsUnreadableAndNonTextTurnsLikeReadingEverything() = runBlocking {
+        val db = Room.inMemoryDatabaseBuilder(ctx, MisuraDb::class.java).build()
+        var keyCalls = 0
+        val tracked = StorageCipher({ keyCalls++; key }, { })
+        val sessions = RoomSessionStore(db, cipher = tracked)
+        fun turn(role: String, vararg parts: String) = Turn(role, buildJsonObject {
+            put("parts", kotlinx.serialization.json.JsonArray(parts.map { buildJsonObject { put("text", it) } }))
+        })
+        val photoOnly = Turn("user", buildJsonObject { put("parts", kotlinx.serialization.json.JsonArray(listOf(buildJsonObject { put("inline", "x") }))) })
+        db.dao().insertTurn(TurnRow(sessionId = "s", json = StorageCipher.PREFIX + "bm90LXJlYWRhYmxl")) // unreadable
+        sessions.append("s", turn("model", "model words"))
+        sessions.append("s", photoOnly)
+        sessions.append("s", turn("user", "first words", "second part"))
+        sessions.append("s", turn("user", "later words"))
+        sessions.append("s", turn("user", "latest words"))
+        assertEquals("first words", com.misura.core.agent.firstText(sessions.turns("s")))
+        keyCalls = 0
+        assertEquals("first words", sessions.firstText("s"))
+        assertTrue("decrypted the rest of the history: $keyCalls", keyCalls <= 4)
+        assertNull(sessions.firstText("none"))
+        repeat(20) { sessions.append("p", turn("model", "m$it")) }
+        assertNull(sessions.firstText("p"))
+        sessions.append("p", turn("user", "past the first page"))
+        assertEquals("past the first page", sessions.firstText("p"))
+        db.close()
+    }
 }

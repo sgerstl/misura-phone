@@ -320,7 +320,7 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
                     val sent = (s.steps.mapNotNull { it.taskId } + listOfNotNull((s.say as? Say.Approve)?.taskId)).toSet().filter { sends?.tasks?.load(it)?.state in SENT }.toSet()
                     turnReads++
                     val t0 = android.os.SystemClock.uptimeMillis()
-                    val asked = firstText(sessions.turns(s.id)) ?: "Earlier task"
+                    val asked = sessions.firstText(s.id) ?: "Earlier task"
                     turnMs += android.os.SystemClock.uptimeMillis() - t0
                     Row(s.id, homeLine(s, asked, stale = now - s.createdAt > PLACES_MAX_AGE_MS, sent = sent), kind, com.misura.core.agent.homeName(s, asked), com.misura.core.agent.onHome(s, now, kind))
                 }
@@ -994,6 +994,6 @@ internal fun TaskLine(text: String, says: String = text, sign: (@Composable () -
 }
 
 private fun texts(t: Turn) = (t.content["parts"] as? JsonArray).orEmpty().mapNotNull { ((it as? JsonObject)?.get("text") as? JsonPrimitive)?.content }
-private fun firstText(turns: List<Turn>) = turns.firstOrNull { it.role == "user" && texts(it).isNotEmpty() }?.let { texts(it).first() }
+private fun firstText(turns: List<Turn>) = com.misura.core.agent.firstText(turns)
 /** The last thing you said. A tap on a card's choice isn't speech, so the echo stays on your own words. */
 private fun lastText(turns: List<Turn>) = turns.lastOrNull { it.role == "user" && texts(it).let { t -> t.isNotEmpty() && com.misura.core.agent.PICK_NOTE !in t && com.misura.core.agent.SENT_NOTE !in t } }?.let { texts(it).first() }

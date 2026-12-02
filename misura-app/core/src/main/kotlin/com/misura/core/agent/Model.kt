@@ -137,4 +137,15 @@ interface SessionStore {
     suspend fun append(id: String, t: Turn)
     suspend fun delete(id: String)
     suspend fun recent(limit: Int): List<Session>
+    /** The task's first line: the first readable user turn with text. Stores may read less than the whole history to find it. */
+    suspend fun firstText(id: String): String? = firstText(turns(id))
 }
+
+/** The text parts of a turn. */
+fun turnTexts(t: Turn): List<String> = (t.content["parts"] as? kotlinx.serialization.json.JsonArray).orEmpty().mapNotNull { ((it as? JsonObject)?.get("text") as? JsonPrimitive)?.content }
+
+/** The first thing you said: the first user turn that has text. */
+fun firstText(turns: List<Turn>): String? = turns.firstOrNull { isFirstText(it) }?.let { turnTexts(it).first() }
+
+/** The one predicate every first-line lookup uses (the in-memory list and the store that reads turn by turn). */
+fun isFirstText(t: Turn): Boolean = t.role == "user" && turnTexts(t).isNotEmpty()
