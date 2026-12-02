@@ -48,6 +48,10 @@ class VoiceDesk(
     private val holdMs: Long = 3_000,
     /** Counts and states only, never words. */
     private val onStep: (String) -> Unit = {},
+    /** A session to carry on instead of opening one: the owner clicked again soon after the last conversation. */
+    resume: String? = null,
+    /** What the last conversation handed over in [resume]: a turn still running with its words is still this conversation's (Codex P2). */
+    handedOver: List<String> = emptyList(),
 ) {
     @Volatile private var closed = false
     /** Everything runs one at a time in the order it came: a tool call must never overtake the words it is about. */
@@ -55,7 +59,9 @@ class VoiceDesk(
     init { scope.launch { for (w in work) if (!closed) w() } }
     private val heard = LinkedHashMap<String, StringBuilder>()
     private val open = mutableSetOf<String>()
-    private var session: String? = null
+    private var session: String? = resume
+    /** The session this conversation speaks to, once there is one. */
+    val sessionId: String? get() = session
     @Volatile private var waiting: String? = null
     val busy get() = waiting != null
     private var jobs = 0
@@ -63,7 +69,9 @@ class VoiceDesk(
     /** The owner just stopped: what they said may be a correction on its way, so a result waits until the voice has dealt with it. */
     private var settling = false
     private var speech = 0
-    private val ours = mutableListOf<String>()
+    private val ours = handedOver.toMutableList()
+    /** What this conversation handed over, for the next one if it carries the session on. */
+    val ownWords: List<String> get() = ours.toList()
     /** Pieces that went over before their item was complete: what still comes for that item must not go over twice. */
     private val sent = HashMap<String, String>()
 
@@ -123,8 +131,11 @@ class VoiceDesk(
         if (text.isEmpty()) { onStep("hand-over without words"); if (waiting == call) waiting = null; reply(call, NO_WORDS); return }
         onStep("hand-over (${text.length} chars)")
         ours += text
-        val id = session
         try {
+            // A carried-on session deleted meanwhile (cleared on the phone) is not followed into nothing: start afresh (Codex P2).
+            // Inside the try: a store that fails here answers FAILED like any other hand-over failure (Codex re-check).
+            val id = session?.takeIf { load(it) != null }
+            if (id == null) session = null
             if (id == null) { jobs++; try { session = start(text) } finally { jobs-- } ; look() }
             else { val job = followUp(id, text); jobs++; scope.launch { job.join(); work.trySend { jobs--; look() } } }
         } catch (e: kotlinx.coroutines.CancellationException) { throw e }
@@ -138,7 +149,8 @@ class VoiceDesk(
     private suspend fun look() {
         val call = waiting ?: return
         if (held != null || jobs > 0 || talking || settling) return
-        val s = load(session ?: return) ?: return
+        // Deleted while its turn ran: the call still gets an answer instead of waiting for good (Codex re-check).
+        val s = load(session ?: return) ?: run { waiting = null; onStep("session gone"); reply(call, FAILED); return }
         if (s.status == SessionStatus.THINKING) return
         // The owner went on from the phone in this session: that answer is theirs there, not this call's.
         val text = if (latestWords(s.id)?.let { !isOurs(it.trim()) } == true) TAKEN_OVER else spoken(s)

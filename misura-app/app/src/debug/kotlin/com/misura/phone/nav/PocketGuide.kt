@@ -13,6 +13,7 @@ import com.google.android.libraries.navigation.RoutingOptions
 import com.google.android.libraries.navigation.Waypoint
 import com.misura.core.agent.Guide
 import com.misura.core.agent.GuideStart
+import com.misura.core.agent.NextStep
 import com.misura.core.agent.PlaceFact
 import com.misura.core.agent.TurnNarrator
 import com.misura.core.agent.spokenDistance
@@ -44,10 +45,13 @@ class PocketGuide(private val app: Application) : Guide {
     fun onNavInfo(info: com.google.android.libraries.mapsplatform.turnbyturn.model.NavInfo) {
         last = info
         if (info.navState != com.google.android.libraries.mapsplatform.turnbyturn.model.NavState.ENROUTE) return
-        // A new route may reuse step numbers: its turns are new, so the narrator starts over (Codex P2).
-        if (info.routeChanged && going != null) { voice.clear(); narrator = TurnNarrator.forMode(mode) }
+        // A new route may reuse step numbers: its turns are new (Codex P2). What waits to be said is dropped; what plays is not cut, and a
+        // new route that goes on the same way is not said again (2 Dec walk: a reroute seconds after the start cut the first line off).
+        if (info.routeChanged && going != null) narrator?.reroute(lastUnheard = voice.dropWaiting())
         val step = info.currentStep ?: return
-        narrator?.next(step.stepNumber ?: return, step.fullInstructionText.orEmpty(), info.distanceToCurrentStepMeters)?.let { voice.say(it) }
+        val after = info.remainingSteps?.firstOrNull { it.stepNumber != step.stepNumber }?.let { s -> s.stepNumber?.let { NextStep(it, s.fullInstructionText.orEmpty(), s.distanceFromPrevStepMeters) } }
+        narrator?.next(step.stepNumber ?: return, step.fullInstructionText.orEmpty(), info.distanceToCurrentStepMeters,
+            depart = step.maneuver == com.google.android.libraries.mapsplatform.turnbyturn.model.Maneuver.DEPART, road = step.fullRoadName, after = after)?.let { voice.say(it) }
     }
 
     private fun end() {
@@ -122,6 +126,9 @@ class PocketGuide(private val app: Application) : Guide {
 
     /** Debug: one line in the navigation voice. */
     fun say(line: String) = voice.say(line)
+
+    /** One line on the headphones only (never the phone's speaker), ducking whatever plays there. */
+    fun sayOnHeadphones(line: String) = voice.say(line, headphonesOnly = true)
 
     /** Debug: puts the SDK's own position at [lat],[lng] (emulator), returning why not when there is no Navigator. */
     suspend fun simulateAt(lat: Double, lng: Double): String? = withContext(Dispatchers.Main) {

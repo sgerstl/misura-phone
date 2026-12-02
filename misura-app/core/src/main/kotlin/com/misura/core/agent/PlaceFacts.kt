@@ -51,3 +51,21 @@ fun PlaceFact.stale() = PlaceFact(id, label, why)
 
 private fun JsonObject.str(k: String) = (this[k] as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.isNotBlank() }
 private fun JsonObject.num(k: String) = (this[k] as? JsonPrimitive)?.doubleOrNull
+
+/**
+ * A turn as the model reads it: find_places results lose their photo references. Only the cards need them, and they read the stored
+ * history ([placeFacts]); for the model they were long ids that cost tokens on every later call (2 Dec walk: two searches, 9k → 31k).
+ */
+fun withoutPhotos(t: Turn): Turn {
+    val parts = t.content["parts"] as? JsonArray ?: return t
+    if (parts.none { ((it as? JsonObject)?.get("functionResponse") as? JsonObject)?.get("name")?.let { n -> (n as? JsonPrimitive)?.content == FIND_PLACES } == true }) return t
+    val trimmed = JsonArray(parts.map { p ->
+        val fr = (p as? JsonObject)?.get("functionResponse") as? JsonObject
+        val res = fr?.get("response") as? JsonObject
+        val list = res?.get("places") as? JsonArray
+        if (fr == null || (fr["name"] as? JsonPrimitive)?.content != FIND_PLACES || list == null) p
+        else JsonObject(p + ("functionResponse" to JsonObject(fr + ("response" to JsonObject(res + ("places" to JsonArray(list.map { e -> (e as? JsonObject)?.let { JsonObject(it - "photos") } ?: e })))))))
+    })
+    return t.copy(content = JsonObject(t.content + ("parts" to trimmed)))
+}
+
