@@ -134,7 +134,7 @@ class NavVoice(private val app: Context) {
     private suspend fun phoneVoice(e: Int, w: Int, line: String, seq: Int) {
         val engine = engine() ?: return
         if (e != epoch || w != waiting) return // stopped or rerouted while the engine was starting (Codex P1, re-check)
-        sounding(seq) // ponytail: the phone's own voice queues inside the engine; a reroute before it starts still says it (no OpenAI key only)
+        sounding(seq) // ponytail: the phone's own voice queues inside the engine; a reroute before it starts still says it (no OpenAI key, or its speech failed for that line)
         val done = kotlinx.coroutines.CompletableDeferred<Unit>()
         engine.setOnUtteranceProgressListener(object : android.speech.tts.UtteranceProgressListener() {
             override fun onStart(id: String?) {}
