@@ -51,7 +51,8 @@ class RoomStorageTest {
         val db = Room.inMemoryDatabaseBuilder(ctx, MisuraDb::class.java).build()
         val keyThreads = java.util.concurrent.ConcurrentLinkedQueue<Thread>()
         val tracked = StorageCipher({ keyThreads.add(Thread.currentThread()); key }, {})
-        val sessions = RoomSessionStore(db, cipher = tracked)
+        // Memo off: this test is about where decrypting runs, so every read must decrypt.
+        val sessions = RoomSessionStore(db, cipher = tracked, memoEntries = 0)
         val tasks = RoomTaskStore(db, tracked)
         val inbox = RoomInboxStore(db, tracked) { now }
         val task = Task("t", "message", TaskState.OUTCOME_UNKNOWN, Payload(mapOf("content" to "fixture")), emptyList(), now, null)
@@ -365,6 +366,74 @@ class RoomStorageTest {
         assertNull(sessions.firstText("p"))
         sessions.append("p", turn("user", "past the first page"))
         assertEquals("past the first page", sessions.firstText("p"))
+        db.close()
+    }
+
+    private fun sess(id: String, rev: Int = 0) = Session(id, SessionStatus.IDLE, rev, 1000L + id.hashCode() % 100)
+    private fun textTurn(t: String) = Turn("user", buildJsonObject { put("parts", kotlinx.serialization.json.JsonArray(listOf(buildJsonObject { put("text", t) }))) })
+
+    @Test fun repeatedReadsDecryptEachUnchangedRowOnce() = runBlocking {
+        val db = Room.inMemoryDatabaseBuilder(ctx, MisuraDb::class.java).build()
+        var calls = 0
+        val store = RoomSessionStore(db, cipher = StorageCipher({ calls++; key }, { }))
+        listOf("a", "b", "c").forEach { store.save(sess(it)); store.append(it, textTurn("hi $it")) }
+        calls = 0
+        assertEquals(3, store.recent(10).size); assertEquals(3, calls)
+        assertEquals(3, store.recent(10).size); assertEquals(3, calls)
+        assertEquals(1, store.turns("a").size); assertEquals(4, calls)
+        assertEquals(1, store.turns("a").size); assertEquals(4, calls)
+        assertEquals("hi a", store.firstText("a")); assertEquals(4, calls)
+        assertNotNull(store.load("b")); assertEquals(4, calls)
+        db.close()
+    }
+
+    @Test fun aChangedRowIsDecodedFresh() = runBlocking {
+        val db = Room.inMemoryDatabaseBuilder(ctx, MisuraDb::class.java).build()
+        val store = RoomSessionStore(db, cipher = cipher)
+        store.save(sess("a", 1)); assertEquals(1, store.recent(5).single().revision)
+        store.save(sess("a", 2)); assertEquals(2, store.recent(5).single().revision)
+        db.close()
+    }
+
+    @Test fun aRowThatFailedToDecryptIsRetriedNotCached() = runBlocking {
+        val db = Room.inMemoryDatabaseBuilder(ctx, MisuraDb::class.java).build()
+        var calls = 0
+        val store = RoomSessionStore(db, cipher = StorageCipher({ calls++; key }, { }))
+        val bad = StorageCipher.PREFIX + java.util.Base64.getEncoder().encodeToString(ByteArray(48) { it.toByte() })
+        db.dao().insertTurn(TurnRow(sessionId = "s", json = bad))
+        calls = 0
+        assertTrue(store.turns("s").isEmpty()); assertTrue(store.turns("s").isEmpty())
+        assertEquals(2, calls)
+        db.close()
+    }
+
+    @Test fun memoStaysWithinItsEntryCeiling() = runBlocking {
+        val db = Room.inMemoryDatabaseBuilder(ctx, MisuraDb::class.java).build()
+        val store = RoomSessionStore(db, cipher = cipher, memoEntries = 2)
+        listOf("a", "b", "c", "d").forEach { store.save(sess(it)) }
+        MemoStats.take()
+        assertEquals(4, store.recent(10).size)
+        assertTrue(MemoStats.take().contains("memoEvict=2"))
+        db.close()
+    }
+
+    @Test fun rowMemoBudgetChargesEveryEntryAndBypassesHugeRows() {
+        val m = RowMemo<String>(1000, 3 * (10 + RowMemo.OVERHEAD).toLong())
+        repeat(10) { m.get("k$it".padEnd(10, '_')) { "v" } }
+        assertEquals(3, m.size())
+        m.get("x".repeat(RowMemo.MAX_ROW + 1)) { "big" }
+        assertEquals(3, m.size())
+    }
+
+    @Test fun aWarmReadThenKeyLossStillRefusesToOverwrite() = runBlocking {
+        val db = Room.inMemoryDatabaseBuilder(ctx, MisuraDb::class.java).build()
+        var lost = false
+        val store = RoomSessionStore(db, cipher = StorageCipher({ if (lost) throw java.security.KeyStoreException("gone") else key }, { }))
+        store.save(sess("a", 1))
+        assertEquals(1, store.recent(5).size) // warm
+        lost = true
+        assertEquals(1, store.recent(5).size) // served from memo
+        rejected { store.save(sess("a", 2)) }
         db.close()
     }
 }

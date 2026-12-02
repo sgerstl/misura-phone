@@ -325,7 +325,7 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
                     Row(s.id, homeLine(s, asked, stale = now - s.createdAt > PLACES_MAX_AGE_MS, sent = sent), kind, com.misura.core.agent.homeName(s, asked), com.misura.core.agent.onHome(s, now, kind))
                 }
                 // Debug timing (counts only): how long one Home poll takes, and since process start for the first ones.
-                com.misura.phone.hidden.hiddenTiming("home-poll ms=${android.os.SystemClock.uptimeMillis() - pollStart} rows=${rows.size} turnReads=$turnReads turnMs=$turnMs recentMs=$recentMs recentN=${recentList.size} ${com.misura.phone.store.CipherTiming.take()} sinceStart=${android.os.SystemClock.uptimeMillis() - android.os.Process.getStartUptimeMillis()}")
+                com.misura.phone.hidden.hiddenTiming("home-poll ms=${android.os.SystemClock.uptimeMillis() - pollStart} rows=${rows.size} turnReads=$turnReads turnMs=$turnMs recentMs=$recentMs recentN=${recentList.size} ${com.misura.phone.store.CipherTiming.take()} ${com.misura.phone.store.MemoStats.take()} sinceStart=${android.os.SystemClock.uptimeMillis() - android.os.Process.getStartUptimeMillis()}")
                 // An unreadable list reads as empty in the store; anything else it throws keeps what Home already shows.
                 if (shortcutStore != null) {
                     val kept = try { withContext(Dispatchers.IO) { shortcutStore.all() } } catch (_: com.misura.phone.store.StorageUnavailableException) { shortcuts }

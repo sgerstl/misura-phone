@@ -92,9 +92,15 @@ class RoomInboxStore(private val db: MisuraDb, private val cipher: StorageCipher
 }
 
 // Room dispatches SQL, not the Keystore/JSON work after it; keep both off the caller's UI thread.
-class RoomSessionStore(private val db: MisuraDb, private val itemDir: java.io.File? = null, private val cipher: StorageCipher = StorageCipher.shared) : SessionStore {
+class RoomSessionStore(private val db: MisuraDb, private val itemDir: java.io.File? = null, private val cipher: StorageCipher = StorageCipher.shared,
+    memoEntries: Int = 2_000, memoChars: Long = 16L * 1024 * 1024) : SessionStore {
     private val dao = db.dao()
-    override suspend fun load(id: String) = withContext(Dispatchers.IO) { dao.session(id)?.let { cipher.unpack<Session>(it.json)?.upgraded() } }
+    // Read-side only: the exact stored string -> what it decoded to. Write guards (requireReadable) never look here, so a lost key still blocks overwrites.
+    private val sessionMemo = RowMemo<Session>(memoEntries, memoChars)
+    private val turnMemo = RowMemo<Turn>(memoEntries, memoChars)
+    private fun session(json: String): Session? = sessionMemo.get(json) { cipher.unpack<Session>(json)?.upgraded() }
+    private fun turn(json: String): Turn? = turnMemo.get(json) { cipher.unpack<Turn>(json) }
+    override suspend fun load(id: String) = withContext(Dispatchers.IO) { dao.session(id)?.let { session(it.json) } }
     override suspend fun save(s: Session) = db.withTransaction {
         cipher.requireReadable(dao.session(s.id)?.json)
         dao.upsertSession(SessionRow(s.id, s.createdAt, cipher.pack(s)))
@@ -106,14 +112,14 @@ class RoomSessionStore(private val db: MisuraDb, private val itemDir: java.io.Fi
         var found: Session?
         do {
             page = dao.sessionPage(100, offset)
-            found = page.mapNotNull { row -> runCatching { cipher.unpack<Session>(row.json)?.upgraded() }.getOrNull() }.firstOrNull { session ->
+            found = page.mapNotNull { row -> runCatching { session(row.json) }.getOrNull() }.firstOrNull { session ->
                 session.steps.any { it.taskId == taskId } || taskId in (session.say as? Say.Approve)?.all.orEmpty()
             }
             offset += page.size
         } while (found == null && page.size == 100)
         found
     }
-    override suspend fun turns(id: String) = withContext(Dispatchers.IO) { dao.turnsOf(id).mapNotNull { cipher.unpack<Turn>(it.json) } }
+    override suspend fun turns(id: String) = withContext(Dispatchers.IO) { dao.turnsOf(id).mapNotNull { turn(it.json) } }
     // Same order and same predicate as turns(id), but small pages decrypted one at a time: Home only needs the first line, not the whole history.
     override suspend fun firstText(id: String): String? = withContext(Dispatchers.IO) {
         var after = 0L
@@ -122,7 +128,7 @@ class RoomSessionStore(private val db: MisuraDb, private val itemDir: java.io.Fi
         while (more && found == null) {
             val page = dao.turnsAfter(id, after, 8)
             for (row in page) {
-                val turn = cipher.unpack<Turn>(row.json) ?: continue
+                val turn = turn(row.json) ?: continue
                 if (com.misura.core.agent.isFirstText(turn)) { found = com.misura.core.agent.turnTexts(turn).first(); break }
             }
             more = page.size == 8
@@ -142,7 +148,40 @@ class RoomSessionStore(private val db: MisuraDb, private val itemDir: java.io.Fi
         }
         db.withTransaction { dao.deleteTurns(id); dao.deleteSession(id) }
     }
-    override suspend fun recent(limit: Int) = withContext(Dispatchers.IO) { dao.recentSessions(limit).mapNotNull { cipher.unpack<Session>(it.json)?.upgraded() } }
+    override suspend fun recent(limit: Int) = withContext(Dispatchers.IO) { dao.recentSessions(limit).mapNotNull { session(it.json) } }
+}
+
+/** Debug measurement only (2 Dec speed work): row memo hits, misses and evictions since the last take. */
+object MemoStats {
+    val hits = java.util.concurrent.atomic.AtomicLong(); val misses = java.util.concurrent.atomic.AtomicLong(); val evictions = java.util.concurrent.atomic.AtomicLong()
+    fun take(): String = "memoHits=${hits.getAndSet(0)} memoMisses=${misses.getAndSet(0)} memoEvict=${evictions.getAndSet(0)}"
+}
+
+/**
+ * Bounded memo of decoded rows keyed by the exact stored string (a changed row is a different key). Only successes are kept;
+ * every entry is charged its key length plus a fixed overhead against [maxChars]; rows over [MAX_ROW] bypass it.
+ * The lock covers only the map; decrypt/decode run outside it (two threads may both miss and both decode).
+ */
+internal class RowMemo<T : Any>(private val maxEntries: Int, private val maxChars: Long) {
+    private val map = LinkedHashMap<String, T>(16, 0.75f, true)
+    private var chars = 0L
+    private fun charge(key: String) = key.length + OVERHEAD
+    fun get(key: String, decode: () -> T?): T? {
+        synchronized(map) { map[key] }?.let { MemoStats.hits.incrementAndGet(); return it }
+        MemoStats.misses.incrementAndGet()
+        val value = decode() ?: return null
+        if (key.length > MAX_ROW) return value
+        synchronized(map) {
+            if (map.put(key, value) == null) chars += charge(key)
+            val it = map.entries.iterator()
+            while ((map.size > maxEntries || chars > maxChars) && it.hasNext()) {
+                val e = it.next(); chars -= charge(e.key); it.remove(); MemoStats.evictions.incrementAndGet()
+            }
+        }
+        return value
+    }
+    internal fun size() = synchronized(map) { map.size }
+    companion object { const val MAX_ROW = 256 * 1024; const val OVERHEAD = 256 }
 }
 
 /** Inbox only: user notes and session/controller evidence have separate lifetimes. */
