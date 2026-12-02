@@ -77,4 +77,47 @@ class NavVoiceTest {
             assertEquals(listOf(2), played.toList())
         }
     }
+
+    @Test fun aTransientSpeechFailureRetriesBeforeChangingVoice() {
+        val attempts = java.util.concurrent.atomic.AtomicInteger()
+        withVoice(Interceptor { chain ->
+            val status = if (attempts.incrementAndGet() == 1) 503 else 200
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(status).message("fixture")
+                .body(byteArrayOf(2, 0).toResponseBody("audio/pcm".toMediaType())).build()
+        }) { voice, played, latest ->
+            voice.say("New turn"); latest.reached()
+            assertEquals(2, attempts.get())
+            assertEquals(listOf(2), played.toList())
+        }
+    }
+
+    @Test fun speechArrivingAfterEightSecondsStillUsesMisurasVoice() {
+        com.misura.phone.brain.TinyHttp { Thread.sleep(8_500); 200 to "" }.use { http ->
+            http.binary = byteArrayOf(2, 0)
+            withVoice(Interceptor { chain ->
+                chain.proceed(chain.request().newBuilder().url(http.base + "/speech").build())
+            }) { voice, played, latest ->
+                voice.say("New turn")
+                assertTrue("slow successful synthesis fell back to the phone voice", latest.await(18, TimeUnit.SECONDS))
+                assertEquals(listOf(2), played.toList())
+            }
+        }
+    }
+
+    @Test fun stoppingDuringAFailedRequestPreventsRetryAndOldPlayback() {
+        val preparing = CountDownLatch(1); val release = CountDownLatch(1)
+        val oldAttempts = java.util.concurrent.atomic.AtomicInteger()
+        withVoice(Interceptor { chain ->
+            val body = Buffer().also { chain.request().body!!.writeTo(it) }.readUtf8()
+            val old = Json.parseToJsonElement(body).jsonObject["input"]!!.jsonPrimitive.content == "Old turn"
+            if (old) { oldAttempts.incrementAndGet(); preparing.countDown(); release.reached() }
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(if (old) 503 else 200).message("fixture")
+                .body(byteArrayOf(2, 0).toResponseBody("audio/pcm".toMediaType())).build()
+        }) { voice, played, latest ->
+            voice.say("Old turn"); preparing.reached()
+            voice.clear(); voice.say("New turn"); release.countDown(); latest.reached()
+            assertEquals(1, oldAttempts.get())
+            assertEquals(listOf(2), played.toList())
+        }
+    }
 }
