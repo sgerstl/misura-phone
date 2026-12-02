@@ -18,6 +18,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import javax.crypto.KeyGenerator
+import android.content.SharedPreferences
 
 /** The note tool through the route production takes: Agent -> registered tool -> encrypted store. */
 @RunWith(RobolectricTestRunner::class)
@@ -54,7 +55,7 @@ class NoteToolTest {
     }
 
     /** Scripted model: [script] gives the main reply from the history; the isolated owner-ask call is answered by [ownerSays]. */
-    private inner class Rig(val ownerSays: (String) -> Boolean = { true }, notebookUnderTest: Notebook = notebook, script: (List<Turn>) -> BrainReply) {
+    private inner class Rig(val ownerSays: (List<Turn>) -> Boolean = { true }, notebookUnderTest: Notebook = notebook, val extra: List<Tool> = emptyList(), script: (List<Turn>) -> BrainReply) {
         val store = Store()
         var asks = 0
         var askSystem = ""; var askTurns = emptyList<Turn>()
@@ -67,12 +68,12 @@ class NoteToolTest {
             override suspend fun next(system: String, turns: List<Turn>, tools: List<ToolSpec>): BrainReply {
                 if (tools.size == 1 && tools.single().name == OWNER_ASKED_TOOL) {
                     asks++; askSystem = system; askTurns = turns
-                    return calls(OWNER_ASKED_TOOL, buildJsonObject { put("asked", ownerSays(system)) })
+                    return calls(OWNER_ASKED_TOOL, buildJsonObject { put("asked", ownerSays(turns)) })
                 }
                 return script(turns)
             }
         }
-        fun agent(scope: kotlinx.coroutines.CoroutineScope) = Agent(store, brain, listOf(tool), { now }, scope)
+        fun agent(scope: kotlinx.coroutines.CoroutineScope) = Agent(store, brain, listOf(tool) + extra, { now }, scope)
         fun steps(id: String) = store.sessions[id]!!.steps
     }
     private fun lastIsResponse(turns: List<Turn>) = (turns.last().content["parts"] as? JsonArray)?.any { (it as? JsonObject)?.containsKey("functionResponse") == true } == true
@@ -266,5 +267,106 @@ class NoteToolTest {
         val id = r.agent(this).start("note this", TurnOrigin.OWNER); advanceUntilIdle()
         assertEquals("notes temporarily unreadable; nothing changed", r.steps(id).single().result)
         assertEquals("Keep me", notebook.all()!!.single().text)
+    }
+
+    private fun multi(vararg c: Pair<String, JsonObject>): BrainReply {
+        val content = buildJsonObject {
+            put("role", "model")
+            putJsonArray("parts") { c.forEach { (n, a) -> addJsonObject { putJsonObject("functionCall") { put("name", n); put("args", a) } } } }
+        }
+        return BrainReply.Calls(content, c.map { ToolCall(null, it.first, it.second) })
+    }
+    /** A step the owner can talk to while it runs: it takes their words and waits for [gate]. */
+    private class Steerable(val gate: kotlinx.coroutines.CompletableDeferred<Unit>) : Tool {
+        override val spec = ToolSpec("use_app", "x", JsonObject(emptyMap()))
+        override suspend fun run(args: JsonObject): JsonObject { gate.await(); return buildJsonObject { put("result", "done") } }
+        override fun label(args: JsonObject) = "app"
+        override fun summary(result: JsonObject): String? = null
+        override fun steer(text: String) = true
+    }
+
+    @Test fun steeringInvalidatesOwnerAsk() = runTest {
+        // The owner asked for a note, then told the running step "don't save anything else". The next note add must be checked again, with the new words.
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        var round = 0
+        val r = Rig(ownerSays = { turns -> "don't save" !in turns.toString() }, extra = listOf(Steerable(gate)), script = { turns ->
+            if (lastIsResponse(turns) && round == 1) say("ok")
+            else when (round++) {
+                0 -> multi("note" to noteArgs("add", "First"), "use_app" to buildJsonObject {})
+                else -> calls("note", noteArgs("add", "Second"))
+            }
+        })
+        val agent = r.agent(this)
+        val id = agent.start("note first, then check the app", TurnOrigin.OWNER); testScheduler.runCurrent()
+        agent.followUp(id, "don't save anything else").join()
+        gate.complete(Unit); advanceUntilIdle()
+        assertEquals(listOf("First"), notebook.all()!!.map { it.text })
+        assertEquals(2, r.asks)
+    }
+
+    @Test fun pendingSteeringBlocksAGatedMutationInTheSameBatch() = runTest {
+        // Words taken by the running step are not in the thread yet: the gate cannot have seen them, so the note waits (refused, the model hears why).
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        var round = 0
+        val r = Rig(extra = listOf(Steerable(gate)), script = { turns ->
+            if (round++ == 0) multi("use_app" to buildJsonObject {}, "note" to noteArgs("add", "Too early")) else say("ok")
+        })
+        val agent = r.agent(this)
+        val id = agent.start("check the app and note it", TurnOrigin.OWNER); testScheduler.runCurrent()
+        agent.followUp(id, "actually don't save anything").join()
+        gate.complete(Unit); advanceUntilIdle()
+        assertTrue(notebook.all()!!.isEmpty())
+        assertTrue(r.store.turns(id).toString().contains(OWNER_REFUSAL))
+    }
+
+    /** Commit updates what is in memory but reports failure, once (Android may still hold the value). */
+    private class FlakyPrefs(val base: SharedPreferences) : SharedPreferences by base {
+        var failNext = true; var confirmed = 0
+        override fun edit(): SharedPreferences.Editor = object : SharedPreferences.Editor by base.edit() {
+            val e = base.edit()
+            override fun putString(k: String, v: String?) = apply { e.putString(k, v) }
+            override fun commit(): Boolean { val ok = e.commit(); return if (failNext) { failNext = false; false } else ok.also { if (it) confirmed++ } }
+        }
+    }
+
+    @Test fun aFailedCommitIsNeverNotedOnRetry() = runTest {
+        val flaky = FlakyPrefs(prefs)
+        val book = Notebook(flaky, { now }, cipher)
+        val r = Rig(notebookUnderTest = book, script = addOnce("Fragile idea"))
+        val first = r.agent(this).start("note this", TurnOrigin.OWNER); advanceUntilIdle()
+        assertEquals(StepState.FAILED, r.steps(first).single().state)
+        now += 10_000
+        val second = r.agent(this).start("note this", TurnOrigin.OWNER); advanceUntilIdle()
+        assertTrue(r.steps(second).single().result!!.startsWith("Noted: "))
+        assertEquals(1, book.all()!!.size)
+        assertEquals(1, flaky.confirmed) // the retry itself wrote and committed; it did not just return the volatile copy
+    }
+
+    @Test fun cardOpenSteeringKeepsVoiceProvenance() = runTest {
+        val items = """{"items":[{"id":"i1","title":"Blue jacket"}],"itemsFrom":{"app":"Vinted","pkg":"fr.vinted"}}"""
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        var opens = 0
+        val useApp = object : Tool {
+            override val spec = ToolSpec("use_app", "x", JsonObject(emptyMap()))
+            override suspend fun run(args: JsonObject): JsonObject = if (opens++ == 0) Json.parseToJsonElement(items).jsonObject else { gate.await(); buildJsonObject { put("result", "shown") } }
+            override fun label(args: JsonObject) = "app"
+            override fun summary(result: JsonObject): String? = null
+            override fun steer(text: String) = true
+        }
+        var round = 0
+        val r = Rig(extra = listOf(useApp), script = { turns ->
+            when (round++) {
+                0 -> calls("use_app", buildJsonObject {})
+                1 -> calls("show_items", buildJsonObject { putJsonArray("itemIds") { add("i1") }; put("pick", "i1"); put("line", "This one") })
+                2 -> calls("note", noteArgs("add", "Jacket idea"))
+                else -> say("ok")
+            }
+        })
+        val agent = r.agent(this)
+        val id = agent.start("jackets", TurnOrigin.OWNER, setOf("remember"), voice = true); advanceUntilIdle()
+        agent.openItem(id, itemFacts(r.store.turns(id)).getValue("i1")); testScheduler.runCurrent()
+        agent.followUp(id, "note this", deny = setOf("remember"), voice = true).join()
+        gate.complete(Unit); advanceUntilIdle()
+        assertEquals("voice", notebook.all()!!.single().origin)
     }
 }

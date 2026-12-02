@@ -314,7 +314,11 @@ class Agent(
             }) })
             w
         }
-        if (words.isNotEmpty()) return loop(id, turnNumber(store.turns(id)))
+        if (words.isNotEmpty()) {
+            // The continuation answers words that came under the same limit and modality as the open itself.
+            val (deny, voice) = queues[id]?.let { q -> synchronized(steering) { q.deny to q.voice } } ?: (emptySet<String>() to false)
+            return loop(id, turnNumber(store.turns(id)), deny, voice)
+        }
         if (result["error"] != null) fail(id, line) else { setSay(id, Say.Answer(line)); idle(id) }
     }
 
@@ -462,17 +466,21 @@ class Agent(
             return if (index < 0) null else authorized!!.removeAt(index).args
         }
         // Same isolation as ownerArgs: only the owner's own turns and today's date. One yes/no per tool and action, per turn; anything but a clear yes refuses.
-        val ownerAsks = mutableMapOf<Pair<String, String>, Boolean>()
+        val ownerAsks = mutableMapOf<Triple<String, String, List<String>>, Boolean>()
         suspend fun ownerAsked(name: String, action: String): Boolean {
             val history = store.turns(id)
             if (!latestWordsAreOwners(history)) return false
-            ownerAsks[name to action]?.let { return it }
+            // Words a running step took are not in the thread yet: no check has seen them, so a change waits (the model hears the refusal).
+            if (queues[id]?.let { q -> synchronized(steering) { q.said.isNotEmpty() } } == true) return false
+            // The answer belongs to the owner's words as the check saw them: new words (steering) always get a fresh check.
+            val seen = ownerUtterances(history)
+            ownerAsks[Triple(name, action, seen)]?.let { return it }
             if (++calls > maxCalls) throw TooManySteps()
             val date = java.time.Instant.ofEpochMilli(clock()).atZone(java.time.ZoneId.systemDefault()).toLocalDate()
             val reply = withTimeout(callTimeoutMs) { brain.next("Today is $date. Did the owner, in their own latest words, ask to $action a note? Answer with the tool.", ownerMemoryTurns(history), listOf(OWNER_ASKED)) }
             reply.usage?.let { onStep("session $id owner-ask check: ${it.line()}") }
             val answer = (reply as? BrainReply.Calls)?.calls?.singleOrNull()?.takeIf { it.name == OWNER_ASKED_TOOL }?.args?.get("asked")
-            return ((answer as? JsonPrimitive)?.takeIf { !it.isString }?.content == "true").also { ownerAsks[name to action] = it }
+            return ((answer as? JsonPrimitive)?.takeIf { !it.isString }?.content == "true").also { ownerAsks[Triple(name, action, seen)] = it }
         }
         suspend fun memoryArgs(t: Tool, args: JsonObject): JsonObject? {
             if (t !is MemoryTargets || !args.containsKey("replaces")) return args

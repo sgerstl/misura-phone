@@ -41,6 +41,8 @@ class Notebook(private val prefs: SharedPreferences, private val clock: () -> Lo
     private val lock = Mutex()
     private val json = Json { ignoreUnknownKeys = true }
     private val list = ListSerializer(Note.serializer())
+    /** Notes whose save was not confirmed (Android may still hold them in memory): never handed back as "saved" until a commit succeeds. */
+    private val unconfirmed = mutableSetOf<String>()
 
     /** Every note, oldest first; null = the store holds something that can't be read (nothing is changed then). */
     fun all(): List<Note>? {
@@ -56,9 +58,13 @@ class Notebook(private val prefs: SharedPreferences, private val clock: () -> Lo
         val notes = all() ?: return@withLock null
         val now = clock()
         val words = text.trim()
-        notes.firstOrNull { now - it.created < DUPLICATE_WINDOW_MS && it.text.trim().equals(words, ignoreCase = true) }?.let { return@withLock it }
+        notes.firstOrNull { now - it.created < DUPLICATE_WINDOW_MS && it.text.trim().equals(words, ignoreCase = true) }?.let { dup ->
+            // A copy that was never confirmed is written again, and reported by that commit.
+            if (dup.id !in unconfirmed) return@withLock dup
+            return@withLock if (save(notes)) dup.also { unconfirmed.clear() } else null
+        }
         val note = Note(UUID.randomUUID().toString(), now, now, words, origin, project?.trim()?.takeIf { it.isNotEmpty() })
-        if (save(notes + note)) note else null
+        if (save(notes + note)) note.also { unconfirmed.clear() } else { unconfirmed += note.id; null }
     }
 
     suspend fun edit(id: String, text: String): Boolean = lock.withLock {
