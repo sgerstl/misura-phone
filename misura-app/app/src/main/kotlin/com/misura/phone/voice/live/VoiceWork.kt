@@ -3,13 +3,18 @@ package com.misura.phone.voice.live
 import com.misura.core.agent.Agent
 import com.misura.core.agent.Session
 import com.misura.core.agent.TurnOrigin
+import com.misura.core.voice.Transcript
 import com.misura.core.voice.VoiceDesk
 import kotlinx.coroutines.CoroutineScope
 
 /** How a voice conversation reaches the Agent. [com.misura.phone.MisuraGraph] builds exactly this, and the route test drives it. */
 internal class VoiceWork(private val scope: CoroutineScope, private val agent: () -> Agent, private val load: suspend (String) -> Session?,
-    private val turns: suspend (String) -> List<com.misura.core.agent.Turn>, private val now: () -> Long = System::currentTimeMillis) {
+    private val turns: suspend (String) -> List<com.misura.core.agent.Turn>, private val now: () -> Long = System::currentTimeMillis,
+    /** Who the owner is (briefing and notes) and the head of their files' index, for the voice's own prompt; null = none. Debug builds only. */
+    private val about: () -> String? = { null }, private val index: () -> String? = { null }) {
     @Volatile private var desk: VoiceDesk? = null
+    /** What the voice is told when its socket opens: [VOICE_PROMPT] with who the owner is, made afresh by each [open]. The codec reads it. */
+    @Volatile var instructions: String = VOICE_PROMPT; private set
     /** When the last conversation last handed over or answered. */
     @Volatile private var lastAt = 0L
 
@@ -24,10 +29,17 @@ internal class VoiceWork(private val scope: CoroutineScope, private val agent: (
         val prev = desk; prev?.close()
         val resume = prev?.sessionId?.takeIf { now() - lastAt < RESUME_MS }
         if (resume != null) onStep("carries on the last conversation")
-        return VoiceDesk(scope, { agent().start(it, TurnOrigin.OWNER, DENIED, voice = true) }, { id, text -> agent().followUp(id, text, deny = DENIED, voice = true) }, load,
+        // A memory that cannot be read leaves the voice without it, never without a conversation.
+        instructions = voicePrompt(runCatching { about() }.getOrNull(), runCatching { index() }.getOrNull())
+        // Both sides of the talk, per session: only the carried-on session's is kept, so a click within RESUME_MS keeps it and a later one starts afresh.
+        transcripts = if (resume != null) mapOf(resume to prev.transcript) else emptyMap()
+        val transcript = transcripts[resume]?.also { it.carry() } ?: Transcript()
+        return VoiceDesk(scope, { text, context -> agent().start(text, TurnOrigin.OWNER, DENIED, voice = true, context = context) },
+            { id, text, context -> agent().followUp(id, text, deny = DENIED, voice = true, context = context) }, load,
             { com.misura.core.agent.ownerUtterances(turns(it)).lastOrNull() }, reply, onStep = { lastAt = now(); onStep(it) }, resume = resume,
-            handedOver = if (resume != null) prev.ownWords else emptyList()).also { desk = it }
+            handedOver = if (resume != null) prev.ownWords else emptyList(), transcript = transcript).also { desk = it }
     }
+    @Volatile private var transcripts: Map<String, Transcript> = emptyMap()
 
     /** The Agent's onSettled with the voice joined to it. A throw on one side never keeps the other from hearing. */
     fun joined(others: (Session) -> Unit): (Session) -> Unit = { s -> runCatching { others(s) }; desk?.settled(s) }

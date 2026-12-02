@@ -34,7 +34,8 @@ class VoiceRouteTest {
         val store = Mem(); val sent = mutableListOf<String>(); val ends = mutableListOf<String>(); val others = mutableListOf<String>(); var ran = mutableListOf<String>(); var cuts = emptyMap<String, Long>()
         val played = mutableListOf<String>(); var offered = listOf<String>()
         private val queue = ArrayDeque(replies.toList())
-        private val brain = object : Brain { override suspend fun next(system: String, turns: List<Turn>, tools: List<ToolSpec>): BrainReply { offered = tools.map { it.name }; return queue.removeFirst() } }
+        var seen = emptyList<Turn>()
+        private val brain = object : Brain { override suspend fun next(system: String, turns: List<Turn>, tools: List<ToolSpec>): BrainReply { offered = tools.map { it.name }; seen = turns; return queue.removeFirst() } }
         private fun tool(n: String) = object : Tool { override val spec = ToolSpec(n, n, JsonObject(emptyMap())); override suspend fun run(args: JsonObject): JsonObject { ran += n; return JsonObject(emptyMap()) }
             override fun label(args: JsonObject) = n; override fun summary(result: JsonObject): String? = null }
         private lateinit var agent: Agent
@@ -46,6 +47,7 @@ class VoiceRouteTest {
             .also { it.opened(object : VoiceSocket { override fun send(text: String): Boolean { sent += text; return true }; override fun close() { sent += "CLOSE" } }) }
         var link = connect()
         fun heard(t: String) { link.message("""{"type":"input_audio_buffer.committed","item_id":"$t"}"""); link.message("""{"type":"conversation.item.input_audio_transcription.completed","item_id":"$t","transcript":"$t"}""") }
+        fun said(item: String, t: String) = link.message("""{"type":"response.output_audio_transcript.done","item_id":"$item","transcript":"$t"}""")
         fun call(id: String) = link.message("""{"type":"response.done","response":{"status":"completed","output":[{"type":"function_call","name":"do_work","call_id":"$id","arguments":"{\"request\":\"buy a car\"}"}]}}""")
         fun results() = sent.filter { "function_call_output" in it }.map { Json.parseToJsonElement(it).jsonObject["item"]!!.jsonObject.let { i -> i["call_id"]!!.jsonPrimitive.content to i["output"]!!.jsonPrimitive.content } }
     }
@@ -88,6 +90,22 @@ class VoiceRouteTest {
         r.store.s.size shouldBe 2
         r.link.close(); advanceUntilIdle()
     }
+    /** Task 5: the two-sided transcript is kept with the carried-on session, so "make a note of that idea" after a click still sees the idea. */
+    @Test fun transcriptSurvivesClickWithinResume() = runTest {
+        val r = Rig(this, says("Navigating."), says("Noted."), says("Hello."))
+        r.said("o1", "A rooftop garden could work."); r.heard("navigate me to the cafe"); r.call("c1"); advanceUntilIdle()
+        r.link.failed("audio taken by another app"); r.clock += 2 * 60_000
+        r.link = r.connect(); r.heard("make a note of that idea"); r.call("c2"); advanceUntilIdle()
+        val parts = r.seen.last { it.role == "user" }.content["parts"]!!.jsonArray.map { it.jsonObject["text"]!!.jsonPrimitive.content }
+        parts.first() shouldBe "make a note of that idea"
+        parts[1] shouldContain "Misura: A rooftop garden could work.\nOwner: navigate me to the cafe"
+        parts[1] shouldContain "Owner: make a note of that idea"
+        ownerUtterances(r.store.t.values.single()) shouldBe listOf("navigate me to the cafe", "make a note of that idea")
+        r.link.close(); r.clock += VoiceWork.RESUME_MS + 1
+        r.link = r.connect(); r.heard("hi"); r.call("c3"); advanceUntilIdle()
+        r.seen.last { it.role == "user" }.content.toString() shouldNotContain "rooftop" // a later click starts afresh, transcript and all
+        r.link.close(); advanceUntilIdle()
+    }
     @Test fun aCarriedOnSessionDeletedMeanwhileStartsAfresh() = runTest {
         // Codex review (2 Dec): the owner cleared it on the phone; the next click must not follow it into nothing.
         val r = Rig(this, says("Navigating."), says("Hello again."))
@@ -121,5 +139,63 @@ class VoiceRouteTest {
         val r = Rig(this); r.link.message("{"); r.link.message("""{"type":"error","error":{"code":"something_small"}}"""); r.ends.shouldBeEmpty()
         r.link.message("""{"type":"error","error":{"code":"insufficient_quota"}}"""); r.ends shouldBe listOf("service insufficient_quota"); r.sent.last() shouldBe "CLOSE"
         r.link.message("""{"type":"session.updated"}"""); r.link.mic(byteArrayOf(1)); r.sent.last() shouldBe "CLOSE"; advanceUntilIdle()
+    }
+}
+
+/**
+ * Task 5, the production route (Codex audit: the skipped path): provider JSON -> codec -> VoiceLink -> VoiceWork -> Agent -> real NoteTool ->
+ * the encrypted notebook -> the spoken result. The idea is only in the voice's own words; the owner says "make a note of that idea".
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+@org.junit.runner.RunWith(org.robolectric.RobolectricTestRunner::class)
+@org.robolectric.annotation.Config(sdk = [35], application = android.app.Application::class)
+class VoiceNoteRouteTest {
+    private class Mem : SessionStore {
+        val s = LinkedHashMap<String, Session>(); val t = HashMap<String, MutableList<Turn>>()
+        override suspend fun load(id: String) = s[id]
+        override suspend fun save(x: Session) { s[x.id] = x }
+        override suspend fun turns(id: String) = t[id].orEmpty().toList()
+        override suspend fun append(id: String, x: Turn) { t.getOrPut(id) { mutableListOf() } += x }
+        override suspend fun delete(id: String) { s -= id }
+        override suspend fun recent(limit: Int) = s.values.toList()
+    }
+    private fun model(p: JsonObjectBuilder.() -> Unit) = buildJsonObject { put("role", "model"); putJsonArray("parts") { addJsonObject(p) } }
+    private fun calls(n: String, args: JsonObject): BrainReply = BrainReply.Calls(model { putJsonObject("functionCall") { put("name", n); put("args", args) } }, listOf(ToolCall(null, n, args)))
+
+    @Test fun aNoteOfTheVoicesIdeaIsSavedAsVoiceAndSpoken() = runTest {
+        val key = javax.crypto.KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
+        val prefs = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>().getSharedPreferences("voice-note-${System.nanoTime()}", android.content.Context.MODE_PRIVATE)
+        val notebook = com.misura.phone.brain.Notebook(prefs, { 1_000_000L }, com.misura.phone.store.StorageCipher({ key }, { }))
+        val store = Mem(); val sent = mutableListOf<String>(); var asked = emptyList<Turn>()
+        val brain = object : Brain {
+            override suspend fun next(system: String, turns: List<Turn>, tools: List<ToolSpec>): BrainReply {
+                // The isolated owner-ask check sees only the owner's words: never the transcript.
+                if (tools.singleOrNull()?.name == OWNER_ASKED_TOOL) { asked = turns; return calls(OWNER_ASKED_TOOL, buildJsonObject { put("asked", true) }) }
+                val last = turns.last().content["parts"]!!.jsonArray
+                if (last.any { it.jsonObject.containsKey("functionResponse") }) return BrainReply.Text(model { put("text", "Noted: A rooftop garden for the office.") }, "Noted: A rooftop garden for the office.")
+                // The model takes the idea from the voice's own line in the background part.
+                val background = last.getOrNull(1)?.jsonObject?.get("text")?.jsonPrimitive?.content.orEmpty()
+                check("Misura: A rooftop garden for the office" in background) { "no transcript" }
+                return calls("note", buildJsonObject { put("action", "add"); put("text", "A rooftop garden for the office.") })
+            }
+        }
+        lateinit var agent: Agent
+        val work = VoiceWork(this, { agent }, store::load, store::turns, { 0L }, about = { "Works on a garden app." }, index = { "MEMORY head" })
+        agent = Agent(store, brain, listOf(com.misura.phone.brain.NoteTool(notebook)), { 0 }, this, onSettled = work.joined { })
+        // As MisuraGraph builds it: the codec reads the instructions VoiceWork made when the conversation opened.
+        val link = VoiceLink(OpenAiVoice("k", instructions = { work.instructions }), object : VoiceOut { override fun play(itemId: String, pcm: ByteArray) = Unit; override fun interrupt() = emptyMap<String, Long>() }, { reply -> work.open(reply) }, { })
+        link.opened(object : VoiceSocket { override fun send(text: String): Boolean { sent += text; return true }; override fun close() = Unit })
+        sent.first() shouldContain "Works on a garden app."; sent.first() shouldContain "MEMORY head"
+        link.message("""{"type":"response.output_audio_transcript.done","item_id":"o1","transcript":"A rooftop garden for the office could calm things down."}""")
+        link.message("""{"type":"input_audio_buffer.committed","item_id":"i1"}""")
+        link.message("""{"type":"conversation.item.input_audio_transcription.completed","item_id":"i1","transcript":"make a note of that idea"}""")
+        link.message("""{"type":"response.done","response":{"status":"completed","output":[{"type":"function_call","name":"do_work","call_id":"c1","arguments":"{}"}]}}""")
+        advanceUntilIdle()
+        val note = notebook.all()!!.single()
+        note.text shouldBe "A rooftop garden for the office."; note.origin shouldBe "voice"
+        asked.toString() shouldNotContain "rooftop"
+        val out = sent.filter { "function_call_output" in it }.map { Json.parseToJsonElement(it).jsonObject["item"]!!.jsonObject["output"]!!.jsonPrimitive.content }
+        out shouldBe listOf("Noted: A rooftop garden for the office.")
+        link.close(); advanceUntilIdle()
     }
 }

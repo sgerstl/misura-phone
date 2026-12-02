@@ -168,6 +168,8 @@ class Agent(
         var deny: Set<String> = emptySet()
         /** Whether the running turn's words came by voice. Under [steering]. */
         var voice: Boolean = false
+        /** The background that came with the latest of [said] (a voice call's transcript); it joins the thread after them. Under [steering]. */
+        var saidContext: String? = null
     }
     /** One lock for every task's running tool: tools are shared between tasks, so "who is running it" is a question across all of them. */
     private val steering = Any()
@@ -198,12 +200,14 @@ class Agent(
      * New conversation. Returns at once with the session id; the card shows THINKING until the turn ends. [deny]: tools this first turn may not use (hidden from
      * the model and refused if called). It travels with the queued turn itself, so nothing said or tapped meanwhile can lift it (Codex P1).
      * [origin]: where [text] came from, stored on the turn outside its content ([TurnOrigin]). No default: every caller says it.
+     * [context]: background that goes as the turn's second text part (a voice call's transcript), like [followUp]'s lookingAt: the model reads
+     * it, but it is never the owner's words ([ownerUtterances], owner memory and the owner-ask check read the first part only) nor on the screen.
      */
-    suspend fun start(text: String, origin: TurnOrigin, deny: Set<String> = emptySet(), voice: Boolean = false): String {
+    suspend fun start(text: String, origin: TurnOrigin, deny: Set<String> = emptySet(), voice: Boolean = false, context: String? = null): String {
         val id = UUID.randomUUID().toString()
         live += id
         store.save(Session(id, SessionStatus.THINKING, 0, clock()))
-        enqueue(id) { turn(id, userText(text), origin, deny, voice = voice) }
+        enqueue(id) { turn(id, userText(text, context), origin, deny, voice = voice) }
         return id
     }
 
@@ -211,19 +215,20 @@ class Agent(
     /** [lookingAt] = the card in front when the user started typing; the model gets it as a note so "it" means that place or item. */
     /** Said while Misura is still working: that work stops (its step reads stopped, nothing half-done is shown) and these words go next. A send already tapped is the controller's and carries on. */
     /** Unless the step that is running can take the words itself (a hand at work in an app): then nothing stops, it adjusts from where it is, and the words join the thread when that step ends. */
-    fun followUp(sessionId: String, text: String, lookingAt: Looking? = null, deny: Set<String> = emptySet(), voice: Boolean = false): Job {
+    /** [context] = background as in [start]; words a running step takes keep it until they join the thread. */
+    fun followUp(sessionId: String, text: String, lookingAt: Looking? = null, deny: Set<String> = emptySet(), voice: Boolean = false, context: String? = null): Job {
         val q = queues[sessionId]
         // Only when no other task is in the same tool right now: the tool could not tell whose words they are (Codex P1).
         // Words join a running turn only under the same limit: otherwise they stop it and start their own (limited words must not run unlimited,
         // and the owner's plain words must not stay limited).
         if (q != null && synchronized(steering) { val t = q.tool
-                (t != null && q.deny == deny && q.voice == voice && queues.values.none { it !== q && it.tool === t } && t.steer(text)).also { if (it) q.said += text } }) {
+                (t != null && q.deny == deny && q.voice == voice && queues.values.none { it !== q && it.tool === t } && t.steer(text)).also { if (it) { q.said += text; if (context != null) q.saidContext = context } } }) {
             onStep("session $sessionId user words (${text.length} chars) taken by the running step")
             return CompletableDeferred(Unit)
         }
         q?.turn?.cancel()
         // No [deny] = the owner's own words on the phone: every tool.
-        return enqueue(sessionId) { turn(sessionId, userText(text, lookingAt?.let { "(Looking at: ${it.kind} id ${it.id})" }), TurnOrigin.OWNER, deny, voice = voice) }
+        return enqueue(sessionId) { turn(sessionId, userText(text, lookingAt?.let { "(Looking at: ${it.kind} id ${it.id})" }, context), TurnOrigin.OWNER, deny, voice = voice) }
     }
 
     /** Stop through the same cancellation path as new words, then archive without touching a waiting draft. */
@@ -432,10 +437,15 @@ class Agent(
         }
     }
 
-    /** Words a running step took ([followUp]): the owner's own, so [TurnOrigin.OWNER], under the turn's own limit. */
+    /** Words a running step took ([followUp]): the owner's own, so [TurnOrigin.OWNER], under the turn's own limit. Their background comes last, never first. */
     private suspend fun appendSteering(id: String, words: List<String>, content: JsonObject) {
-        store.append(id, Turn("user", content, TurnOrigin.OWNER, queues[id]?.let { q -> synchronized(steering) { q.deny } }.orEmpty(), queues[id]?.let { q -> synchronized(steering) { q.voice } } == true))
-        queues[id]?.let { q -> synchronized(steering) { q.said.subList(0, words.size).clear() } }
+        val context = queues[id]?.let { q -> synchronized(steering) { q.saidContext } }
+        val withContext = if (context == null) content else buildJsonObject {
+            content.forEach { (k, v) -> if (k != "parts") put(k, v) }
+            put("parts", JsonArray((content["parts"] as? JsonArray).orEmpty() + buildJsonObject { put("text", context) }))
+        }
+        store.append(id, Turn("user", withContext, TurnOrigin.OWNER, queues[id]?.let { q -> synchronized(steering) { q.deny } }.orEmpty(), queues[id]?.let { q -> synchronized(steering) { q.voice } } == true))
+        queues[id]?.let { q -> synchronized(steering) { q.said.subList(0, words.size).clear(); if (q.said.isEmpty()) q.saidContext = null } }
     }
 
     private suspend fun loop(id: String, firstTurnNo: Int, deny: Set<String> = emptySet(), voice: Boolean = false) {
@@ -771,9 +781,9 @@ class Agent(
         runCatching { onSettled(failed) }
     }
 
-    private fun userText(text: String, note: String? = null) = buildJsonObject {
+    private fun userText(text: String, vararg notes: String?) = buildJsonObject {
         put("role", "user")
-        put("parts", buildJsonArray { add(buildJsonObject { put("text", text) }); note?.let { n -> add(buildJsonObject { put("text", n) }) } })
+        put("parts", buildJsonArray { add(buildJsonObject { put("text", text) }); notes.filterNotNull().forEach { n -> add(buildJsonObject { put("text", n) }) } })
     }
     private fun ok() = buildJsonObject { put("ok", true) }
     private fun error(msg: String) = buildJsonObject { put("error", msg) }

@@ -39,7 +39,10 @@ object MisuraGraph {
     /** The owner's own Markdown files from a private repo (debug builds only; null in release). */
     var references: com.misura.phone.brain.References? = null; private set
     /** The realtime voice's way to the agent (debug builds declare the service). */
-    internal val voice = com.misura.phone.voice.live.VoiceWork(scope, { agent }, { sessions.load(it) }, { sessions.turns(it) })
+    internal val voice = com.misura.phone.voice.live.VoiceWork(scope, { agent }, { sessions.load(it) }, { sessions.turns(it) },
+        about = { voiceAbout() }, index = { references?.indexHead(com.misura.phone.voice.live.VOICE_INDEX_MAX) })
+    /** Who the owner is, short, for the voice's prompt (debug builds; set in init). */
+    @Volatile private var voiceAbout: () -> String? = { null }
     /** Kept Home shortcuts: one store, shared by the shortcut tool and Home. */
     lateinit var shortcuts: com.misura.phone.shortcut.ShortcutStore; private set
     /** The one owner of every shortcut mutation (store write + pins). */
@@ -51,8 +54,9 @@ object MisuraGraph {
     /** The OpenAI key the voice conversation uses, for speaking outside a conversation (navigation turns); null when the voice is not OpenAI. */
     internal fun openAiVoiceKey(): String? = if (credentials.voice() == com.misura.phone.setup.VoiceProvider.OPENAI) credentials.voiceKey() else null
     internal fun voiceCodec(): com.misura.phone.voice.live.VoiceCodec? = when (credentials.voice()) {
-        com.misura.phone.setup.VoiceProvider.OPENAI -> credentials.voiceKey()?.let { com.misura.phone.voice.live.OpenAiVoice(it) }
-        com.misura.phone.setup.VoiceProvider.GEMINI -> { val google = credentials.googleAccess(); runCatching { com.misura.phone.voice.live.GeminiVoice({ checkNotNull(google.tokens.token()) { "no token" } }, google.project) }.getOrNull() }
+        // The prompt with who the owner is: the one VoiceWork made when this conversation opened (VoiceLink opens it before the socket).
+        com.misura.phone.setup.VoiceProvider.OPENAI -> credentials.voiceKey()?.let { com.misura.phone.voice.live.OpenAiVoice(it, instructions = { voice.instructions }) }
+        com.misura.phone.setup.VoiceProvider.GEMINI -> { val google = credentials.googleAccess(); runCatching { com.misura.phone.voice.live.GeminiVoice({ checkNotNull(google.tokens.token()) { "no token" } }, google.project, instructions = { voice.instructions }) }.getOrNull() }
         null -> null
     }
     /** Place photos sized for the 3a's cards. */
@@ -115,6 +119,7 @@ object MisuraGraph {
         }
         val brainPrefs = app.getSharedPreferences("brain", Context.MODE_PRIVATE)
         credentials = com.misura.phone.setup.CredentialSettings(brainPrefs)
+        if (BuildConfig.DEBUG) voiceAbout = { com.misura.phone.brain.aboutWithNotes(brainPrefs.privateString(com.misura.phone.debug.ABOUT_KEY), com.misura.phone.brain.notes(brainPrefs), max = com.misura.phone.voice.live.VOICE_ABOUT_MAX, notesRoom = 700) }
         if (BuildConfig.DEBUG) references = com.misura.phone.brain.References(java.io.File(app.filesDir, "references"), brainPrefs, System::currentTimeMillis,
             com.misura.phone.brain.ZipDownload()::fetch).also { refs -> scope.launch { refs.refresh() } } // on start, in the background: nothing waits for it
         val routes = ModelRoutes(credentials::route)
