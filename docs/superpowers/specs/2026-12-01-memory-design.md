@@ -80,7 +80,7 @@ Notes and learned notes stay separate: a note is what he said; a learned note is
 - If it cannot tell which point he means, it asks one short question instead of guessing.
 - Screen (owner approved the pattern 1 Dec; mockup `misura-venture/plans/memory-2026-12-01/notes-mockup.html`): a "Notes ›" link next to "Earlier ›" on Home. The Notes screen reuses the native Earlier screen's parts (nav line, list lines, the same swipe-to-delete as Earlier/Home task lines), not new components.
   - List: newest first, each note as plain text with project tag and origin underneath; tap opens it, editable in place (Save / Delete).
-  - Many notes: section labels by time (Today, Yesterday, This week, Earlier), so a long list stays readable.
+  - Many notes: section labels by time (Today, Yesterday, This week, Earlier). Deferred after Astra's review (2 Dec): search covers a long list in v1.
   - Search: on the Notes screen the bottom field becomes "Search notes" (like the existing "Search apps" mode), matching text and project tag ("Hula" shows every Hula note).
   - Empty state: one plain line on how to add one ("Say or type: make a note of …").
 - Export: Markdown (one file per note, frontmatter = the record fields) through Android's share sheet.
