@@ -24,7 +24,7 @@ internal class VoiceWork(private val scope: CoroutineScope, private val agent: (
         val prev = desk; prev?.close()
         val resume = prev?.sessionId?.takeIf { now() - lastAt < RESUME_MS }
         if (resume != null) onStep("carries on the last conversation")
-        return VoiceDesk(scope, { agent().start(it, TurnOrigin.OWNER, DENIED) }, { id, text -> agent().followUp(id, text, deny = DENIED) }, load,
+        return VoiceDesk(scope, { agent().start(it, TurnOrigin.OWNER, DENIED, voice = true) }, { id, text -> agent().followUp(id, text, deny = DENIED, voice = true) }, load,
             { com.misura.core.agent.ownerUtterances(turns(it)).lastOrNull() }, reply, onStep = { lastAt = now(); onStep(it) }, resume = resume,
             handedOver = if (resume != null) prev.ownWords else emptyList()).also { desk = it }
     }

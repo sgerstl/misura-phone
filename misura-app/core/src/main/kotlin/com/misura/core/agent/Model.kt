@@ -45,7 +45,9 @@ enum class TurnOrigin { OWNER, SHORTCUT, ROUTINE, DEBUG, APP }
 /** One Gemini `Content` object, kept verbatim (thoughtSignature included). [origin]: see [TurnOrigin]; null on model turns, tool responses and turns stored before it existed. */
 @Serializable data class Turn(val role: String, val content: JsonObject, val origin: TurnOrigin? = null,
     /** Tools the turn these words began may not use (said by voice); kept so trying the same words again is limited the same way. */
-    val deny: Set<String> = emptySet())
+    val deny: Set<String> = emptySet(),
+    /** The words came by voice (a voice conversation's hand-over), never from "a call is open": a typed Home turn is false. Kept like [deny], so Try again and card taps go on as they were. */
+    val voice: Boolean = false)
 
 data class ToolSpec(val name: String, val description: String, val parameters: JsonObject)
 /** [id] is the model's own call id; null when the model gave none (then none goes back on the wire). */
@@ -80,6 +82,12 @@ suspend fun <T> retryBlips(block: suspend () -> T): T {
 const val WEB = "web"
 /** Same, for a step that wrote to or took from Misura's own notes. */
 const val NOTE = "note"
+/** The notebook tool's name, and the reserved argument code puts on its calls ("voice" | "typed", from the turn's own flag; whatever the model wrote there is replaced). */
+const val NOTE_TOOL = "note"
+const val NOTE_VIA = "NOTE_VIA"
+/** The isolated owner-ask call's one-field yes/no tool ([Agent]). */
+const val OWNER_ASKED_TOOL = "owner_asked"
+internal val OWNER_ASKED = ToolSpec(OWNER_ASKED_TOOL, "Say whether the owner, in their own latest words, asked for this. asked = true only for a clear yes; any doubt is false.", schema("asked" to "boolean", required = listOf("asked")))
 
 interface Brain { suspend fun next(system: String, turns: List<Turn>, tools: List<ToolSpec>): BrainReply }
 /**
@@ -111,6 +119,10 @@ interface Tool {
     fun effectApp(result: JsonObject): String? = null
     /** Acts only on the user's own word (it writes memory): refused once another tool brought outside text into the same turn. */
     val userOnly: Boolean get() = false
+    /** Writes only when the owner, in their own latest words, asked for it ([ownerAction]): code checks with an isolated model call and the turn's origin before [run]. Unlike [userOnly], the text may come from the whole conversation. */
+    val ownerRequest: Boolean get() = false
+    /** With [ownerRequest]: what the owner must have asked for in this call ("add", "edit", "delete"); null = this call needs no ask (a read). */
+    fun ownerAction(args: JsonObject): String? = null
     /**
      * Words the user said while this tool is running. True = the tool took them and carries on from where it is;
      * false = it can't (the default): then the running work is stopped and the words start a new turn.

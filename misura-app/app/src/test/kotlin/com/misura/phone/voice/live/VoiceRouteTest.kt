@@ -56,6 +56,7 @@ class VoiceRouteTest {
         r.ran shouldBe listOf("look"); r.results() shouldBe listOf("c1" to "Closes at seven.")
         r.sent.last() shouldBe """{"type":"response.create"}"""
         val turn = r.store.t.values.single().first()
+        turn.voice shouldBe true // a voice hand-over carries its modality; the note tool records "voice" from it
         turn.origin shouldBe TurnOrigin.OWNER; turn.content.toString() shouldContain "when does it close"; turn.content.toString() shouldNotContain "buy a car"
         r.others.size shouldBe 1 // alerts and routines still hear it
         r.link.close(); advanceUntilIdle()
