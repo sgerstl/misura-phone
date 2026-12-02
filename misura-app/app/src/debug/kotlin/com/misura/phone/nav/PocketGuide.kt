@@ -47,7 +47,7 @@ class PocketGuide(private val app: Application) : Guide {
         if (info.navState != com.google.android.libraries.mapsplatform.turnbyturn.model.NavState.ENROUTE) return
         // A new route may reuse step numbers: its turns are new (Codex P2). What waits to be said is dropped; what plays is not cut, and a
         // new route that goes on the same way is not said again (2 Dec walk: a reroute seconds after the start cut the first line off).
-        if (info.routeChanged && going != null) { voice.dropWaiting(); narrator?.reroute() }
+        if (info.routeChanged && going != null) narrator?.reroute(lastUnheard = voice.dropWaiting())
         val step = info.currentStep ?: return
         val after = info.remainingSteps?.firstOrNull { it.stepNumber != step.stepNumber }?.let { s -> s.stepNumber?.let { NextStep(it, s.fullInstructionText.orEmpty(), s.distanceFromPrevStepMeters) } }
         narrator?.next(step.stepNumber ?: return, step.fullInstructionText.orEmpty(), info.distanceToCurrentStepMeters,

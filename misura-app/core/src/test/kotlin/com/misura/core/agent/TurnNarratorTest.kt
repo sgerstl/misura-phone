@@ -55,6 +55,11 @@ class TurnNarratorTest {
         m.next(2, "Turn left onto Park Lane", 500) shouldBe "In 500 metres, turn left onto Park Lane"
         m.reroute()
         m.next(2, "Turn left onto Park Lane", 10) shouldBe "Turn left onto Park Lane"
+        // Codex re-check: a line dropped before it played is said by the new route even if it is the same.
+        val k = TurnNarrator(soonMetres = 25)
+        k.next(1, "Head south on Main Street", 0, depart = true, road = "Main Street", after = first) shouldBe "Follow Main Street for 600 metres, then turn left onto Park Lane"
+        k.reroute(lastUnheard = true)
+        k.next(1, "Head south on Main Street", 0, depart = true, road = "Main Street", after = first) shouldBe "Follow Main Street for 600 metres, then turn left onto Park Lane"
         // A step number reused by the new route is still news.
         n.reroute()
         n.next(2, "Turn left onto Oak Street", 200) shouldBe "In 200 metres, turn left onto Oak Street"

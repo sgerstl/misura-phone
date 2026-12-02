@@ -131,10 +131,11 @@ class VoiceDesk(
         if (text.isEmpty()) { onStep("hand-over without words"); if (waiting == call) waiting = null; reply(call, NO_WORDS); return }
         onStep("hand-over (${text.length} chars)")
         ours += text
-        // A carried-on session deleted meanwhile (cleared on the phone) is not followed into nothing: start afresh (Codex P2).
-        val id = session?.takeIf { load(it) != null }
-        if (id == null) session = null
         try {
+            // A carried-on session deleted meanwhile (cleared on the phone) is not followed into nothing: start afresh (Codex P2).
+            // Inside the try: a store that fails here answers FAILED like any other hand-over failure (Codex re-check).
+            val id = session?.takeIf { load(it) != null }
+            if (id == null) session = null
             if (id == null) { jobs++; try { session = start(text) } finally { jobs-- } ; look() }
             else { val job = followUp(id, text); jobs++; scope.launch { job.join(); work.trySend { jobs--; look() } } }
         } catch (e: kotlinx.coroutines.CancellationException) { throw e }
@@ -148,7 +149,8 @@ class VoiceDesk(
     private suspend fun look() {
         val call = waiting ?: return
         if (held != null || jobs > 0 || talking || settling) return
-        val s = load(session ?: return) ?: return
+        // Deleted while its turn ran: the call still gets an answer instead of waiting for good (Codex re-check).
+        val s = load(session ?: return) ?: run { waiting = null; onStep("session gone"); reply(call, FAILED); return }
         if (s.status == SessionStatus.THINKING) return
         // The owner went on from the phone in this session: that answer is theirs there, not this call's.
         val text = if (latestWords(s.id)?.let { !isOurs(it.trim()) } == true) TAKEN_OVER else spoken(s)

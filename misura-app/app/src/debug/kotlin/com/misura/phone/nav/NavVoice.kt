@@ -43,10 +43,13 @@ class NavVoice(private val app: Context) {
     init { CoroutineScope(SupervisorJob() + Dispatchers.IO).launch { for (l in lines) if (l.epoch == epoch && l.waiting == waiting) runCatching { speak(l.epoch, l.waiting, l.text, l.headphonesOnly) }.onFailure { Log.i(TAG, "speak failed ${it.javaClass.simpleName}") } } }
 
     /** [headphonesOnly]: said in Misura's voice on connected headphones, else not at all (never the phone's speaker or its own voice). */
-    fun say(line: String, headphonesOnly: Boolean = false) { lines.trySend(Line(epoch, waiting, line, headphonesOnly)) }
+    fun say(line: String, headphonesOnly: Boolean = false) { unplayed = true; lines.trySend(Line(epoch, waiting, line, headphonesOnly)) }
+    /** A line was handed in and has not started playing (waiting, or its speech still being made). */
+    @Volatile private var unplayed = false
 
     /** Drops what waits; what plays goes on. */
-    fun dropWaiting() { waiting++ }
+    /** Returns whether a line that had not played yet was dropped. */
+    fun dropWaiting(): Boolean { waiting++; return unplayed.also { unplayed = false } }
 
     /** Drops what waits and stops what plays. */
     fun clear() { epoch++; tts?.stop() }
@@ -62,7 +65,11 @@ class NavVoice(private val app: Context) {
         val focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK).setAudioAttributes(attrs).build()
         audio.requestAudioFocus(focus)
         try {
-            if (pcm != null) play(e, pcm, ears) else phoneVoice(e, line)
+            if (pcm != null) {
+                // The last checks right before sound: a reroute, a stop or a new conversation meanwhile drops it (Codex re-check).
+                if (e != epoch || w != waiting || (headphonesOnly && com.misura.phone.voice.live.VoiceWork.running)) return
+                unplayed = false; play(e, pcm, ears)
+            } else phoneVoice(e, w, line)
             Log.i(TAG, "${if (e == epoch) "said" else "cut off"} ${line.length} chars (${if (pcm != null) "Misura's voice" else "phone voice"})")
         } finally { audio.abandonAudioFocusRequest(focus) }
     }
@@ -116,9 +123,10 @@ class NavVoice(private val app: Context) {
     }
 
     /** Holds the focus until the engine says the line is done (or failed), at most 15 s (Codex P2). */
-    private suspend fun phoneVoice(e: Int, line: String) {
+    private suspend fun phoneVoice(e: Int, w: Int, line: String) {
         val engine = engine() ?: return
-        if (e != epoch) return // stopped while the engine was starting (Codex P1)
+        if (e != epoch || w != waiting) return // stopped or rerouted while the engine was starting (Codex P1, re-check)
+        unplayed = false
         val done = kotlinx.coroutines.CompletableDeferred<Unit>()
         engine.setOnUtteranceProgressListener(object : android.speech.tts.UtteranceProgressListener() {
             override fun onStart(id: String?) {}

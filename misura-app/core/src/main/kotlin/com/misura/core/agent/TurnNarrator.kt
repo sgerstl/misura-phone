@@ -65,8 +65,11 @@ class TurnNarrator(private val soonMetres: Int) {
         return null
     }
 
-    /** The route changed: its steps are new (step numbers may repeat), but what was just said is remembered. */
-    fun reroute() { step = null; announced = null; close = false; rerouted = true }
+    /**
+     * The route changed: its steps are new (step numbers may repeat), but what was just said is remembered. [lastUnheard]: the last line
+     * was dropped before it played, so the new route says it again (Codex re-check: a line never heard must not count as said).
+     */
+    fun reroute(lastUnheard: Boolean = false) { step = null; announced = null; close = false; rerouted = true; if (lastUnheard) lastKey = null }
 
     private fun lower(s: String) = s.replaceFirstChar { it.lowercase(Locale.ROOT) }
 

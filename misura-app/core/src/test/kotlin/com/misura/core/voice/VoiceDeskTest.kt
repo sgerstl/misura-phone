@@ -129,6 +129,21 @@ class VoiceDeskTest {
         replies shouldBe listOf("c" to "Place")
         desk.close()
     }
+    /** Codex re-check: a session deleted while its turn ran still answers the call; a store that throws answers FAILED. */
+    @Test fun aSessionGoneOrAStoreFailingStillAnswersTheCall() = runTest {
+        val replies = mutableListOf<Pair<String, String>>()
+        var s: Session? = Session("s", SessionStatus.THINKING, 0, 0)
+        val turn = Job()
+        val desk = VoiceDesk(this, { "s" }, { _, _ -> turn }, { s }, { null }, { c, t -> replies += c to t }, resume = "s")
+        desk.on(VoiceEvent.Heard("i", "more", true)); desk.on(VoiceEvent.HandOver("c")); testScheduler.runCurrent()
+        s = null; turn.complete(); advanceUntilIdle()
+        replies shouldBe listOf("c" to VoiceDesk.FAILED)
+        desk.close()
+        val failing = VoiceDesk(this, { "s" }, { _, _ -> Job() }, { error("store down") }, { null }, { c, t -> replies += c to t }, resume = "s")
+        failing.on(VoiceEvent.Heard("j", "again", true)); failing.on(VoiceEvent.HandOver("d")); advanceUntilIdle()
+        replies.last() shouldBe ("d" to VoiceDesk.FAILED)
+        failing.close()
+    }
     /** Codex review: Home went on in the same session; its answer must not be spoken as this call's. */
     @Test fun anAnswerToWordsTypedOnThePhoneIsNotSpoken() = rig {
         heard("coffee"); call("a"); step(); typed = "and what about Anna's letter"; settle("Private answer"); go()
