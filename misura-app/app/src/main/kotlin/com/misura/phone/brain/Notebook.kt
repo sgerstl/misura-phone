@@ -41,30 +41,29 @@ class Notebook(private val prefs: SharedPreferences, private val clock: () -> Lo
     private val lock = Mutex()
     private val json = Json { ignoreUnknownKeys = true }
     private val list = ListSerializer(Note.serializer())
-    /** Notes whose save was not confirmed (Android may still hold them in memory): never handed back as "saved" until a commit succeeds. */
-    private val unconfirmed = mutableSetOf<String>()
+    /** The last list the store CONFIRMED (read from it once, then set by every commit that returned true): a write that was not confirmed never shows, so a row stays, an old text stays and a retry acts on the real state. */
+    @Volatile private var confirmed: List<Note>? = null
 
     /** Every note, oldest first; null = the store holds something that can't be read (nothing is changed then). */
     fun all(): List<Note>? {
+        confirmed?.let { return it }
         val stored = prefs.privateString(NOTEBOOK_KEY, cipher)
-        if (stored == null) return if (prefs.contains(NOTEBOOK_KEY)) null else emptyList()
-        return runCatching { json.decodeFromString(list, stored) }.getOrNull()
+        val read = if (stored == null) { if (prefs.contains(NOTEBOOK_KEY)) return null else emptyList() }
+        else runCatching { json.decodeFromString(list, stored) }.getOrNull() ?: return null
+        confirmed = read
+        return read
     }
 
-    private fun save(notes: List<Note>) = prefs.putSecret(NOTEBOOK_KEY, json.encodeToString(list, notes), cipher)
+    private fun save(notes: List<Note>) = prefs.putSecret(NOTEBOOK_KEY, json.encodeToString(list, notes), cipher).also { if (it) confirmed = notes }
 
     /** The saved note, or the one already saved from the same words within 2 minutes (a retried or repeated save); null = not saved. */
     suspend fun add(text: String, origin: String, project: String?): Note? = lock.withLock {
         val notes = all() ?: return@withLock null
         val now = clock()
         val words = text.trim()
-        notes.firstOrNull { now - it.created < DUPLICATE_WINDOW_MS && it.text.trim().equals(words, ignoreCase = true) }?.let { dup ->
-            // A copy that was never confirmed is written again, and reported by that commit.
-            if (dup.id !in unconfirmed) return@withLock dup
-            return@withLock if (save(notes)) dup.also { unconfirmed.clear() } else null
-        }
+        notes.firstOrNull { now - it.created < DUPLICATE_WINDOW_MS && it.text.trim().equals(words, ignoreCase = true) }?.let { return@withLock it }
         val note = Note(UUID.randomUUID().toString(), now, now, words, origin, project?.trim()?.takeIf { it.isNotEmpty() })
-        if (save(notes + note)) note.also { unconfirmed.clear() } else { unconfirmed += note.id; null }
+        if (save(notes + note)) note else null
     }
 
     suspend fun edit(id: String, text: String): Boolean = lock.withLock {

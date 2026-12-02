@@ -79,6 +79,15 @@ fun notesMarkdown(notes: List<Note>): String = notes.joinToString("\n") { n ->
     }
 }
 
+/** Most characters one share carries (it travels as text through the system, never as a file on disk). */
+const val EXPORT_MAX = 200 * 1024
+
+/** Shares [markdown] through [launch]; null = launched, else the line to show (too large, or sharing would not open). */
+fun shareOutcome(markdown: String, launch: (String) -> Unit): String? {
+    if (markdown.length > EXPORT_MAX) return "Too many notes to share at once."
+    return try { launch(markdown); null } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { "Couldn't open sharing." }
+}
+
 /** The system share sheet with [markdown] as plain text. */
 fun shareNotes(context: Context, markdown: String) {
     val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, markdown)
@@ -123,7 +132,7 @@ fun NotesPane(nav: Nav, onNav: (Nav) -> Unit, onHome: () -> Unit, notebook: Note
                     if (!withContext(Dispatchers.IO) { notebook.delete(n.id) }) { line = "Not deleted. Try again."; error("not deleted") }
                     line = null; notes = withContext(Dispatchers.IO) { notebook.all() }
                 },
-                onExport = { notes?.let { onExport(notesMarkdown(it.matching(""))) } })
+                onExport = { notes?.let { line = shareOutcome(notesMarkdown(it.matching("")), onExport) } })
         }
     }
 }
@@ -165,7 +174,10 @@ fun NoteCard(note: Note, onSave: suspend (String) -> Boolean, onDelete: suspend 
     Column(Modifier.fillMaxWidth().background(M.surface, RoundedCornerShape(LocalRadii.current.card)).padding(M.p), verticalArrangement = Arrangement.spacedBy(M.p)) {
         Column(Modifier.padding(start = 12.u, end = 12.u, top = 8.u, bottom = 8.u), verticalArrangement = Arrangement.spacedBy(4.u)) {
             Text(noteSubline(note), style = T.src)
-            Field(text, { text = it; problem = null }, hint = "Note", label = "Note text")
+            // Bounded (about 8 lines, scrolls inside) so the error and the buttons below it never leave the screen; locked while a save is out.
+            Column(Modifier.heightIn(max = 160.dp).verticalScroll(rememberScrollState())) {
+                Field(text, { text = it; problem = null }, hint = "Note", label = "Note text", acceptInput = !busy)
+            }
             val say = if (over) "$length characters, over the $NOTE_MAX limit. Shorten it." else problem
             if (say != null) Text(say, style = ST.step, color = M.text2, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
         }

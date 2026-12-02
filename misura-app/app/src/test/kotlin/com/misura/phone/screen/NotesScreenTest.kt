@@ -13,6 +13,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
@@ -48,7 +51,7 @@ class NotesScreenTest {
     private val cipher = StorageCipher({ key }, { })
     private val prefs = ApplicationProvider.getApplicationContext<Context>().getSharedPreferences("notes-screen-${System.nanoTime()}", Context.MODE_PRIVATE)
     private var now = 10_000_000L
-    private val notebook = Notebook(prefs, { now }, cipher)
+    private val notebook: Notebook by lazy { Notebook(flaky, { now }, cipher) }
 
     private fun n(id: String, created: Long, text: String, origin: String = "typed", project: String? = null) = Note(id, created, created, text, origin, project)
 
@@ -172,10 +175,67 @@ class NotesScreenTest {
         assertEquals(listOf("Keep me"), runBlocking { notebook.all()!!.map { it.text } })
         // A save that is not confirmed is never shown as saved.
         rule.onNodeWithText("Keep me").performClick()
-        prefs.edit().putString("notebook", "garbage").commit() // the store became unreadable under it: edit() reports false
+        flaky.failNext = true
         rule.onNode(hasSetTextAction()).performTextReplacement("Keep me, changed")
         rule.onNodeWithText("Save").performClick()
         rule.waitUntil(5_000) { runCatching { rule.onNodeWithText("Not saved").assertExists() }.isSuccess }
+        // Back to the list and open it again: the old words, never the unconfirmed ones.
+        rule.onNodeWithText("‹ Notes").performClick()
+        rule.waitUntil(5_000) { runCatching { rule.onNodeWithText("Keep me").assertExists() }.isSuccess }
+        rule.onNodeWithText("Keep me, changed").assertDoesNotExist()
+    }
+
+    /** Commit updates what Android holds in memory but reports failure, once. */
+    private class FlakyPrefs(val base: android.content.SharedPreferences) : android.content.SharedPreferences by base {
+        var failNext = false
+        override fun edit(): android.content.SharedPreferences.Editor = object : android.content.SharedPreferences.Editor by base.edit() {
+            val e = base.edit()
+            override fun putString(k: String, v: String?) = apply { e.putString(k, v) }
+            override fun commit(): Boolean { val ok = e.commit(); return if (failNext) { failNext = false; false } else ok }
+        }
+    }
+    private val flaky = FlakyPrefs(prefs)
+
+    @Test fun aFailedDeleteOrEditNeverShowsAsDone() = runBlocking {
+        val book = Notebook(flaky, { now }, cipher)
+        val a = book.add("First", "typed", null)!!; now += 60_000; val b = book.add("Second", "typed", null)!!
+        flaky.failNext = true
+        assertFalse(book.delete(a.id))
+        assertEquals(listOf("First", "Second"), book.all()!!.map { it.text })      // the row stays
+        assertTrue(book.delete(a.id))                                              // the retry acts on the real state
+        assertEquals(listOf("Second"), book.all()!!.map { it.text })
+        flaky.failNext = true
+        assertFalse(book.edit(b.id, "Second, changed"))
+        assertEquals("Second", book.all()!!.single().text)                         // old words, find() too
+        assertEquals("Second", book.find("second").single().text)
+        assertTrue(book.edit(b.id, "Second, changed"))
+        assertEquals("Second, changed", book.all()!!.single().text)
+    }
+
+    @Test fun typingIsIgnoredWhileSaving() {
+        val gate = kotlinx.coroutines.CompletableDeferred<Boolean>()
+        rule.setContent { MisuraSurface { NoteCard(n("a", 1, "Words"), onSave = { gate.await() }, onDelete = { true }) } }
+        rule.onNodeWithText("Save").performClick()
+        rule.onNode(hasSetTextAction()).performTextInput(" more")
+        rule.onNode(hasSetTextAction()).assertTextEquals("Words")
+        gate.complete(true)
+    }
+
+    @Test fun aLongNoteStillShowsTheErrorAndTheButtons() {
+        val long = (1..40).joinToString("\n") { "line number $it" } // 40 lines, over 400 characters
+        rule.setContent { MisuraSurface { NoteCard(n("a", 1, long), onSave = { true }, onDelete = { true }) } }
+        rule.onNodeWithText("Save").assertIsDisplayed()
+        rule.onNodeWithText("Delete").assertIsDisplayed()
+        rule.onNode(hasText("over the $NOTE_MAX limit", substring = true)).assertIsDisplayed()
+    }
+
+    @Test fun exportIsRefusedPastTheSizeLimitAndLaunchFailuresAreSaid() {
+        val sent = mutableListOf<String>()
+        assertNull(shareOutcome("x".repeat(EXPORT_MAX)) { sent += it })
+        assertEquals(1, sent.size)
+        assertEquals("Too many notes to share at once.", shareOutcome("x".repeat(EXPORT_MAX + 1)) { sent += it })
+        assertEquals(1, sent.size)
+        assertEquals("Couldn't open sharing.", shareOutcome("x") { throw android.content.ActivityNotFoundException() })
     }
 
     @Test fun unreadableNotebookShowsOneLine() {
