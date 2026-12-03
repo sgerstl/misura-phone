@@ -140,6 +140,15 @@ fun HomeAtmosphere(listening: Boolean, level: () -> Float, targetIn: () -> Float
         // Cache spatial phases, not frame state; only this drawing leaf observes time and voice amplitude.
         val grain = FloatArray(columns * rows) { i -> ((sin(i * 127.1) * 43758.5453) % 1.0 + 1.0).rem(1.0).toFloat() }
         val chars = " .:+*ox#%@".map(Char::toString)
+        // Each glyph drawn once into an alpha-only strip (3 Dec): an ALPHA_8 bitmap draws in the paint's colour, so each cell stamps
+        // its glyph with its own colour and alpha instead of laying out text every frame. Centred like Paint.Align.CENTER, on the baseline.
+        val fm = paint.fontMetrics
+        val slot = ceil(chars.maxOf { paint.measureText(it) } + 2f).toInt()
+        val glyphH = ceil(fm.descent - fm.ascent + 2f).toInt()
+        val atlas = android.graphics.Bitmap.createBitmap(slot * chars.size, glyphH, android.graphics.Bitmap.Config.ALPHA_8)
+        android.graphics.Canvas(atlas).let { c -> chars.forEachIndexed { k, ch -> c.drawText(ch, k * slot + slot / 2f, 1f - fm.ascent, paint) } }
+        val src = android.graphics.Rect(); val dst = android.graphics.RectF()
+        val stamp = Paint(Paint.FILTER_BITMAP_FLAG)
         // Everything that depends only on where a cell is, worked out once per size, not per frame (3 Dec: per-frame math for ~30k
         // cells was most of Misura's idle CPU on Home). Same numbers as before; [field0] is the field without a voice.
         val n = columns * rows
@@ -195,8 +204,13 @@ fun HomeAtmosphere(listening: Boolean, level: () -> Float, targetIn: () -> Float
                     val alpha = min(.78f, density * .88f) * strength * edgeA[i]
                     // Under 2% opacity a glyph is invisible on the dark screen: skip it, so quiet screens draw far fewer glyphs.
                     if (alpha < .02f) continue
-                    paint.setARGB((alpha * 255).toInt(), (219 + density * 30).toInt(), (86 + density * 35).toInt(), (36 + density * 12).toInt())
-                    canvas.nativeCanvas.drawText(chars[(density * chars.size).toInt().coerceIn(1, chars.lastIndex)], x + sin(t * .55f + phase), y + cos(t * .47f + phase), paint)
+                    stamp.setARGB((alpha * 255).toInt(), (219 + density * 30).toInt(), (86 + density * 35).toInt(), (36 + density * 12).toInt())
+                    val k = (density * chars.size).toInt().coerceIn(1, chars.lastIndex)
+                    val left = x + sin(t * .55f + phase) - slot / 2f
+                    val glyphTop = y + cos(t * .47f + phase) + fm.ascent - 1f
+                    src.set(k * slot, 0, (k + 1) * slot, glyphH)
+                    dst.set(left, glyphTop, left + slot, glyphTop + glyphH)
+                    canvas.nativeCanvas.drawBitmap(atlas, src, dst, stamp)
                 }
             }
         }
