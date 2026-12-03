@@ -190,8 +190,10 @@ fun YourGo(modifier: Modifier = Modifier, size: androidx.compose.ui.unit.Dp = 14
     val context = androidx.compose.ui.platform.LocalContext.current
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     androidx.compose.runtime.LaunchedEffect(lifecycle) {
-        if (android.provider.Settings.Global.getFloat(context.contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f) { beat = 1f; return@LaunchedEffect }
         lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
+            // Read on every resume: the setting is changed in Settings, i.e. away from here. ponytail: a change while Home stays in
+            // front (adb) shows at the next resume; the texture's ContentObserver is the upgrade path if that ever matters.
+            if (android.provider.Settings.Global.getFloat(context.contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f) { beat = 1f; kotlinx.coroutines.awaitCancellation() }
             val since = android.os.SystemClock.uptimeMillis()
             var start = -1L
             while (true) {
