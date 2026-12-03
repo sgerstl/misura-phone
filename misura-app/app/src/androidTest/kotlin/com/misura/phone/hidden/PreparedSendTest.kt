@@ -109,13 +109,14 @@ class PreparedSendTest {
         override suspend fun next(system: String, turns: List<Turn>, tools: List<ToolSpec>): BrainReply { calls++; return q.removeFirst()() }
     }
     /** The hand model: open FriendB's chat, type the words, tap Send naming the chat. Counts its rounds. */
-    private inner class Hand(val text: String) : Brain {
+    private inner class Hand(val text: String, val types: Boolean = true) : Brain {
         var rounds = 0
         /** On the screen shown last (the turn can also carry earlier screens). */
         private fun at(t: String, words: String) = Regex("""\[(\d+)] \w+ \\"${Regex.escape(words)}\\"""").findAll(t).last().groupValues[1].toInt()
         override suspend fun next(system: String, turns: List<Turn>, tools: List<ToolSpec>): BrainReply {
             val t = turns.last().content.toString()
-            val (name, args) = when (rounds++) {
+            // Without typing, the Send tap comes straight after opening the chat.
+            val (name, args) = when (rounds++.let { if (!types && it >= 1) it + 1 else it }) {
                 0 -> "tap" to buildJsonObject { put("i", at(t, "FriendB")) }
                 1 -> "type" to buildJsonObject { put("i", Regex("""\[(\d+)] field""").find(t)!!.groupValues[1].toInt()); put("text", text) }
                 2 -> "tap" to buildJsonObject { put("i", at(t, "Send")); put("to", at(t, "FriendB")) }
@@ -126,9 +127,9 @@ class PreparedSendTest {
     }
 
     /** The production wiring of MisuraGraph for this route: UseApp's stopped message → ChatDrafter.prepared → Controller → AppSendHand. */
-    private inner class Rig(val main: Script, val hand: Hand, tap: (suspend (DisplaySession, Int, Int) -> Boolean?)? = null, val hints: com.misura.phone.hands.RouteHints? = null) {
+    private inner class Rig(val main: Script, val hand: Hand, tap: (suspend (DisplaySession, Int, Int) -> Boolean?)? = null, val hints: com.misura.phone.hands.RouteHints? = null, parkMs: Long = 5 * 60_000) {
         val store = RoomSessionStore(db); val tasks = RoomTaskStore(db)
-        val useApp = UseApp(screen, hand, maxActions = 6, scope = scope, log = { android.util.Log.i("MisuraAgent", it) }).also { hands += it }
+        val useApp = UseApp(screen, hand, maxActions = 6, scope = scope, parkMs = parkMs, log = { android.util.Log.i("MisuraAgent", it) }).also { hands += it }
         val sendHand = if (tap == null) AppSendHand(useApp) else AppSendHand(useApp, tap = tap)
         val controller = Controller(tasks, listOf(sendHand), System::currentTimeMillis, scope, reconcileDelays = listOf(300L, 300L))
         val drafter = ChatDrafter({ emptyList() }, { "Testchat" }, tasks, controller, System::currentTimeMillis, { emptyList() }, hints = hints)
@@ -253,6 +254,38 @@ class PreparedSendTest {
         r.main.calls shouldBe mainCalls; hand.rounds shouldBe handRounds
         chatNow("see you soon") shouldBe (1 to "")
         link.close()
+    }
+
+    /** Walk 3 Dec: a prepared message that ran out left its words typed in the app's field (the app keeps drafts), ready to go out by accident. */
+    @Test fun aPreparedMessageThatRunsOutLeavesNothingTypedInTheApp() {
+        val r = Rig(Script(useAppCall("send left words to FriendB")), Hand("left words"), parkMs = 4_000)
+        r.home()
+        ask("tell FriendB left words"); rule.waitUntil(30_000) { r.message()?.state == TaskState.NEEDS_APPROVAL }; waitText("Send")
+        Thread.sleep(7_000) // the screen ran out and closed
+        chatNow("left words") shouldBe (0 to "")
+    }
+
+    /** The owner opens the app (production: ScreenReader.userOpened → appOpened): the waiting words are taken out, and the old card's Send sends nothing. */
+    @Test fun aPreparedMessageVoidedByTheAppOpeningLeavesNothingTypedAndItsSendSendsNothing() {
+        val r = Rig(Script(useAppCall("send voided words to FriendB")), Hand("voided words"))
+        r.home()
+        ask("tell FriendB voided words"); rule.waitUntil(30_000) { r.message()?.state == TaskState.NEEDS_APPROVAL }; waitText("Send")
+        r.useApp.appOpened(TEST_PKG)
+        Thread.sleep(2_000)
+        rule.onNodeWithText("Send", substring = true).performClick()
+        rule.waitUntil(15_000) { r.message()?.state == TaskState.FAILED }
+        chatNow("voided words") shouldBe (0 to "")
+    }
+
+    /** Words already in the app's field are the owner's: a message prepared from them runs out and leaves them there. */
+    @Test fun aDraftTheOwnerLeftInTheAppIsNeverTakenOut() {
+        runBlocking { val s = screen.open(720, 1600, 320)
+            try { check(TestChatScript(screen, ScreenReader).openChat(s, "FriendB")); check(com.misura.phone.hidden.HiddenInput.setText(s, ENTRY, "my own words")) } finally { screen.close(s) } }
+        val r = Rig(Script(useAppCall("send what is typed to FriendB")), Hand("unused", types = false), parkMs = 4_000)
+        r.home()
+        ask("send FriendB what is typed"); rule.waitUntil(30_000) { r.message()?.state == TaskState.NEEDS_APPROVAL }; waitText("Send")
+        Thread.sleep(7_000)
+        chatNow("my own words") shouldBe (0 to "my own words")
     }
 
     /** Step 4 on the real route: a quick-reply miss, the message prepared in the app, a confirmed Send: the app is learned for that name. */
