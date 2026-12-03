@@ -184,8 +184,10 @@ class VoiceService : Service() {
             val sendLost = java.util.concurrent.atomic.AtomicReference<String?>(null)
             // Once per conversation. The snapshot is taken before anything waits on the link's lock; the log line can never stop or delay the end.
             fun lost(what: String, w: WebSocket, t: Throwable?, end: () -> Unit) {
-                val li = lastIn.get(); val ins = inSince.get(); val q = w.queueSize(); val sl = sendLost.get()
-                val real = sl != null || !link.isClosed() // closed already, with no refused send = the conversation ending, not a drop
+                val li = lastIn.get(); val ins = inSince.get(); val q = w.queueSize()
+                // The reason is read after the closed check: a send refused while this waited on the lock has set it by then (Codex re-check).
+                val open = !link.isClosed(); val sl = sendLost.get()
+                val real = open || sl != null // closed already, with no refused send = the conversation ending, not a drop
                 end()
                 if (real && logged.compareAndSet(false, true)) runCatching { drop(if (sl != null) "$sl, then $what" else what, q, since, li, ins, t) }
             }
