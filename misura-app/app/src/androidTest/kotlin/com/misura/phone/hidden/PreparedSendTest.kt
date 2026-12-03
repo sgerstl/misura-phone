@@ -35,6 +35,8 @@ import com.misura.phone.voice.live.VoiceOut
 import com.misura.phone.voice.live.VoiceSocket
 import com.misura.phone.voice.live.VoiceWork
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldContain
+import io.kotest.matchers.string.shouldNotContain
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -106,10 +108,12 @@ class PreparedSendTest {
     private fun says(t: String): () -> BrainReply = { BrainReply.Text(model { put("text", t) }, t) }
     private class Script(vararg replies: () -> BrainReply) : Brain {
         private val q = ArrayDeque(replies.toList()); var calls = 0
-        override suspend fun next(system: String, turns: List<Turn>, tools: List<ToolSpec>): BrainReply { calls++; return q.removeFirst()() }
+        /** Per call: the system prompt and the newest turn as the model got them (the tool result it answers). */
+        val saw = mutableListOf<Pair<String, String>>()
+        override suspend fun next(system: String, turns: List<Turn>, tools: List<ToolSpec>): BrainReply { calls++; saw += system to turns.last().content.toString(); return q.removeFirst()() }
     }
     /** The hand model: open FriendB's chat, type the words, tap Send naming the chat. Counts its rounds. */
-    private inner class Hand(val text: String, val types: Boolean = true) : Brain {
+    private inner class Hand(val text: String, val types: Boolean = true, val title: String = "FriendB") : Brain {
         var rounds = 0
         /** On the screen shown last (the turn can also carry earlier screens). */
         private fun at(t: String, words: String) = Regex("""\[(\d+)] \w+ \\"${Regex.escape(words)}\\"""").findAll(t).last().groupValues[1].toInt()
@@ -117,9 +121,9 @@ class PreparedSendTest {
             val t = turns.last().content.toString()
             // Without typing, the Send tap comes straight after opening the chat.
             val (name, args) = when (rounds++.let { if (!types && it >= 1) it + 1 else it }) {
-                0 -> "tap" to buildJsonObject { put("i", at(t, "FriendB")) }
+                0 -> "tap" to buildJsonObject { put("i", at(t, title)) }
                 1 -> "type" to buildJsonObject { put("i", Regex("""\[(\d+)] field""").find(t)!!.groupValues[1].toInt()); put("text", text) }
-                2 -> "tap" to buildJsonObject { put("i", at(t, "Send")); put("to", at(t, "FriendB")) }
+                2 -> "tap" to buildJsonObject { put("i", at(t, "Send")); put("to", at(t, title)) }
                 else -> "done" to buildJsonObject { put("result", "ok") }
             }
             return BrainReply.Calls(buildJsonObject {}, listOf(ToolCall(null, name, args)))
@@ -156,10 +160,10 @@ class PreparedSendTest {
     }
 
     /** Opens the chat on a fresh hidden screen and counts our bubbles with exactly [text], and what the field holds. */
-    private fun chatNow(text: String): Pair<Int, String?> = runBlocking {
+    private fun chatNow(text: String, who: String = "FriendB"): Pair<Int, String?> = runBlocking {
         val s = screen.open(720, 1600, 320)
         try {
-            check(TestChatScript(screen, ScreenReader).openChat(s, "FriendB"))
+            check(TestChatScript(screen, ScreenReader).openChat(s, who))
             var tree = ScreenReader.read(s); repeat(20) { if (tree != null) return@repeat; delay(100); tree = ScreenReader.read(s) }
             val t = tree!!
             // The field as the hand reads it: a hint alone ("Message") is no text.
@@ -288,6 +292,38 @@ class PreparedSendTest {
         chatNow("my own words") shouldBe (0 to "my own words")
     }
 
+    /**
+     * First contact (TRIAGE 3 Dec): nobody of that name is reachable by quick reply, no hint, no notification chat; the chat's title
+     * carries an emoji after the name. The miss reply must send the model straight to one use_app run that finds, opens, types and stops
+     * before Send (main sent it to a read-only "find the chat" run first, then a second run to type). One run, the card shows the title
+     * as the app shows it, nothing goes out before the go, one message after it, no model call after it.
+     */
+    @Test fun aFirstMessageToAChatWithADecoratedTitleIsPreparedInOneRun() {
+        ctx.sendBroadcast(android.content.Intent("com.misura.testapp.POST").setPackage(TEST_PKG).addFlags(android.content.Intent.FLAG_INCLUDE_STOPPED_PACKAGES)
+            .putExtra("conv", "FriendB").putExtra("sender", TITLE).putExtra("text", "hi"))
+        Thread.sleep(1_500)
+        val draft: () -> BrainReply = { val a = buildJsonObject { put("to", "FriendB"); put("text", "first words") }
+            BrainReply.Calls(model { put("functionCall", buildJsonObject { put("name", "draft_message"); put("args", a) }) }, listOf(ToolCall(null, "draft_message", a))) }
+        val hand = Hand("first words", title = TITLE)
+        val r = Rig(Script(draft, useAppCall("send exactly \"first words\" to FriendB")), hand) // no notification chats, no hints
+        r.home()
+        ask("tell FriendB first words"); rule.waitUntil(30_000) { r.message()?.state == TaskState.NEEDS_APPROVAL }; waitText("Send")
+        // What the model was told before it called use_app: one combined run, no read-only discovery first.
+        val (system, miss) = r.main.saw[1]
+        miss shouldContain "can't be reached by a quick reply"
+        miss shouldContain "send exactly \\\"first words\\\" to FriendB"
+        miss shouldContain "finds the chat, opens it, types the words"
+        miss shouldNotContain "read-only"; system shouldNotContain "read-only"
+        r.main.calls shouldBe 2 // draft_message, then one use_app
+        val m = r.message()!!
+        m.payload!!["name"] shouldBe TITLE; m.payload!!["pkg"] shouldBe TEST_PKG; m.payload!!["content"] shouldBe "first words"
+        val handRounds = hand.rounds
+        rule.onNodeWithText("Send", substring = true).performClick()
+        rule.waitUntil(15_000) { r.message()?.state == TaskState.DONE }
+        r.main.calls shouldBe 2; hand.rounds shouldBe handRounds
+        chatNow("first words", TITLE) shouldBe (1 to "")
+    }
+
     /** Step 4 on the real route: a quick-reply miss, the message prepared in the app, a confirmed Send: the app is learned for that name. */
     @Test fun aConfirmedInAppSendTeachesTheAppForTheNameTheOwnerSaid() {
         val prefs = ctx.getSharedPreferences("route-hints-test", android.content.Context.MODE_PRIVATE).also { it.edit().clear().commit() }
@@ -311,5 +347,7 @@ class PreparedSendTest {
         const val TEST_PKG = "com.misura.testapp"
         const val A11Y = "com.misura.phone/com.misura.phone.hidden.MisuraAccessibility"
         const val ENTRY = "$TEST_PKG:id/entry"
+        /** A chat title with decoration after the name, as people name chats. */
+        const val TITLE = "FriendB \uD83D\uDC31"
     }
 }
