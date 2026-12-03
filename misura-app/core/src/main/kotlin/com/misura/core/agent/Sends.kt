@@ -22,8 +22,12 @@ interface Drafter {
 
 sealed interface Draft {
     data class Ready(val taskId: String, val name: String, val app: String, val pkg: String? = null) : Draft
-    /** No usable chat for [to]; [known] are reachable chats, newest first; [apps] are learned (label, package) pairs. */
-    data class NoChat(val to: String, val known: List<String>, val apps: List<Pair<String, String>> = emptyList()) : Draft
+    /**
+     * No usable chat for [to]; [known] are reachable chats, newest first; [apps] are learned (label, package) pairs; [reached] = apps
+     * where earlier confirmed sends to [to] went (label, package, how often), most first (foundation step 4: a hint, not an identity).
+     */
+    data class NoChat(val to: String, val known: List<String>, val apps: List<Pair<String, String>> = emptyList(),
+        val reached: List<Triple<String, String, Int>> = emptyList()) : Draft
 }
 
 /** Read only the controller's waiting task; recovery never re-resolves a recipient or changes a payload. */
@@ -101,3 +105,26 @@ fun shownSteps(steps: List<Step>, say: Say?, task: (String) -> Task?, checking: 
     // (Only drafts: a tool's own waiting line, taskId null, always shows; it carries the goal its card is about.)
     return live.filterNot { it.state == StepState.WILL && it.taskId in current }
 }
+
+/** How the Agent tells the model that a person has no quick-reply chat; [quickReplyMiss] reads the name back from it. */
+internal fun quickReplyMissed(to: String) = "\"$to\" can't be reached by a quick reply"
+
+/**
+ * The person a message prepared in an app was for, when this request first missed them by quick reply: the one such miss between the
+ * owner's last words and the use_app result that made task [taskId]. Several misses, or none: null (nothing is guessed).
+ */
+fun quickReplyMiss(turns: List<Turn>, taskId: String): String? {
+    fun responses(t: Turn) = (t.content["parts"] as? kotlinx.serialization.json.JsonArray).orEmpty()
+        .mapNotNull { (it as? kotlinx.serialization.json.JsonObject)?.get("functionResponse") as? kotlinx.serialization.json.JsonObject }
+    fun obj(o: kotlinx.serialization.json.JsonObject?, k: String) = o?.get(k) as? kotlinx.serialization.json.JsonObject
+    fun str(o: kotlinx.serialization.json.JsonObject?, k: String) = (o?.get(k) as? kotlinx.serialization.json.JsonPrimitive)?.takeIf { it.isString }?.content
+    val at = turns.indexOfFirst { t -> responses(t).any { r -> str(obj(obj(r, "response"), "prepared"), "taskId") == taskId } }
+    if (at < 0) return null
+    val since = turns.subList(0, at).indexOfLast { it.role == "user" && it.origin == TurnOrigin.OWNER && it.ownerWords() != null }
+    val miss = Regex("\"([^\"]+)\" can't be reached by a quick reply")
+    return turns.subList(since + 1, at).flatMap(::responses).filter { str(it, "name") == DRAFT_MESSAGE }
+        .mapNotNull { r -> str(obj(r, "response"), "error")?.let { e -> miss.find(e)?.groupValues?.get(1) } }.distinct().singleOrNull()
+}
+
+/** [alias] appears in [words] as whole words, any case. */
+fun saysName(words: String, alias: String): Boolean = alias.isNotBlank() && Regex("(?i)(^|[^\\p{L}\\p{N}])" + Regex.escape(alias.trim()) + "($|[^\\p{L}\\p{N}])").containsMatchIn(words)

@@ -673,7 +673,7 @@ class Agent(
                                     else -> when (val d = drafter.draft(to, body, app).also { outside = true }) {
                                         is Draft.Ready -> view { val more = (c.args["more"] as? JsonPrimitive)?.content == "true"; val first = drafts++ == 0; pending += { setDraft(id, turnNo, d, more || unfinishedWork, first) } }
                                         // Not a view error: the model can ask who they mean, or try the name as the chat shows it.
-                                        is Draft.NoChat -> { unfinishedWork = true; error("\"${d.to}\" can't be reached by a quick reply (no open notification from them, or it is a group). Use the app the user named, else the one the person was last seen in. If unknown, use a read-only recent-chats or exact-name search in installed messaging apps, looking for all unresolved recipients together. Do not search contacts or shorten names. If chat discovery returns an error or does not finish, ask which messaging app and exact chat name to use; do not start another app to repeat an unfinished search. Ask which app/chat if no unique match. Once identified, in one call: use_app with that app and the goal: send exactly \"$body\" to ${d.to}. It stops for the user's go right before sending; never stop at a typed draft. Reachable by quick reply now: ${d.known.take(10).joinToString().ifEmpty { "nobody" }} (newest first). Learned chat apps: ${d.apps.joinToString { (name, pkg) -> "$name = $pkg" }.ifEmpty { "none" }}") }
+                                        is Draft.NoChat -> { unfinishedWork = true; error(reachedLine(d, body) + quickReplyMissed(d.to) + " (no open notification from them, or it is a group). Use the app the user named, else the one the person was last seen in. If unknown, use a read-only recent-chats or exact-name search in installed messaging apps, looking for all unresolved recipients together. Do not search contacts or shorten names. If chat discovery returns an error or does not finish, ask which messaging app and exact chat name to use; do not start another app to repeat an unfinished search. Ask which app/chat if no unique match. Once identified, in one call: use_app with that app and the goal: send exactly \"$body\" to ${d.to}. It stops for the user's go right before sending; never stop at a typed draft. Reachable by quick reply now: ${d.known.take(10).joinToString().ifEmpty { "nobody" }} (newest first). Learned chat apps: ${d.apps.joinToString { (name, pkg) -> "$name = $pkg" }.ifEmpty { "none" }}") }
                                     }
                                 }
                             }
@@ -922,6 +922,16 @@ internal fun moreAskedThisRequest(turns: List<Turn>): Boolean {
         val f = (p as? JsonObject)?.get("functionCall") as? JsonObject
         (f?.get("name") as? JsonPrimitive)?.content == DRAFT_MESSAGE && ((f["args"] as? JsonObject)?.get("more") as? JsonPrimitive)?.content == "true"
     } }
+}
+
+/**
+ * Apps where earlier confirmed sends to this person went (foundation step 4), said first: one app = go there, no search elsewhere;
+ * several = ask which. A hint only: the app's chat and the card still show who it is before the go.
+ */
+internal fun reachedLine(d: Draft.NoChat, body: String): String = when {
+    d.reached.isEmpty() -> ""
+    d.reached.size == 1 -> d.reached.single().let { (label, pkg, n) -> "Earlier confirmed messages to \"${d.to}\" went through $label = $pkg (${if (n == 1) "once" else "$n times"}). Use use_app with that app, without searching other apps, and the goal: send exactly \"$body\" to ${d.to}. " }
+    else -> "Earlier confirmed messages to \"${d.to}\" went through several apps: ${d.reached.joinToString { (label, pkg, n) -> "$label = $pkg ($n)" }}. Ask the user which app, once. "
 }
 
 /** A tool result's prepared message: {"prepared": {"taskId": …}}. The task is the truth; the id only finds it. */

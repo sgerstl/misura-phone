@@ -25,6 +25,8 @@ class ChatDrafter(
     private val chatPackages: () -> List<String>,
     /** Launcher labels as (label, package), including apps without a current notification. */
     private val installedApps: () -> List<Pair<String, String>> = { emptyList() },
+    /** Apps people were reached in by confirmed sends (foundation step 4); null = none kept. */
+    private val hints: RouteHints? = null,
 ) : Drafter {
     override suspend fun draft(to: String, text: String): Draft = draft(to, text, null)
 
@@ -39,13 +41,16 @@ class ChatDrafter(
         val eligible = all.filter { app == null || it.pkg == app }
         val c = pickChat(to, eligible) ?: return Draft.NoChat(to,
             eligible.sortedByDescending { it.sentAt }.map { "${it.name} (${identity(it.pkg)} = ${it.pkg})" },
-            packages.filter { app == null || it == app }.map { identity(it) to it })
+            packages.filter { app == null || it == app }.map { identity(it) to it },
+            // Only apps Misura may still use, and only the named app when one was named (Codex audit P2).
+            runCatching { hints?.of(to).orEmpty() }.getOrDefault(emptyList()).filter { com.misura.phone.access.AppAccess.allows(it.pkg) && (app == null || it.pkg == app) }
+                .map { Triple(identity(it.pkg), it.pkg, it.count) })
         val destination = identity(c.pkg)
         val channel = if (c.pkg == "com.misura.testapp") "testchat" else "reply"
         val id = UUID.randomUUID().toString()
         // Only a published draft step can recover this task; recovery selects the latest group in its session.
         tasks.save(Task(id, "message", TaskState.PLANNING, null, emptyList(), clock(), null))
-        controller.prepare(id, Payload(mapOf("channel" to channel, "recipient" to c.key, "name" to c.name, "content" to text, "pkg" to c.pkg, "app" to destination)))
+        controller.prepare(id, Payload(mapOf("channel" to channel, "recipient" to c.key, "name" to c.name, "content" to text, "pkg" to c.pkg, "app" to destination, "alias" to to)))
         return Draft.Ready(id, c.name, destination, c.pkg)
     }
 
