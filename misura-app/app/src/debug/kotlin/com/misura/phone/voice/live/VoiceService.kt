@@ -179,22 +179,32 @@ class VoiceService : Service() {
             val since = SystemClock.elapsedRealtime()
             val lastIn = java.util.concurrent.atomic.AtomicLong(0); val inSince = java.util.concurrent.atomic.AtomicLong(0)
             fun take(text: String) { val t = SystemClock.elapsedRealtime(); lastIn.set(t); inSince.set(t); try { link.message(text) } finally { inSince.set(0) } }
+            val logged = java.util.concurrent.atomic.AtomicBoolean(false)
+            // Once per conversation. The snapshot is taken before anything waits on the link's lock; the log line can never stop or delay the end.
+            fun lost(what: String, w: WebSocket, t: Throwable?, sending: Boolean = false, end: () -> Unit) {
+                val li = lastIn.get(); val ins = inSince.get(); val q = w.queueSize()
+                val real = sending || !link.isClosed() // closed already = the conversation ending, not a drop
+                end()
+                if (real && logged.compareAndSet(false, true)) runCatching { drop(what, q, since, li, ins, t) }
+            }
             ws = client.newWebSocket(request, object : WebSocketListener() {
                 override fun onOpen(w: WebSocket, r: Response) = link.opened(object : VoiceSocket {
                     // A socket that cannot keep up (1 MB queued, over 15 s of audio) is a lost connection.
-                    override fun send(text: String) = w.queueSize() < 1_000_000 && w.send(text)
+                    override fun send(text: String): Boolean {
+                        if (w.queueSize() < 1_000_000) return w.send(text)
+                        lost("send queue full", w, null, sending = true) {}
+                        return false
+                    }
                     override fun close() = w.cancel()
                 })
                 override fun onMessage(w: WebSocket, text: String) = take(text)
                 override fun onMessage(w: WebSocket, bytes: ByteString) = take(bytes.utf8())
-                override fun onFailure(w: WebSocket, t: Throwable, r: Response?) {
-                    if (!link.isClosed()) drop("failed ${t.javaClass.simpleName}: ${t.message} (cause ${t.cause?.javaClass?.simpleName}, http ${r?.code})", w, since, lastIn.get(), inSince.get(), t)
-                    link.failed("connection failed ${r?.code ?: t.javaClass.simpleName}")
-                }
-                override fun onClosing(w: WebSocket, code: Int, reason: String) {
-                    if (!link.isClosed()) drop("closed by the provider $code ${reason.take(120)}", w, since, lastIn.get(), inSince.get(), null)
-                    link.failed("connection closed $code")
-                }
+                override fun onFailure(w: WebSocket, t: Throwable, r: Response?) =
+                    lost("failed ${t.javaClass.simpleName}: ${t.message} (cause ${t.cause?.javaClass?.simpleName}, http ${r?.code})", w, t) {
+                        link.failed("connection failed ${r?.code ?: t.javaClass.simpleName}")
+                    }
+                override fun onClosing(w: WebSocket, code: Int, reason: String) =
+                    lost("closed by the provider $code ${reason.take(120)}", w, null) { link.failed("connection closed $code") }
             })
             val mic = AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, VOICE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, VOICE_RATE * 2).also { rec = it }
             if (mic.state != AudioRecord.STATE_INITIALIZED) return "microphone unavailable"
@@ -295,7 +305,7 @@ class VoiceService : Service() {
      * throw the same exception type), audio still queued, socket age, last provider message, a message still being handled, network, screen.
      * ponytail: diagnostics only, no behaviour change; decide ping/reconnect from the next drop (Codex audit 3 Dec).
      */
-    private fun drop(what: String, w: WebSocket, since: Long, lastIn: Long, inSince: Long, t: Throwable?) {
+    private fun drop(what: String, queued: Long, since: Long, lastIn: Long, inSince: Long, t: Throwable?) {
         val now = SystemClock.elapsedRealtime()
         val net = runCatching {
             val cm = getSystemService(android.net.ConnectivityManager::class.java)
@@ -308,7 +318,7 @@ class VoiceService : Service() {
             kind + if (c.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)) " validated" else " not validated"
         }.getOrElse { "unknown ${it.javaClass.simpleName}" }
         val screen = if (getSystemService(PowerManager::class.java).isInteractive) "on" else "off"
-        val note = "drop: $what; queued ${w.queueSize()} B; open ${(now - since) / 1000} s; last message " +
+        val note = "drop: $what; queued $queued B; open ${(now - since) / 1000} s; last message " +
             (if (lastIn == 0L) "never" else "${now - lastIn} ms ago") + (if (inSince != 0L) "; handling one for ${now - inSince} ms" else "") +
             "; network $net; screen $screen"
         if (com.misura.phone.BuildConfig.DEBUG) Log.w(TAG, note, t)
