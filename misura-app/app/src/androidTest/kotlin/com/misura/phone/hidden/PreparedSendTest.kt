@@ -261,16 +261,36 @@ class PreparedSendTest {
      * bar (moved down, same left and right), and Send refused with "the chat changed". Same chat, same name: the message goes, once.
      */
     @Test fun aChatTitleThatReCentresAfterPreparationStillSendsOnce() {
-        shell("am broadcast --include-stopped-packages -a com.misura.testapp.POST -p $TEST_PKG --es conv FriendB --es sender FriendB --es text hi --es status online")
         val r = Rig(Script(useAppCall("send title moved to FriendB")), Hand("title moved"))
-        r.home()
-        ask("tell FriendB title moved"); rule.waitUntil(30_000) { r.message()?.state == TaskState.NEEDS_APPROVAL }; waitText("Send")
-        shell("am broadcast -a com.misura.testapp.FLIP -p $TEST_PKG --ez hush true")
-        Thread.sleep(1_500) // the title has moved down on the waiting screen
+        prepareThenMoveTitle(r, "title moved")
         rule.onNodeWithText("Send", substring = true).performClick()
         rule.waitUntil(15_000) { r.message()?.state.let { it == TaskState.DONE || it == TaskState.FAILED } }
         r.message()!!.let { t -> io.kotest.assertions.withClue(t.history.joinToString()) { t.state shouldBe TaskState.DONE } }
         chatNow("title moved") shouldBe (1 to "")
+    }
+
+    /** The same moved title when the message runs out instead: the words Misura typed are still taken out of the field. */
+    @Test fun aMessageWhoseChatTitleReCentredAndThatRunsOutLeavesNothingTyped() {
+        val r = Rig(Script(useAppCall("send moved left to FriendB")), Hand("moved left"), parkMs = 6_000)
+        prepareThenMoveTitle(r, "moved left")
+        Thread.sleep(8_000) // the screen ran out and closed
+        chatNow("moved left") shouldBe (0 to "")
+    }
+
+    /** A status line under FriendB's name, the message prepared, then the line goes: waits until the title really stood lower on the waiting screen. */
+    private fun prepareThenMoveTitle(r: Rig, text: String) {
+        shell("am broadcast --include-stopped-packages -a com.misura.testapp.POST -p $TEST_PKG --es conv FriendB --es sender FriendB --es text hi --es status online")
+        r.home()
+        ask("tell FriendB $text"); rule.waitUntil(30_000) { r.message()?.state == TaskState.NEEDS_APPROVAL }; waitText("Send")
+        val s = r.useApp.prepared.screenOf(r.message()!!.payload!!["park"]!!)!!
+        fun title() = ScreenReader.read(s)?.let { com.misura.phone.hands.flatten(it, UseApp.W, UseApp.H, max = Int.MAX_VALUE) }
+            ?.firstOrNull { !it.editable && it.words == "FriendB" }?.bounds?.toList()
+        val before = title()!!
+        before.joinToString(",") shouldBe r.message()!!.payload!!["whoAt"] // prepared where it stands now
+        shell("am broadcast -a com.misura.testapp.FLIP -p $TEST_PKG --ez hush true")
+        rule.waitUntil(5_000) { title()?.let { it[1] > before[1] } == true }
+        val after = title()!!
+        listOf(after[0], after[2], after[3] - after[1]) shouldBe listOf(before[0], before[2], before[3] - before[1]) // moved down only
     }
 
     /** Walk 3 Dec: a prepared message that ran out left its words typed in the app's field (the app keeps drafts), ready to go out by accident. */

@@ -34,6 +34,8 @@ class PreparedScreens(private val hidden: ShizukuHiddenScreen, private val log: 
     private val held = HashMap<String, Held>() // under this
     @Synchronized fun add(park: String, h: Held) { held[park] = h }
     @Synchronized fun holds(s: DisplaySession) = held.values.any { it.s === s }
+    /** The waiting screen for [park], to look at only (tests read where the chat's title stands). */
+    @Synchronized internal fun screenOf(park: String): DisplaySession? = held[park]?.s
     /**
      * Takes the screen for [park] for a send; the caller closes it ([close] lets it go). It stays listed while taken, so the app being
      * opened elsewhere still voids it right up to the tap (Codex P1); only its closing is left to the sender.
