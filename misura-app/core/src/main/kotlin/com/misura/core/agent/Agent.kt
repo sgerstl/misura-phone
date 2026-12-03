@@ -58,6 +58,10 @@ private val FINAL_VIEWS = VIEWS - DRAFT_MESSAGE
 const val STEER_NOTE = "(I said this while the step above was working. It took it into account from where it was; read its result with that in mind.)"
 const val SENT_NOTE = "(the app says this once the message went out)"
 /** Said when a search found sources but the model named none: an end, not a result (no result alert). */
+/** In a view call's response: the line the app showed instead of the model's ([Agent] after a change that did not happen). */
+const val SHOWN = "shown"
+private val NOT_SAVED_PREFIX = Regex("^not saved:\\s*", RegexOption.IGNORE_CASE)
+const val OWNER_REFUSAL = "not done: the owner did not ask for a note change in their own words"
 const val NO_RESULT_LINE = "The search returned sources, but the answer did not identify which result to show."
 
 private fun Turn.texts() = (content["parts"] as? JsonArray).orEmpty().mapNotNull { ((it as? JsonObject)?.get("text") as? JsonPrimitive)?.content }
@@ -145,6 +149,12 @@ class Agent(
     private val onSettled: (Session) -> Unit = {},
     /** Every message on a finished card (nothing more to do) is confirmed sent. For alerts only; may come more than once for the same card. */
     private val onAllSent: (Session) -> Unit = {},
+    /**
+     * The owner's matching notes and reference excerpts for this model call, from the owner's last 3 utterances in the session (several lines:
+     * "what about that approach?" has no project name, the lines before it do). Goes into the system text of that call only: never stored
+     * as a turn, never in the isolated owner-ask or memory calls. Empty by default; a throw means no memory block, never a failed turn.
+     */
+    private val context: (ownerWords: String) -> String = { "" },
 ) {
     /** Sends the model was already told about: the controller and the open screen can both report one. In memory, so after a restart the screen's report still gets a list going again. */
     private val told: MutableSet<String> = ConcurrentHashMap.newKeySet()
@@ -159,6 +169,10 @@ class Agent(
         var tool: Tool? = null; val said = mutableListOf<String>()
         /** Tools the running turn may not use. Under [steering]. */
         var deny: Set<String> = emptySet()
+        /** Whether the running turn's words came by voice. Under [steering]. */
+        var voice: Boolean = false
+        /** The background that came with the latest of [said] (a voice call's transcript); it joins the thread after them. Under [steering]. */
+        var saidContext: String? = null
     }
     /** One lock for every task's running tool: tools are shared between tasks, so "who is running it" is a question across all of them. */
     private val steering = Any()
@@ -189,12 +203,14 @@ class Agent(
      * New conversation. Returns at once with the session id; the card shows THINKING until the turn ends. [deny]: tools this first turn may not use (hidden from
      * the model and refused if called). It travels with the queued turn itself, so nothing said or tapped meanwhile can lift it (Codex P1).
      * [origin]: where [text] came from, stored on the turn outside its content ([TurnOrigin]). No default: every caller says it.
+     * [context]: background that goes as the turn's second text part (a voice call's transcript), like [followUp]'s lookingAt: the model reads
+     * it, but it is never the owner's words ([ownerUtterances], owner memory and the owner-ask check read the first part only) nor on the screen.
      */
-    suspend fun start(text: String, origin: TurnOrigin, deny: Set<String> = emptySet()): String {
+    suspend fun start(text: String, origin: TurnOrigin, deny: Set<String> = emptySet(), voice: Boolean = false, context: String? = null): String {
         val id = UUID.randomUUID().toString()
         live += id
         store.save(Session(id, SessionStatus.THINKING, 0, clock()))
-        enqueue(id) { turn(id, userText(text), origin, deny) }
+        enqueue(id) { turn(id, userText(text, context), origin, deny, voice = voice) }
         return id
     }
 
@@ -202,19 +218,20 @@ class Agent(
     /** [lookingAt] = the card in front when the user started typing; the model gets it as a note so "it" means that place or item. */
     /** Said while Misura is still working: that work stops (its step reads stopped, nothing half-done is shown) and these words go next. A send already tapped is the controller's and carries on. */
     /** Unless the step that is running can take the words itself (a hand at work in an app): then nothing stops, it adjusts from where it is, and the words join the thread when that step ends. */
-    fun followUp(sessionId: String, text: String, lookingAt: Looking? = null, deny: Set<String> = emptySet()): Job {
+    /** [context] = background as in [start]; words a running step takes keep it until they join the thread. */
+    fun followUp(sessionId: String, text: String, lookingAt: Looking? = null, deny: Set<String> = emptySet(), voice: Boolean = false, context: String? = null): Job {
         val q = queues[sessionId]
         // Only when no other task is in the same tool right now: the tool could not tell whose words they are (Codex P1).
         // Words join a running turn only under the same limit: otherwise they stop it and start their own (limited words must not run unlimited,
         // and the owner's plain words must not stay limited).
         if (q != null && synchronized(steering) { val t = q.tool
-                (t != null && q.deny == deny && queues.values.none { it !== q && it.tool === t } && t.steer(text)).also { if (it) q.said += text } }) {
+                (t != null && q.deny == deny && q.voice == voice && queues.values.none { it !== q && it.tool === t } && t.steer(text)).also { if (it) { q.said += text; if (context != null) q.saidContext = context } } }) {
             onStep("session $sessionId user words (${text.length} chars) taken by the running step")
             return CompletableDeferred(Unit)
         }
         q?.turn?.cancel()
         // No [deny] = the owner's own words on the phone: every tool.
-        return enqueue(sessionId) { turn(sessionId, userText(text, lookingAt?.let { "(Looking at: ${it.kind} id ${it.id})" }), TurnOrigin.OWNER, deny) }
+        return enqueue(sessionId) { turn(sessionId, userText(text, lookingAt?.let { "(Looking at: ${it.kind} id ${it.id})" }, context), TurnOrigin.OWNER, deny, voice = voice) }
     }
 
     /** Stop through the same cancellation path as new words, then archive without touching a waiting draft. */
@@ -311,7 +328,11 @@ class Agent(
             }) })
             w
         }
-        if (words.isNotEmpty()) return loop(id, turnNumber(store.turns(id)))
+        if (words.isNotEmpty()) {
+            // The continuation answers words that came under the same limit and modality as the open itself.
+            val (deny, voice) = queues[id]?.let { q -> synchronized(steering) { q.deny to q.voice } } ?: (emptySet<String>() to false)
+            return loop(id, turnNumber(store.turns(id)), deny, voice)
+        }
         if (result["error"] != null) fail(id, line) else { setSay(id, Say.Answer(line)); idle(id) }
     }
 
@@ -341,7 +362,7 @@ class Agent(
         // The same words keep the same origin: a saved prompt tried again is still not the owner's words (legacy null stays null).
         turn(sessionId, buildJsonObject { put("role", "user"); put("parts", JsonArray(texts)) }, last.origin,
             // The owner's words keep the limit they were said under (Codex P1); a routine's retry tap gives every tool, as before.
-            if (last.origin == TurnOrigin.OWNER) last.deny else emptySet())
+            if (last.origin == TurnOrigin.OWNER) last.deny else emptySet(), voice = last.voice)
     }
 
     /** At app start: a turn the process died in can't resume; it says so. (Old Places content is hidden at render time, not here.) */
@@ -360,12 +381,14 @@ class Agent(
 
     private class TooManySteps : Exception()
 
-    private suspend fun turn(id: String, content: JsonObject, origin: TurnOrigin?, limit: Set<String> = emptySet(), direct: (suspend (String, Int) -> Unit)? = null) {
+    private suspend fun turn(id: String, content: JsonObject, origin: TurnOrigin?, limit: Set<String> = emptySet(), direct: (suspend (String, Int) -> Unit)? = null, voice: Boolean = false) {
         if (queues[id]?.stopping == true) return
         store.load(id)?.let { store.save(it.copy(status = SessionStatus.THINKING, dismissedAt = null)) } ?: return
         // A tap on the card goes on with the owner's last request, so that request's limit goes with it (Codex P2).
         val deny = if (origin == TurnOrigin.APP) store.turns(id).lastOrNull { it.origin == TurnOrigin.OWNER }?.deny.orEmpty() else limit
-        store.append(id, Turn("user", content, origin, deny))
+        // Same for the modality: a card tap goes on as the owner's last request was said.
+        val via = if (origin == TurnOrigin.APP) store.turns(id).lastOrNull { it.origin == TurnOrigin.OWNER }?.voice == true else voice
+        store.append(id, Turn("user", content, origin, deny, via))
         val chars = (content["parts"] as? JsonArray).orEmpty().sumOf { ((it as? JsonObject)?.get("text") as? JsonPrimitive)?.content?.length ?: 0 }
         val turnNo = turnNumber(store.turns(id))
         onStep("session $id user turn ($chars chars)") // never the text itself: logs end up in bug reports
@@ -375,10 +398,10 @@ class Agent(
             if (pending != null && pending.started > 0) return " Check the recorded outcomes before repeating a step."
             return if (SENT_NOTE in Turn("user", content).texts()) " The rest is still to do." else ""
         }
-        queues[id]?.let { q -> synchronized(steering) { q.deny = deny } }
+        queues[id]?.let { q -> synchronized(steering) { q.deny = deny; q.voice = via } }
         try {
             // The turn runs as its own job so the user's next words can stop it without stopping this session's queue.
-            coroutineScope { async { withTimeout(turnTimeoutMs) { withContext(turnContext().minusKey(Job)) { if (direct != null) direct(id, turnNo) else loop(id, turnNo, deny) } } }.also { job -> queues[id]?.let { q -> q.turn = job; if (q.stopping) job.cancel() } }.await() }
+            coroutineScope { async { withTimeout(turnTimeoutMs) { withContext(turnContext().minusKey(Job)) { if (direct != null) direct(id, turnNo) else loop(id, turnNo, deny, via) } } }.also { job -> queues[id]?.let { q -> q.turn = job; if (q.stopping) job.cancel() } }.await() }
         } catch (e: TimeoutCancellationException) {
             fail(id, "Misura took too long to answer.${status()}")
         } catch (e: CancellationException) {
@@ -417,13 +440,18 @@ class Agent(
         }
     }
 
-    /** Words a running step took ([followUp]): the owner's own, so [TurnOrigin.OWNER], under the turn's own limit. */
+    /** Words a running step took ([followUp]): the owner's own, so [TurnOrigin.OWNER], under the turn's own limit. Their background comes last, never first. */
     private suspend fun appendSteering(id: String, words: List<String>, content: JsonObject) {
-        store.append(id, Turn("user", content, TurnOrigin.OWNER, queues[id]?.let { q -> synchronized(steering) { q.deny } }.orEmpty()))
-        queues[id]?.let { q -> synchronized(steering) { q.said.subList(0, words.size).clear() } }
+        val context = queues[id]?.let { q -> synchronized(steering) { q.saidContext } }
+        val withContext = if (context == null) content else buildJsonObject {
+            content.forEach { (k, v) -> if (k != "parts") put(k, v) }
+            put("parts", JsonArray((content["parts"] as? JsonArray).orEmpty() + buildJsonObject { put("text", context) }))
+        }
+        store.append(id, Turn("user", withContext, TurnOrigin.OWNER, queues[id]?.let { q -> synchronized(steering) { q.deny } }.orEmpty(), queues[id]?.let { q -> synchronized(steering) { q.voice } } == true))
+        queues[id]?.let { q -> synchronized(steering) { q.said.subList(0, words.size).clear(); if (q.said.isEmpty()) q.saidContext = null } }
     }
 
-    private suspend fun loop(id: String, firstTurnNo: Int, deny: Set<String> = emptySet()) {
+    private suspend fun loop(id: String, firstTurnNo: Int, deny: Set<String> = emptySet(), voice: Boolean = false) {
         val disabled = unavailableTools().toSet() + deny
         var sourcedThisTurn = false
         var turnNo = firstTurnNo
@@ -456,6 +484,23 @@ class Agent(
             val index = authorized!!.indexOfFirst { it.name == name }
             return if (index < 0) null else authorized!!.removeAt(index).args
         }
+        // Same isolation as ownerArgs: only the owner's own turns and today's date. One yes/no per tool and action, per turn; anything but a clear yes refuses.
+        val ownerAsks = mutableMapOf<Triple<String, String, List<String>>, Boolean>()
+        suspend fun ownerAsked(name: String, action: String): Boolean {
+            val history = store.turns(id)
+            if (!latestWordsAreOwners(history)) return false
+            // Words a running step took are not in the thread yet: no check has seen them, so a change waits (the model hears the refusal).
+            if (queues[id]?.let { q -> synchronized(steering) { q.said.isNotEmpty() } } == true) return false
+            // The answer belongs to the owner's words as the check saw them: new words (steering) always get a fresh check.
+            val seen = ownerUtterances(history)
+            ownerAsks[Triple(name, action, seen)]?.let { return it }
+            if (++calls > maxCalls) throw TooManySteps()
+            val date = java.time.Instant.ofEpochMilli(clock()).atZone(java.time.ZoneId.systemDefault()).toLocalDate()
+            val reply = withTimeout(callTimeoutMs) { brain.next("Today is $date. Did the owner, in their own latest words, ask to $action a note? Answer with the tool.", ownerMemoryTurns(history), listOf(OWNER_ASKED)) }
+            reply.usage?.let { onStep("session $id owner-ask check: ${it.line()}") }
+            val answer = (reply as? BrainReply.Calls)?.calls?.singleOrNull()?.takeIf { it.name == OWNER_ASKED_TOOL }?.args?.get("asked")
+            return ((answer as? JsonPrimitive)?.takeIf { !it.isString }?.content == "true").also { ownerAsks[Triple(name, action, seen)] = it }
+        }
         suspend fun memoryArgs(t: Tool, args: JsonObject): JsonObject? {
             if (t !is MemoryTargets || !args.containsKey("replaces")) return args
             val topic = args.text("replaces") ?: return null
@@ -484,6 +529,11 @@ class Agent(
             if (selected.isEmpty() && args.text("note") == null) return null
             return JsonObject((args - "replaces") + selected)
         }
+        // Changes the owner asked for ([Tool.ownerRequest]) that did not happen in this turn, by tool: the last such call's error, until a
+        // later call of that tool succeeds. The outcome decides what the turn says, never the model's words: "Noted" after a save that was
+        // refused or could not be sealed is replaced (Codex P1, Task 5). Typed and voice alike.
+        val unsaved = LinkedHashMap<String, String>()
+        fun notSaved() = unsaved.values.lastOrNull()?.let { "Not saved: " + it.replace(NOT_SAVED_PREFIX, "") }
         while (true) {
             if (finalReplyUsed) throw TooManySteps()
             val finishing = calls >= maxCalls
@@ -496,11 +546,17 @@ class Agent(
             val phone = if (device.isBlank()) "" else "This phone: $device. "
             // Exhausted work may still yield found results or a clarification; this reply cannot run actions or draft messages.
             val finish = if (finishing) "\nNo work calls remain. In one reply, use at most two display calls to show verified results and ask for missing details, or explain what remains. Check recorded outcomes; never claim an unconfirmed action succeeded." else ""
-            val reply = retryBlips { withTimeout(callTimeoutMs) { brain.next(phone + systemPrompt(about(), disabled) + finish + now, splitMixed(store.turns(id)).map(::withoutPhotos), specs.filter { it.name !in disabled && (!finishing || it.name in FINAL_VIEWS) }) } }
+            val history = store.turns(id)
+            val memory = runCatching { context(ownerUtterances(history).takeLast(3).joinToString(" ")) }.getOrDefault("").let { if (it.isBlank()) "" else "\n" + it.trim() }
+            val reply = retryBlips { withTimeout(callTimeoutMs) { brain.next(phone + systemPrompt(about(), disabled) + memory + finish + now, splitMixed(history).map(::withoutPhotos), specs.filter { it.name !in disabled && (!finishing || it.name in FINAL_VIEWS) }) } }
             reply.usage?.let { onStep("session $id model call: ${it.line()}") } // numbers only
             if (reply is BrainReply.Calls) savePending(id, PendingCalls())
             if (reply is BrainReply.Text && sourcedThisTurn) {
                 val line = NO_RESULT_LINE
+                store.append(id, Turn("model", JsonObject(userText(line) + ("role" to JsonPrimitive("model")))))
+                setSay(id, Say.Answer(line)); idle(id); return
+            }
+            if (reply is BrainReply.Text) notSaved()?.let { line ->
                 store.append(id, Turn("model", JsonObject(userText(line) + ("role" to JsonPrimitive("model")))))
                 setSay(id, Say.Answer(line)); idle(id); return
             }
@@ -527,7 +583,10 @@ class Agent(
                         } else {
                             if (calls >= maxCalls) {
                                 unfinishedWork = true
-                                return@mapIndexed c to error("not started: work call budget exhausted; show verified results or ask for missing details")
+                                val skipped = error("not started: work call budget exhausted; show verified results or ask for missing details")
+                                // A change the owner asked for that never started did not happen: the ending line says so (final review P2).
+                                tools[c.name]?.takeIf { it.ownerRequest && it.ownerAction(c.args) != null }?.let { unsaved[c.name] = (skipped["error"] as JsonPrimitive).content }
+                                return@mapIndexed c to skipped
                             }
                             calls++
                         }
@@ -569,8 +628,11 @@ class Agent(
                                 if (handed.isNotEmpty() && (c.name to t.effectKey(c.args)) in handed) error("not done again: this was already handed over in this turn")
                                 else if (c.name == "use_app" && c.args.text("app") in handedApps) error("not done: this turn already handed something to that app; do not do it again there")
                                 else if (t.userOnly && outside) error("not done: you read outside text in this turn, so nothing is written to memory now. If the user asked for it themselves, tell them to say it again on its own.")
+                                else if (t.ownerRequest && t.ownerAction(c.args)?.let { !ownerAsked(c.name, it) } == true) error(OWNER_REFUSAL)
                                 else {
-                                    val args = if (t.userOnly) ownerArgs(c.name)?.let { memoryArgs(t, it) } else c.args
+                                    // The note's modality is the turn's own flag; whatever the model wrote there is replaced.
+                                    val args = if (t.userOnly) ownerArgs(c.name)?.let { memoryArgs(t, it) }
+                                        else if (c.name == NOTE_TOOL) JsonObject(c.args + (NOTE_VIA to JsonPrimitive(if (voice) "voice" else "typed"))) else c.args
                                     if (args == null) error("not done: no memory change was supported by the user's own words")
                                     else runStep(id, turnNo, if (t is Directions) t.withPlaces(facts) else t, args).also { result ->
                                         t.doneLine(result)?.let { line ->
@@ -586,6 +648,10 @@ class Agent(
                                 ?.also { if (c.name == FIND_PLACES) facts.putAll(factsFromResult(it)); items.putAll(itemsFromResult(it)) }
                                 // A tool that stopped before something that commits asks through its own card and ends the turn.
                                 ?.also { r -> toolQuestion(r)?.let { q -> pending += { setSay(id, q) }; ended = true; asking = true } } ?: error("unknown tool ${c.name}")
+                        }
+                        tools[c.name]?.takeIf { it.ownerRequest && it.ownerAction(c.args) != null }?.let {
+                            unsaved.remove(c.name)
+                            (result["error"] as? JsonPrimitive)?.content?.let { e -> unsaved[c.name] = e }
                         }
                         withContext(NonCancellable) {
                             savePending(id, PendingCalls(index + 1, journal.outcomes + result))
@@ -607,7 +673,15 @@ class Agent(
                         // ponytail: a message drafted in that same reply keeps its task without a card; discard it if this ever shows up.
                         val dropped = ended && said.isNotEmpty() && !asking
                         if (ended && !dropped) pending.forEach { it() }
-                        val responses = results.map { (c, r) -> response(c, if (dropped && c.name in VIEWS && r.containsKey("ok")) error("not shown: the user said something new while you worked, see their words below") else r) }
+                        // Every ending's line goes through here (answer, ask, show_* and code's hand-over lines): after a change that did not
+                        // happen it says so, whatever the model wrote; the card's places, items or choices stay (Codex re-check P1).
+                        val shown = if (ended && !dropped) notSaved()?.also { line -> replaceLine(id, line) } else null
+                        val responses = results.map { (c, r) -> response(c, when {
+                            dropped && c.name in VIEWS && r.containsKey("ok") -> error("not shown: the user said something new while you worked, see their words below")
+                            // The thread on screen and the model read what was shown, not the line the model wrote.
+                            shown != null && c.name in FINAL_VIEWS && r.containsKey("ok") -> JsonObject(r + (SHOWN to JsonPrimitive(shown)))
+                            else -> r
+                        }) }
                         // The model refuses (HTTP 400) a turn that mixes function responses with text: the words are their own turn, right after.
                         val words = said.takeIf { it.isNotEmpty() }?.let { listOf(buildJsonObject { put("text", it.joinToString(" ")) }, buildJsonObject { put("text", STEER_NOTE) }) }.orEmpty()
                         store.append(id, Turn("user", buildJsonObject { put("role", "user"); put("parts", JsonArray(responses)) }))
@@ -647,6 +721,16 @@ class Agent(
         // By their place on the card (the order you drafted them), never by name: chat names are outside data and this goes in as the user.
         fun nos(l: List<Int>) = l.joinToString(", ") { "number ${it + 1}" }
         turn(sessionId, userText("Of the messages you drafted on the card, ${if (went.isEmpty()) "none went out" else nos(went) + " went out"} and ${nos(failed)} did not. Draft again only the ones that did not go out, with the same words, all in one reply; never the ones that went out.", SENT_NOTE), TurnOrigin.APP)
+    }
+    /** The line of the card that ends this turn becomes [line]; a step's own gated question (its OK is asked on the phone) and a draft keep theirs. */
+    private suspend fun replaceLine(id: String, line: String) {
+        val s = store.load(id) ?: return
+        val say = when (val now = s.say) {
+            is Say.Question -> if (now.gate != null) now else now.copy(line = line)
+            is Say.Approve, is Say.Problem -> now
+            is Say.Answer, null -> Say.Answer(line)
+        }
+        if (say != s.say) store.save(s.copy(say = say, revision = s.revision + 1))
     }
     private suspend fun setSay(id: String, say: Say) { val s = store.load(id)!!; store.save(s.copy(say = say, revision = s.revision + 1)) }
     private suspend fun idle(id: String) {
@@ -734,9 +818,9 @@ class Agent(
         runCatching { onSettled(failed) }
     }
 
-    private fun userText(text: String, note: String? = null) = buildJsonObject {
+    private fun userText(text: String, vararg notes: String?) = buildJsonObject {
         put("role", "user")
-        put("parts", buildJsonArray { add(buildJsonObject { put("text", text) }); note?.let { n -> add(buildJsonObject { put("text", n) }) } })
+        put("parts", buildJsonArray { add(buildJsonObject { put("text", text) }); notes.filterNotNull().forEach { n -> add(buildJsonObject { put("text", n) }) } })
     }
     private fun ok() = buildJsonObject { put("ok", true) }
     private fun error(msg: String) = buildJsonObject { put("error", msg) }

@@ -11,7 +11,9 @@ import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
 
 /** GPT Realtime. The transcriber is a separate small model; place names suffer from it (voice eval 30 Nov). */
-internal class OpenAiVoice(private val key: String, private val clock: () -> Long = System::currentTimeMillis) : VoiceCodec {
+internal class OpenAiVoice(private val key: String, private val clock: () -> Long = System::currentTimeMillis,
+    /** Read when the socket opens: the prompt with who the owner is ([voicePrompt]). */
+    private val instructions: () -> String = { VOICE_PROMPT }) : VoiceCodec {
     override val url = "wss://api.openai.com/v1/realtime?model=$MODEL"
     override fun headers() = mapOf("Authorization" to "Bearer $key")
     private var responding = false
@@ -24,7 +26,7 @@ internal class OpenAiVoice(private val key: String, private val clock: () -> Lon
     override fun setup() = buildJsonObject {
         put("type", "session.update")
         putJsonObject("session") {
-            put("type", "realtime"); put("instructions", VOICE_PROMPT)
+            put("type", "realtime"); put("instructions", instructions())
             putJsonArray("output_modalities") { add("audio") }
             putJsonObject("audio") {
                 putJsonObject("input") {
@@ -72,6 +74,8 @@ internal class OpenAiVoice(private val key: String, private val clock: () -> Lon
             "conversation.item.input_audio_transcription.completed" -> listOfNotNull(m.str("item_id")?.let { VoiceEvent.Heard(it, m.str("transcript").orEmpty(), true) })
             "conversation.item.input_audio_transcription.failed" -> listOfNotNull(m.str("item_id")?.let { VoiceEvent.Heard(it, "", true) })
             "response.created" -> { responding = true; autoUntil = 0; emptyList() }
+            // The voice's own words for one item, once complete (the transcript of what it generated, heard or not).
+            "response.output_audio_transcript.done" -> listOfNotNull(m.str("item_id")?.let { id -> m.str("transcript")?.takeIf { it.isNotBlank() }?.let { VoiceEvent.Said(id, it) } })
             "response.output_audio.delta" -> listOfNotNull(m.str("delta")?.let { VoiceEvent.Audio(m.str("item_id").orEmpty(), unb64(it)) })
             "response.done" -> {
                 responding = false

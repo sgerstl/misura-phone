@@ -76,6 +76,14 @@ class NavTest {
         backLabel(s(), facts, Nav().open(Screen.History)) shouldBe "Back"
     }
 
+    @Test fun backLabelNamesTheNotesScreens() {
+        // Notes sit on Home (no task): the label under the top screen is what back returns to.
+        val nav = Nav().open(Screen.Notes).open(Screen.Note("n1"))
+        backLabel(s(), emptyMap(), nav) shouldBe "Notes"
+        backLabel(s(), emptyMap(), nav.back()!!) shouldBe "Back"
+        backLabel(s(), emptyMap(), Nav().open(Screen.Notes).open(Screen.Note("n1")).open(Screen.History)) shouldBe "Note"
+    }
+
     @Test fun homeLineHidesOldAnswers() {
         homeLine(s(say = Say.Answer("Namsan opens at 12")), "bibimbap", stale = true) shouldBe "bibimbap · Older answer"
         homeLine(s(places = Places(listOf("P"))), "bibimbap", stale = true) shouldBe "bibimbap · 1 place"

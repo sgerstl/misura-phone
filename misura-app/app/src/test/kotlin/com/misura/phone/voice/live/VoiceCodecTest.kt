@@ -13,7 +13,7 @@ import org.junit.Test
 /** Message shapes as both services sent them on 30 Nov 2026 (probe and voice eval). */
 class OpenAiVoiceTest {
     private var now = 10_000L
-    private val c = OpenAiVoice("fixture-key") { now }
+    private val c = OpenAiVoice("fixture-key", clock = { now })
     private fun json(s: String) = voiceJson.parseToJsonElement(s).jsonObject
     private val create = """{"type":"response.create"}"""
 
@@ -82,6 +82,11 @@ class OpenAiVoiceTest {
         c.parse("{") shouldBe listOf(VoiceEvent.Failed("message")); c.parse("[]") shouldBe listOf(VoiceEvent.Failed("message"))
         c.parse("""{"type":"rate_limits.updated"}""").shouldBeEmpty()
     }
+    @Test fun openAiParsesOutputTranscript() {
+        c.parse("""{"type":"response.output_audio_transcript.delta","item_id":"o1","delta":"Let me"}""").shouldBeEmpty()
+        c.parse("""{"type":"response.output_audio_transcript.done","item_id":"o1","transcript":"Let me look into that."}""") shouldBe listOf(VoiceEvent.Said("o1", "Let me look into that."))
+        c.parse("""{"type":"response.output_audio_transcript.done","item_id":"o2","transcript":"  "}""").shouldBeEmpty()
+    }
     @Test fun whatWasHeardIsToldBack() { json(c.interrupted("o1", 1200).single()).run { str("type") shouldBe "conversation.item.truncate"; this["audio_end_ms"]!!.jsonPrimitive.content shouldBe "1200" } }
 }
 
@@ -120,8 +125,58 @@ class GeminiVoiceTest {
         c.parse("""{"toolCallCancellation":{"ids":["f1","f2"]}}""") shouldBe listOf(VoiceEvent.Cancelled(listOf("f1", "f2")))
         c.parse("nope") shouldBe listOf(VoiceEvent.Failed("message")); c.parse("""{"usageMetadata":{}}""").shouldBeEmpty()
     }
+    /** Pieces of the voice's own words close with its turn; a turn the owner talked over closes with the cut, under the id its audio played as. */
+    @Test fun geminiParsesOutputTranscription() {
+        val a = c.parse("""{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"data":"AQI="}}]},"outputTranscription":{"text":"A rooftop "}}}""")
+        val id = (a.single() as VoiceEvent.Audio).itemId
+        c.parse("""{"serverContent":{"outputTranscription":{"text":"garden."}}}""").shouldBeEmpty()
+        c.parse("""{"serverContent":{"turnComplete":true}}""") shouldBe listOf(VoiceEvent.Said(id, "A rooftop garden."), VoiceEvent.SpeechDone)
+        val b = (c.parse("""{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"data":"AQI="}}]},"outputTranscription":{"text":"Second thought"}}}""").single() as VoiceEvent.Audio).itemId
+        (b != id) shouldBe true
+        c.parse("""{"serverContent":{"interrupted":true}}""") shouldBe listOf(VoiceEvent.Said(b, "Second thought"), VoiceEvent.SpeechStarted, VoiceEvent.Interrupted)
+    }
+    /** Codex P2: a cut turn keeps its id until its own end; words that come late update that same (talked-over) line, not the next turn's. */
+    @Test fun geminiLateWordsOfACutTurnStayWithIt() {
+        val a = (c.parse("""{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"data":"AQI="}}]},"outputTranscription":{"text":"old "}}}""").single() as VoiceEvent.Audio).itemId
+        c.parse("""{"serverContent":{"interrupted":true}}""") shouldBe listOf(VoiceEvent.Said(a, "old"), VoiceEvent.SpeechStarted, VoiceEvent.Interrupted)
+        c.parse("""{"serverContent":{"outputTranscription":{"text":"ending."}}}""").shouldBeEmpty()
+        c.parse("""{"serverContent":{"turnComplete":true}}""") shouldBe listOf(VoiceEvent.Said(a, "old ending."))
+        val b = (c.parse("""{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"data":"AQI="}}]},"outputTranscription":{"text":"New reply."}}}""").single() as VoiceEvent.Audio).itemId
+        (b != a) shouldBe true
+        c.parse("""{"serverContent":{"turnComplete":true}}""") shouldBe listOf(VoiceEvent.Said(b, "New reply."), VoiceEvent.SpeechStopped, VoiceEvent.SpeechDone) // the cut began the owner's speech
+    }
+    /** Codex P2: a carried-on transcript holds the last socket's ids; a new socket's first turn must not reuse them. */
+    @Test fun geminiIdsDifferAcrossSockets() {
+        fun first(v: GeminiVoice) = (v.parse("""{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"data":"AQI="}}]}}}""").single() as VoiceEvent.Audio).itemId
+        (first(GeminiVoice({ "t" }, "p")) != first(GeminiVoice({ "t" }, "p"))) shouldBe true
+    }
     @Test fun resultWaitsForSilenceOnTheServer() {
         val r = json(c.result("f1", "Rain").single()).obj("toolResponse")!!.arr("functionResponses")!!.single().jsonObject
         r.str("id") shouldBe "f1"; r.str("name") shouldBe "do_work"; r.obj("response")!!.str("result") shouldBe "Rain"; r.obj("response")!!.str("scheduling") shouldBe "WHEN_IDLE"
+    }
+}
+
+/** Task 5: the voice knows who it talks to, within caps, for either provider. */
+class VoicePromptTest {
+    @Test fun voicePromptCarriesAboutAndIndex() {
+        voicePrompt(null, null) shouldBe VOICE_PROMPT
+        VOICE_PROMPT shouldContain "Notes, the owner's projects and files, and anything to remember go through do_work: say a few words, then call it. You may brainstorm directly from what you know about the owner below."
+        val p = voicePrompt("Likes ramen. " + "§".repeat(3000), "MEMORY index " + "¤".repeat(3000))
+        p.startsWith(VOICE_PROMPT) shouldBe true
+        p shouldContain "Who you are talking to:"
+        p shouldContain "Likes ramen."; p shouldContain "MEMORY index"
+        p.count { it == '§' } shouldBe 1_500 - "Likes ramen. ".length
+        p.count { it == '¤' } shouldBe 1_000 - "MEMORY index ".length
+        voicePrompt("Only about.", null).let { it shouldContain "Only about."; it shouldNotContain "¤" }
+    }
+    @Test fun setupJsonCarriesBoundedMemory() {
+        val prompt = { voicePrompt("Works on a garden app. " + "§".repeat(5000), "files " + "¤".repeat(5000)) }
+        val open = voiceJson.parseToJsonElement(OpenAiVoice("k", instructions = prompt).setup()).jsonObject.obj("session")!!.str("instructions")!!
+        val gem = voiceJson.parseToJsonElement(GeminiVoice({ "t" }, "p", instructions = prompt).setup()).jsonObject.obj("setup")!!.obj("systemInstruction")!!.arr("parts")!!.single().jsonObject.str("text")!!
+        for (s in listOf(open, gem)) {
+            s shouldContain "Works on a garden app."; s shouldContain "Who you are talking to:"
+            s.count { it == '§' } shouldBe 1_500 - "Works on a garden app. ".length
+            s.count { it == '¤' } shouldBe 1_000 - "files ".length
+        }
     }
 }

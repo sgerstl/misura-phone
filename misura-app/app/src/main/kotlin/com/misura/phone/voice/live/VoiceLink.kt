@@ -40,7 +40,7 @@ internal class VoiceLink(
         for (e in events) when (e) {
             is VoiceEvent.Ready -> synchronized(lock) { if (!ready && !closed) { ready = true; onStep("ready"); early.forEach { socket?.send(codec.audio(it)) }; early.clear() } }
             is VoiceEvent.Audio -> { lastActivity = System.currentTimeMillis(); if (!isClosed()) out.play(e.itemId, e.pcm) }
-            is VoiceEvent.Interrupted -> { val cut = out.interrupt(); if (cut.isNotEmpty()) { onStep("talked over"); cut.forEach { (id, ms) -> send { codec.interrupted(id, ms) } } } }
+            is VoiceEvent.Interrupted -> { val cut = out.interrupt(); if (cut.isNotEmpty()) { onStep("talked over"); desk.talkedOver(cut.keys); cut.forEach { (id, ms) -> send { codec.interrupted(id, ms) } } } }
             is VoiceEvent.Failed -> { onStep("provider: ${e.code}"); if (FATAL.containsMatchIn(e.code)) synchronized(lock) { end("service ${e.code}") } }
             else -> { if (e !is VoiceEvent.SpeechDone) lastActivity = System.currentTimeMillis(); desk.on(e) }
         }

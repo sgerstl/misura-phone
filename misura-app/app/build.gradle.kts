@@ -53,6 +53,8 @@ dependencies {
     testImplementation(libs.androidx.test.core)
     testImplementation(libs.kotest.assertions)
     testImplementation(libs.coroutines.test)
+    testImplementation(platform(libs.compose.bom))
+    testImplementation(libs.compose.ui.test.junit4)
     androidTestImplementation(libs.androidx.test.junit)
     androidTestImplementation(libs.androidx.test.runner)
     androidTestImplementation(libs.kotest.assertions)

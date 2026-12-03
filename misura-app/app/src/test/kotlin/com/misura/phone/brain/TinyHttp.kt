@@ -7,6 +7,10 @@ import kotlin.concurrent.thread
 class TinyHttp(private val responseHeaders: Map<String, String> = emptyMap(), private val handle: (Req) -> Pair<Int, String>?) : AutoCloseable {
     data class Req(val method: String, val path: String, val headers: Map<String, String>, val body: String)
     val requests = mutableListOf<Req>()
+    /** When set, a 200 answer carries these raw bytes (a zip) instead of the text. */
+    @Volatile var binary: ByteArray? = null
+    /** True = answer with no Content-Length (body until the connection closes), as a streaming server would. */
+    @Volatile var omitLength = false
     private val server = ServerSocket(0)
     val base = "http://127.0.0.1:${server.localPort}"
 
@@ -26,10 +30,10 @@ class TinyHttp(private val responseHeaders: Map<String, String> = emptyMap(), pr
                         val req = Req(method, path, headers, body)
                         synchronized(requests) { requests += req }
                         val reply = handle(req) ?: run { Thread.sleep(60_000); return@thread }
-                        val bytes = reply.second.toByteArray()
+                        val bytes = binary?.takeIf { reply.first == 200 } ?: reply.second.toByteArray()
                         s.getOutputStream().apply {
                             val extra = responseHeaders.entries.joinToString("") { "${it.key}: ${it.value}\r\n" }
-                            write("HTTP/1.1 ${reply.first} X\r\n${extra}Content-Type: application/json\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n".toByteArray())
+                            write("HTTP/1.1 ${reply.first} X\r\n${extra}Content-Type: application/json\r\n${if (omitLength) "" else "Content-Length: ${bytes.size}\r\n"}Connection: close\r\n\r\n".toByteArray())
                             write(bytes); flush()
                         }
                     }

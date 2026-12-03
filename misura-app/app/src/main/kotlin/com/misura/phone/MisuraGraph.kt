@@ -36,8 +36,15 @@ object MisuraGraph {
     lateinit var controller: Controller; private set
     lateinit var router: Router; private set
     lateinit var agent: Agent; private set
+    /** The owner's own Markdown files from a private repo (debug builds only; null in release). */
+    var references: com.misura.phone.brain.References? = null; private set
+    /** Debug builds only, with [references]: the one notebook (its lock must be the only one); Home's Notes screens read and edit through it. */
+    var notebook: com.misura.phone.brain.Notebook? = null; private set
     /** The realtime voice's way to the agent (debug builds declare the service). */
-    internal val voice = com.misura.phone.voice.live.VoiceWork(scope, { agent }, { sessions.load(it) }, { sessions.turns(it) })
+    internal val voice = com.misura.phone.voice.live.VoiceWork(scope, { agent }, { sessions.load(it) }, { sessions.turns(it) },
+        about = { voiceAbout() }, index = { references?.indexHead(com.misura.phone.voice.live.VOICE_INDEX_MAX) })
+    /** Who the owner is, short, for the voice's prompt (debug builds; set in init). */
+    @Volatile private var voiceAbout: () -> String? = { null }
     /** Kept Home shortcuts: one store, shared by the shortcut tool and Home. */
     lateinit var shortcuts: com.misura.phone.shortcut.ShortcutStore; private set
     /** The one owner of every shortcut mutation (store write + pins). */
@@ -49,8 +56,9 @@ object MisuraGraph {
     /** The OpenAI key the voice conversation uses, for speaking outside a conversation (navigation turns); null when the voice is not OpenAI. */
     internal fun openAiVoiceKey(): String? = if (credentials.voice() == com.misura.phone.setup.VoiceProvider.OPENAI) credentials.voiceKey() else null
     internal fun voiceCodec(): com.misura.phone.voice.live.VoiceCodec? = when (credentials.voice()) {
-        com.misura.phone.setup.VoiceProvider.OPENAI -> credentials.voiceKey()?.let { com.misura.phone.voice.live.OpenAiVoice(it) }
-        com.misura.phone.setup.VoiceProvider.GEMINI -> { val google = credentials.googleAccess(); runCatching { com.misura.phone.voice.live.GeminiVoice({ checkNotNull(google.tokens.token()) { "no token" } }, google.project) }.getOrNull() }
+        // The prompt with who the owner is: the one VoiceWork made when this conversation opened (VoiceLink opens it before the socket).
+        com.misura.phone.setup.VoiceProvider.OPENAI -> credentials.voiceKey()?.let { com.misura.phone.voice.live.OpenAiVoice(it, instructions = { voice.instructions }) }
+        com.misura.phone.setup.VoiceProvider.GEMINI -> { val google = credentials.googleAccess(); runCatching { com.misura.phone.voice.live.GeminiVoice({ checkNotNull(google.tokens.token()) { "no token" } }, google.project, instructions = { voice.instructions }) }.getOrNull() }
         null -> null
     }
     /** Place photos sized for the 3a's cards. */
@@ -113,6 +121,9 @@ object MisuraGraph {
         }
         val brainPrefs = app.getSharedPreferences("brain", Context.MODE_PRIVATE)
         credentials = com.misura.phone.setup.CredentialSettings(brainPrefs)
+        if (BuildConfig.DEBUG) voiceAbout = { com.misura.phone.brain.aboutWithNotes(brainPrefs.privateString(com.misura.phone.debug.ABOUT_KEY), com.misura.phone.brain.notes(brainPrefs), max = com.misura.phone.voice.live.VOICE_ABOUT_MAX, notesRoom = 700) }
+        if (BuildConfig.DEBUG) references = com.misura.phone.brain.References(java.io.File(app.filesDir, "references"), brainPrefs, System::currentTimeMillis,
+            com.misura.phone.brain.ZipDownload()::fetch).also { refs -> scope.launch { refs.refresh() } } // on start, in the background: nothing waits for it
         val routes = ModelRoutes(credentials::route)
         val places = RouteTool(FindPlaces(TokenProvider { null }, { "" })) { ctx -> FindPlaces(ctx.google.tokens, { ctx.google.project }, here = { com.misura.phone.brain.PhoneLocation.now(app) }) }
         val lookup = RouteTool(LookUp(TokenProvider { null }, { "" }), ::LookUp)
@@ -144,8 +155,13 @@ object MisuraGraph {
             com.misura.phone.shortcut.controllerSteps(sessions, tasks::load, controller::isChecking), appLabel,
             targets = shortcutLauncher, ownerWords = { id -> com.misura.core.agent.ownerUtterances(sessions.turns(id)) }, installedApps = { apps })
         val gates = cardGates(calendar, routineTool, shortcutTool, useApp)
-        agent = Agent(sessions, ConfiguredBrain, listOf(com.misura.phone.notify.ReadNotifications(app), places, lookup, com.misura.phone.brain.Remember(brainPrefs), useApp, com.misura.phone.hands.OpenApp(app, { apps }) { bringParked(it) }, calendar, com.misura.phone.hands.Clock(app, useApp::beforeHiddenOpen), com.misura.phone.hands.Contacts(app), com.misura.core.agent.Directions({ url -> openDirections(app, url) }, guide = com.misura.phone.nav.Guides, times = com.misura.phone.brain.routedTravelTimes(app)), routineTool, shortcutTool), System::currentTimeMillis, scope, turnTimeoutMs = 300_000, callTimeoutMs = 60_000, // the call after a long app run carries its items and was timing out at 30 s on a slow evening
+        // Debug builds only: the owner's notes and reference files, one shared notebook (its lock must be the only one).
+        notebook = references?.let { com.misura.phone.brain.Notebook(brainPrefs, System::currentTimeMillis) }
+        val memory = references?.let { refs -> notebook!! to refs }
+        agent = Agent(sessions, ConfiguredBrain, listOf(com.misura.phone.notify.ReadNotifications(app), places, lookup, com.misura.phone.brain.Remember(brainPrefs)) + (memory?.let { (notebook, refs) -> listOf(com.misura.phone.brain.NoteTool(notebook), com.misura.phone.brain.RecallTool(notebook, refs)) } ?: emptyList()) + listOf(useApp, com.misura.phone.hands.OpenApp(app, { apps }) { bringParked(it) }, calendar, com.misura.phone.hands.Clock(app, useApp::beforeHiddenOpen), com.misura.phone.hands.Contacts(app), com.misura.core.agent.Directions({ url -> openDirections(app, url) }, guide = com.misura.phone.nav.Guides, times = com.misura.phone.brain.routedTravelTimes(app)), routineTool, shortcutTool), System::currentTimeMillis, scope, turnTimeoutMs = 300_000, callTimeoutMs = 60_000, // the call after a long app run carries its items and was timing out at 30 s on a slow evening
             turnContext = routes::capture,
+            // Matching notes and reference excerpts, per model call; a refresh starts in the background when the last one is over 30 minutes old and the turn never waits for it.
+            context = { words -> memory?.let { (notebook, refs) -> refs.refreshIfStale(scope); runCatching { com.misura.phone.brain.memoryContext(words, notebook, refs) }.getOrDefault("") }.orEmpty() },
             onSettled = voice.joined(settled), onAllSent = allSent, // result / needs-you alerts (SYSTEM §5 M3)
             unavailableTools = { if (ModelRouteContext.current().route.googleAvailable) emptySet() else setOf("find_places", "show_places", "directions") },
             // Route to the card's owner by its id prefix (CardGates): use_app's no also drops its parked screen.

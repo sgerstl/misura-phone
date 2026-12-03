@@ -126,4 +126,16 @@ class FollowUpTest {
         store.turns(id).none { mixes(it) } shouldBe true
         thread(store.turns(id)).last().answer shouldBe "The blue one costs 7."
     }
+
+    /** Codex audit P2: a voice hand-over a running step takes keeps its transcript; it joins the thread after the words, never as them. */
+    @Test fun steeredHandOverKeepsContext() = runTest {
+        val store = InMemorySessionStore(); val tool = Working(takes = true)
+        val agent = Agent(store, ScriptedBrain(call("use_app"), text("Done, the blue one.")), listOf(tool), { 0 }, this)
+        val id = agent.start("find the red one", TurnOrigin.OWNER, voice = true); testScheduler.runCurrent()
+        agent.followUp(id, "no, the blue one", voice = true, context = "(CTX: Misura: the red one is sold out)"); testScheduler.runCurrent()
+        tool.heard shouldBe listOf("no, the blue one")
+        tool.gate.complete(Unit); advanceUntilIdle()
+        store.turns(id).last { it.role == "user" }.texts() shouldBe listOf("no, the blue one", STEER_NOTE, "(CTX: Misura: the red one is sold out)")
+        ownerUtterances(store.turns(id)) shouldBe listOf("find the red one", "no, the blue one")
+    }
 }

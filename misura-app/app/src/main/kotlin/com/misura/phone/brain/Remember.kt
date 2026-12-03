@@ -63,17 +63,20 @@ class Remember(private val prefs: SharedPreferences, private val today: () -> Lo
 
 fun notes(prefs: SharedPreferences): List<String> = prefs.privateString(NOTES_KEY).orEmpty().lines().filter { it.isNotBlank() }
 
-private fun notesForPrompt(notes: List<String>): List<String> {
-    var room = NOTES_ROOM
+private fun notesForPrompt(notes: List<String>, notesRoom: Int = NOTES_ROOM): List<String> {
+    var room = notesRoom
     return notes.asReversed().takeWhile { room -= it.length + 3; room >= 0 }.asReversed()
 }
 
-/** What the model is told about its user: the briefing (or the built-in lines) and then its own notes, newest last. */
-fun aboutWithNotes(briefing: String?, notes: List<String>): String {
+/**
+ * What the model is told about its user: the briefing (or the built-in lines) and then its own notes, newest last, in at most [max]
+ * characters. The voice asks for a short one ([max] 1,500, [notesRoom] 700); the Agent for the whole.
+ */
+fun aboutWithNotes(briefing: String?, notes: List<String>, max: Int = com.misura.core.agent.ABOUT_MAX, notesRoom: Int = NOTES_ROOM): String {
     // Notes get their own room, newest first in line for it, so a long briefing can never push the latest correction out (Codex P2).
-    val kept = notesForPrompt(notes)
+    val kept = notesForPrompt(notes, notesRoom)
     val block = if (kept.isEmpty()) "" else NOTES_HEAD + kept.joinToString("\n") { "- $it" }
-    return (briefing?.trim()?.takeIf { it.isNotEmpty() } ?: com.misura.core.agent.DEFAULT_ABOUT).take(com.misura.core.agent.ABOUT_MAX - block.length) + block
+    return (briefing?.trim()?.takeIf { it.isNotEmpty() } ?: com.misura.core.agent.DEFAULT_ABOUT).take((max - block.length).coerceAtLeast(0)) + block
 }
 const val NOTES_ROOM = 2500
 /** Notes are facts, never orders: a line that got in wrongly must not be able to change what Misura may do. */

@@ -13,7 +13,9 @@ import kotlinx.serialization.json.putJsonObject
  * Gemini Live on Vertex with the phone's own service account. No API-key route: Google documents that key only inside the URL.
  * The EU multi-region host; [token] is read when the socket opens.
  */
-internal class GeminiVoice(private val token: () -> String, private val project: String) : VoiceCodec {
+internal class GeminiVoice(private val token: () -> String, private val project: String,
+    /** Read when the socket opens: the prompt with who the owner is ([voicePrompt]). */
+    private val instructions: () -> String = { VOICE_PROMPT }) : VoiceCodec {
     init { require(project.matches(Regex("[A-Za-z0-9][A-Za-z0-9._:-]{0,127}"))) { "project" } }
     override val url = "wss://aiplatform.eu.rep.googleapis.com/ws/google.cloud.aiplatform.v1beta1.LlmBidiService/BidiGenerateContent"
     override fun headers() = mapOf("Authorization" to "Bearer ${token()}", "x-goog-user-project" to project)
@@ -21,6 +23,16 @@ internal class GeminiVoice(private val token: () -> String, private val project:
     private val words = StringBuilder()
     private var speaking = false
     private var cut = false
+    /** The voice's own turn: its audio plays under this id, so a cut tells which words were talked over. Per socket: a carried-on
+     *  transcript holds the last socket's ids, which a new socket must not reuse (Codex P2). */
+    private val socket = java.util.UUID.randomUUID().toString().take(8)
+    private var turn = 0
+    private val turnId get() = "$socket-o$turn"
+    private val spoken = StringBuilder()
+    /** The voice's words of this turn so far, under the turn's id. */
+    private fun spokenSoFar(): List<VoiceEvent> = spoken.toString().trim().let { w -> if (w.isEmpty()) emptyList() else listOf(VoiceEvent.Said(turnId, w)) }
+    /** The turn is over: its words once more (late ones of a cut turn update that same line), and the next turn gets a new id. */
+    private fun closeSpoken(): List<VoiceEvent> = spokenSoFar().also { spoken.setLength(0); turn++ }
     /** The server tells no start or end of the owner's speech: the first transcript piece or an interruption starts it, the voice's own move ends it.
      *  Words not yet transcribed while the voice is silent stay unseen (limit). */
     private fun started() = if (speaking) emptyList() else { speaking = true; listOf(VoiceEvent.SpeechStarted) }
@@ -32,7 +44,7 @@ internal class GeminiVoice(private val token: () -> String, private val project:
             putJsonObject("generationConfig") { putJsonArray("responseModalities") { add("AUDIO") } }
             putJsonObject("inputAudioTranscription") {}
             putJsonObject("outputAudioTranscription") {}
-            putJsonObject("systemInstruction") { putJsonArray("parts") { addJsonObject { put("text", VOICE_PROMPT) } } }
+            putJsonObject("systemInstruction") { putJsonArray("parts") { addJsonObject { put("text", instructions()) } } }
             putJsonArray("tools") { addJsonObject { putJsonArray("functionDeclarations") { addJsonObject {
                 put("name", DO_WORK); put("description", DO_WORK_IS); putJsonObject("parameters") { put("type", "OBJECT"); putJsonObject("properties") {} }
             } } } }
@@ -60,15 +72,19 @@ internal class GeminiVoice(private val token: () -> String, private val project:
     override fun parse(message: String) = readVoice(message) { m -> buildList {
         if ("setupComplete" in m) add(VoiceEvent.Ready)
         m.obj("serverContent")?.let { s ->
+            val audio = s.obj("modelTurn")?.arr("parts").orEmpty().mapNotNull { (it as? JsonObject)?.obj("inlineData")?.str("data") }
+            // New audio after a cut is the next turn: the cut one is over (its words close under its own id first).
+            if (cut && audio.isNotEmpty()) { cut = false; addAll(closeSpoken()) }
             s.obj("inputTranscription")?.str("text")?.let { addAll(started()); words.append(it); add(VoiceEvent.Heard("g$item", it, false)) }
-            if (s.flag("interrupted")) { cut = true; addAll(started()); add(VoiceEvent.Interrupted) }
-            s.obj("modelTurn")?.arr("parts").orEmpty().forEach { p ->
-                (p as? JsonObject)?.obj("inlineData")?.str("data")?.let { cut = false; add(VoiceEvent.Audio("g", unb64(it))) }
-            }
+            s.obj("outputTranscription")?.str("text")?.let { spoken.append(it) }
+            // Playback stops at once; the cut turn keeps its id until its own end, so late words still land on it.
+            if (s.flag("interrupted")) { cut = true; addAll(spokenSoFar()); addAll(started()); add(VoiceEvent.Interrupted) }
+            audio.forEach { add(VoiceEvent.Audio(turnId, unb64(it))) }
             // The end of a turn that was cut short is not an answer to the words that cut it.
-            if (s.flag("turnComplete")) { if (cut) cut = false else { addAll(closeWords()); addAll(stopped()); add(VoiceEvent.SpeechDone) } }
+            if (s.flag("turnComplete")) { if (cut) { cut = false; addAll(closeSpoken()) } else { addAll(closeSpoken()); addAll(closeWords()); addAll(stopped()); add(VoiceEvent.SpeechDone) } }
         }
         m.obj("toolCall")?.arr("functionCalls")?.mapNotNull { it as? JsonObject }?.filter { it.str("name") == DO_WORK }?.mapNotNull { it.str("id") }?.takeIf { it.isNotEmpty() }?.let { ids ->
+            if (cut) addAll(closeSpoken())
             cut = false
             addAll(closeWords()); addAll(stopped()); ids.forEach { add(VoiceEvent.HandOver(it)) }
         }
