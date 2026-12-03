@@ -21,6 +21,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.platform.LocalContext
@@ -131,7 +133,10 @@ fun HomeAtmosphere(listening: Boolean, level: () -> Float, targetIn: () -> Float
         typeface = ResourcesCompat.getFont(context, R.font.ibm_plex_mono_medium)
         textAlign = Paint.Align.CENTER
     } }
-    Canvas(modifier.clearAndSetSemantics {}.drawWithCache {
+    // Its own offscreen layer (3 Dec): without it the texture shares a layer with everything above it, so any other animation on
+    // Home (the beating "your go" ring, the working dots) re-ran these thousands of glyphs every display frame, ~90 a second instead
+    // of the texture's 15 (phone: 96% CPU idle on Home with one task ready). Now the texture redraws only when its own time moves.
+    Canvas(modifier.clearAndSetSemantics {}.graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }.drawWithCache {
         paint.textSize = 9.dp.toPx()
         val cell = 8.dp.toPx()
         val line = 10.dp.toPx()
