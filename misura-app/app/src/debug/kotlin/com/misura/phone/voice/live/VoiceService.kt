@@ -169,7 +169,10 @@ class VoiceService : Service() {
         val out = HeadsetOut(audio, { active && linked }, { paused }) { why -> if (active && stopWhy == null) stopWhy = why }
         this.out = out
         val client = OkHttpClient.Builder().connectTimeout(10, TimeUnit.SECONDS).pingInterval(15, TimeUnit.SECONDS).followRedirects(false).followSslRedirects(false).build()
-        val link = VoiceLink(codec, out, { reply -> MisuraGraph.voice.open(reply, ::log) }, { why -> if (active && stopWhy == null) stopWhy = why }, ::log)
+        // A cut before a spoken yes: the capture loop empties the recorder's backlog, then says so (VoiceLink sends the clear).
+        val drainAsk = java.util.concurrent.atomic.AtomicReference<(() -> Unit)?>(null)
+        val link = VoiceLink(codec, out, { reply -> MisuraGraph.voice.open(reply, ::log) }, { why -> if (active && stopWhy == null) stopWhy = why }, ::log,
+            drain = { done -> drainAsk.set(done) })
         var rec: AudioRecord? = null
         var ws: WebSocket? = null
         try {
@@ -223,6 +226,7 @@ class VoiceService : Service() {
                 if (audio.mode == AudioManager.MODE_IN_CALL || audio.mode == AudioManager.MODE_RINGTONE) return "phone call"
                 if (SystemClock.elapsedRealtime() - from > CAP_MS) return "time limit"
                 if (!paused && out.idle && !link.busy && System.currentTimeMillis() - maxOf(link.lastActivity, resumedAt) > QUIET_MS) return "quiet"
+                drainAsk.getAndSet(null)?.let { done -> while (mic.read(frame, 0, frame.size, AudioRecord.READ_NON_BLOCKING) > 0) Unit; done() }
                 val k = mic.read(frame, 0, frame.size)
                 if (k <= 0) return "microphone $k"
                 stopWhy?.let { return it }

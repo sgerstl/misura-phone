@@ -34,6 +34,8 @@ sealed interface VoiceEvent {
     data class PlayedOut(val itemId: String) : VoiceEvent
     /** The provider emptied its input audio as asked ([VoiceSpeaker.clearInput]): what comes after is speech from after the cut. */
     data object Cleared : VoiceEvent
+    /** The provider refused a response the desk asked for: what it was to say (a readback, a line, an answer) was never said. */
+    data object Refused : VoiceEvent
 }
 
 /**
@@ -132,8 +134,8 @@ class VoiceDesk(
     private var unacked = 0
     /** Digests the one re-ask left unclear: not read back again in this conversation until they change. */
     private val spent = HashSet<String>()
-    /** The last answer said beside a waiting card: said once, then the readback comes again. */
-    private var asideSaid: Say? = null
+    /** Which session state the last answer beside a waiting card was said from (id, revision): each turn's answer is said, even the same words twice. */
+    private var asideSaid: Pair<String, Int>? = null
 
     private fun arm(o: Offer) {
         if (o.phase != Phase.OFFERED || o.said == null || o.said !in o.played) return
@@ -169,9 +171,11 @@ class VoiceDesk(
                         else -> void(o)
                     }
                 }
-                in o.before -> Unit // old talk: words for Misura, the offer still waits
+                // Old talk or another item: the voice will answer it, so the offer can't wait across that (Codex review P1).
                 else -> void(o)
             }
+            // Any final before arming: the same (the readback is read again next time).
+            Phase.OFFERED, Phase.CLEARING -> void(o)
             Phase.UNDO -> { o.unresolved -= id
                 when (yesOrNo(text)) {
                     true -> { undo(o); return true }
@@ -249,6 +253,8 @@ class VoiceDesk(
             }
             is VoiceEvent.Said -> { transcript.said(e.itemId, e.text); offer?.takeIf { it.phase == Phase.OFFERED && readOutExactly(e.text, it.text) }?.let { it.said = e.itemId; arm(it) } }
             is VoiceEvent.PlayedOut -> offer?.takeIf { it.phase == Phase.OFFERED }?.let { it.played += e.itemId; arm(it) }
+            // A refused response: nothing in flight can be trusted to have been said or asked; Undo is called off, nothing sent.
+            is VoiceEvent.Refused -> offer?.takeIf { it.phase < Phase.RESOLVING }?.let { onStep("response refused"); void(it) }
             is VoiceEvent.Cleared -> { unacked = (unacked - 1).coerceAtLeast(0)
                 offer?.takeIf { it.phase == Phase.CLEARING && unacked == 0 }?.let { it.before = owners.toSet(); it.phase = Phase.ARMED; onStep("armed") } }
             is VoiceEvent.Cancelled -> if (waiting in e.callIds) { waiting = null; held = null }
@@ -318,7 +324,7 @@ class VoiceDesk(
             latestWords(s.id)?.let { !isOurs(it.trim()) } == true -> TAKEN_OVER
             msgs.isEmpty() -> spoken(s, card?.let { waitingForApproval(it.all) } == true)
             // Misura answered something else beside the card: that answer, alone; the readback comes on the next exchange (Codex audit P2-6).
-            aside != null && aside != asideSaid -> { asideSaid = aside; alone(aside) }
+            aside != null && asideSaid != s.id to s.revision -> { asideSaid = s.id to s.revision; alone(aside) }
             msgs.all { it.digest in spent } -> alone(aside ?: Say.Answer(LEFT_UNSENT))
             else -> {
                 // Read out by code, word for word. The provider's own answers go off first, so a yes or no is never answered by the voice model.

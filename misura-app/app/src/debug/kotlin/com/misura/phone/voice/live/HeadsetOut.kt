@@ -81,6 +81,7 @@ internal class HeadsetOut(private val audio: AudioManager, private val linked: (
                         if (c.gen != gen || t == null) return@synchronized null
                         val there = t.routedDevice?.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
                         t.setVolume(if (there) 1f else 0f)
+                        if (!there) proof.routeChanged() // read right here, before the write: off the headset poisons what is in flight
                         wrong = if (there) 0 else wrong + 1
                         t.write(c.pcm, i, n, AudioTrack.WRITE_NON_BLOCKING).also { if (it > 0) { written += it / 2; spans[c.item]?.let { s -> s[1] = written }; proof.wrote(c.item, written, there) } }
                     } ?: break

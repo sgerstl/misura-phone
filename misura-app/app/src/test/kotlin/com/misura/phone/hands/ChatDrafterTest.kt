@@ -409,6 +409,42 @@ class ChatDrafterTest {
         r.sessions.load(id)!!.say shouldBe card
     }
 
+    /** Codex review P1-4: one message of the group already went out; "don't send" retires the rest and never claims "Left it.". */
+    @Test fun discardingAGroupWithOneAlreadySentKeepsTheCardAndSaysWhatHappened() = runTest {
+        val group = listOf("Recipient", "Other").map { ToolCall(null, DRAFT_MESSAGE, buildJsonObject { put("to", it); put("text", "Test message") }) }
+        val grouped = BrainReply.Calls(buildJsonObject { put("role", "model"); putJsonArray("parts") {
+            group.forEach { c -> addJsonObject { putJsonObject("functionCall") { put("name", c.name); put("args", c.args) } } }
+        } }, group)
+        val r = Route(this, grouped, discard(), answer("Fixture answer."))
+        val id = r.agent.start("message both recipients", TurnOrigin.OWNER); advanceUntilIdle()
+        val card = r.sessions.load(id)!!.say as Say.Approve
+        r.tasks.save(r.tasks.load(card.taskId)!!.copy(state = TaskState.DONE)) // the first already went out
+        r.agent.followUp(id, "never mind, don't send them"); advanceUntilIdle()
+        r.tasks.load(card.taskId)!!.state shouldBe TaskState.DONE
+        r.tasks.load(card.all[1])!!.state shouldBe TaskState.CANCELLED
+        val result = r.sessions.turns(id).flatMap { it.content["parts"]!!.jsonArray }.mapNotNull {
+            it.jsonObject["functionResponse"]?.jsonObject?.takeIf { f -> f["name"]?.jsonPrimitive?.content == "discard_draft" } }.single()["response"]!!.jsonObject
+        result.containsKey("ok") shouldBe false
+        result["outcome"]!!.jsonPrimitive.content.contains("Sent to Recipient.") shouldBe true
+        (r.sessions.load(id)!!.say == Say.Answer(LEFT_IT)) shouldBe false
+    }
+
+    /** Codex review P1-4, Home/voice route: Don't on a group with one member gone out retires the waiting one and keeps the card. */
+    @Test fun declineOnAGroupWithOneSentRetiresTheRestAndKeepsTheCard() = runTest {
+        val group = listOf("Recipient", "Other").map { ToolCall(null, DRAFT_MESSAGE, buildJsonObject { put("to", it); put("text", "Test message") }) }
+        val grouped = BrainReply.Calls(buildJsonObject { put("role", "model"); putJsonArray("parts") {
+            group.forEach { c -> addJsonObject { putJsonObject("functionCall") { put("name", c.name); put("args", c.args) } } }
+        } }, group)
+        val r = Route(this, grouped)
+        val id = r.agent.start("message both recipients", TurnOrigin.OWNER); advanceUntilIdle()
+        val card = r.sessions.load(id)!!.say as Say.Approve
+        val seen = card.all.map { it to r.tasks.load(it)!!.payload!!.digest() }
+        r.tasks.save(r.tasks.load(card.taskId)!!.copy(state = TaskState.DONE))
+        r.agent.declineDraft(id, seen).await() shouldBe false
+        r.tasks.load(card.all[1])!!.state shouldBe TaskState.CANCELLED
+        r.sessions.load(id)!!.say shouldBe card
+    }
+
     /** Production Agent -> registered draft_message -> ChatDrafter -> Controller -> serialized session -> Home classifiers. */
     @Test fun laterAnswersKeepTheDraftActionableWithoutSendingOrLosingTheirAnswer() = runTest {
         val r = Route(this, draft("Test message"), answer("A later answer."), call("answer", buildJsonObject { put("line", "Another answer.") }))

@@ -81,7 +81,10 @@ class VoiceGoRouteTest {
     private val rigs = mutableListOf<Rig>()
     /** Every test ends its conversations, so no desk loop outlives it. */
     private fun go(body: suspend TestScope.() -> Unit): kotlinx.coroutines.test.TestResult = runTest { try { body() } finally { rigs.forEach { it.link.close() }; rigs.clear(); advanceUntilIdle() } }
-    private inner class Rig(scope: TestScope, vararg replies: BrainReply, handMs: Long = 0, codec: VoiceCodec = OpenAiVoice("k", { scope.testScheduler.currentTime })) {
+    private inner class Rig(scope: TestScope, vararg replies: BrainReply, handMs: Long = 0, codec: VoiceCodec = OpenAiVoice("k", { scope.testScheduler.currentTime }),
+        holdDrain: Boolean = false) {
+        /** The capture's drain, when the test holds it: called = the backlog is gone. */
+        var drained: (() -> Unit)? = null
         init { rigs += this }
         val store = Mem(); val tasks = Tasks(); val hand = Hand1(handMs)
         val controller = Controller(tasks, listOf(hand), { scope.testScheduler.currentTime }, scope)
@@ -102,7 +105,7 @@ class VoiceGoRouteTest {
             override fun play(itemId: String, pcm: ByteArray) {}
             override fun interrupt() = cut.associateWith { 0L }
             override fun ended(itemId: String, played: () -> Unit) { if (itemId !in cut) played() }
-        }, { speaker -> work.open(speaker) }, {}).also { it.opened(object : VoiceSocket { override fun send(text: String): Boolean { sent += text; return true }; override fun close() {} }) }
+        }, { speaker -> work.open(speaker) }, {}, drain = { done -> if (holdDrain) drained = done else done() }).also { it.opened(object : VoiceSocket { override fun send(text: String): Boolean { sent += text; return true }; override fun close() {} }) }
         init { if (codec is OpenAiVoice) link.message("""{"type":"session.updated"}""") }
         /** The owner speaks one item: start, stop, committed, transcript. */
         fun owner(item: String, words: String) { starts(item); ends(item, words) }
@@ -324,5 +327,49 @@ class VoiceGoRouteTest {
         val r = Rig(this)
         val prompt = Json.parseToJsonElement(r.sent.first()).jsonObject["session"]!!.jsonObject["instructions"]!!.jsonPrimitive.content
         prompt shouldContain READ_EXACTLY.trim(); (WAITS_OK.trim() in prompt) shouldBe false
+    }
+
+    /** Codex review P1-1: talk from before the cut that the voice answers itself (no do_work) still ends the offer. */
+    @Test fun preCutTalkTheVoiceAnswersVoidsTheOffer() = go {
+        val r = Rig(this, draft("FriendA", "Dinner at 8")); offered(r, ack = false)
+        r.starts("u2"); r.cleared(); r.ends("u2", "what time is it"); advanceUntilIdle()
+        r.voice("v2", "It is around noon."); runCurrent()
+        r.owner("u3", "yes"); advanceUntilIdle()
+        r.hand.sent shouldBe emptyList(); r.task().state shouldBe TaskState.NEEDS_APPROVAL
+    }
+
+    /** Codex review P1-2: audio the capture still held when the cut came never reaches the provider after it. */
+    @Test fun staleCapturedAudioNeverReachesTheProviderAfterTheCut() = go {
+        val r = Rig(this, draft("FriendA", "Dinner at 8"), holdDrain = true)
+        r.owner("u1", "tell FriendA dinner at 8"); r.call("c1"); advanceUntilIdle()
+        r.voice("v1", readback); runCurrent() // heard to its end: the cut starts
+        val before = r.sent.size
+        repeat(3) { r.link.mic(ByteArray(4_800)) } // chunks captured before the cut, handed over late
+        r.sent.drop(before).none { "input_audio_buffer.append" in it } shouldBe true
+        r.sent.none { "input_audio_buffer.clear\"" in it } shouldBe true // the provider is cleared only once the capture drained
+        r.drained!!(); r.sent.last() shouldBe """{"type":"input_audio_buffer.clear"}"""
+        r.link.mic(ByteArray(4_800)); r.sent.last() shouldContain "input_audio_buffer.append" // after both cuts, audio flows again
+    }
+
+    /** Codex review P2-5: a response the provider refused frees the voice to answer again, and the offer is void. */
+    @Test fun aRefusedResponseFreesTheVoiceAndVoidsTheOffer() = go {
+        val r = Rig(this, draft("FriendA", "Dinner at 8"))
+        r.owner("u1", "tell FriendA dinner at 8"); r.call("c1"); advanceUntilIdle()
+        r.sent.last() shouldBe """{"type":"response.create"}""" // the readback's response, asked for
+        r.link.message("""{"type":"error","error":{"type":"invalid_request_error","code":"fixture_refused"}}"""); advanceUntilIdle()
+        val n = r.sent.count { it == """{"type":"response.create"}""" }
+        r.owner("u2", "hello"); advanceUntilIdle()
+        r.sent.count { it == """{"type":"response.create"}""" } shouldBe n + 1 // the next answer goes out
+        r.voice("v1", readback); runCurrent()
+        r.sent.none { "input_audio_buffer.clear\"" in it } shouldBe true // the refused readback arms nothing
+        r.owner("u3", "yes"); advanceUntilIdle(); r.hand.sent shouldBe emptyList()
+    }
+
+    /** Codex review P2-6: the same question twice while the card waits: both answers are said. */
+    @Test fun theSameAnswerTwiceIsSaidTwice() = go {
+        val r = Rig(this, draft("FriendA", "Dinner at 8"), says("It is noon."), says("It is noon.")); offered(r)
+        r.owner("u2", "what time is it"); r.call("c2"); advanceUntilIdle()
+        r.owner("u3", "what time is it"); r.call("c3"); advanceUntilIdle()
+        r.results().drop(1) shouldBe listOf("c2" to "It is noon.", "c3" to "It is noon.")
     }
 }

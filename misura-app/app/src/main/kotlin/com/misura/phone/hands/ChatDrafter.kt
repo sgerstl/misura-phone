@@ -76,7 +76,7 @@ class ChatDrafter(
         if (group.none { it.state in setOf(TaskState.NEEDS_APPROVAL, TaskState.EXECUTING, TaskState.CHECKING, TaskState.FAILED) } &&
             !(group.size > 1 && group.any { it.state in setOf(TaskState.PARTIAL, TaskState.OUTCOME_UNKNOWN) })) return emptyList()
         return group.mapNotNull { t -> t.payload?.let { p ->
-            Draft.Ready(t.id, p["name"] ?: return@mapNotNull null, p["app"] ?: return@mapNotNull null, p["pkg"])
+            Draft.Ready(t.id, p["name"] ?: return@mapNotNull null, p["app"] ?: return@mapNotNull null, p["pkg"], p.digest())
         } }
     }
 }

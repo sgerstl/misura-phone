@@ -175,7 +175,9 @@ class Agent(
             val s = store.load(id) ?: return error("no current message card")
             val waiting = s.latestDraftIds().filter { d.pending(it) != null }
             if (waiting.isEmpty()) return error("no pending message draft")
-            return if (decline(id, waiting)) ok() else error("not discarded: a send already started; the card shows what happened")
+            // The whole group, not only what still waits: a member already sending or sent keeps the card (Codex review P1).
+            val (left, outcome) = decline(id, s.latestDraftIds())
+            return if (left) ok() else buildJsonObject { put("outcome", "Discarded what still waited; not everything: $outcome") }
         }
     } })
     private val tools = toolList.associateBy { it.spec.name }
@@ -298,16 +300,20 @@ class Agent(
     fun declineDraft(sessionId: String, expected: List<Pair<String, String>>): Deferred<Boolean> = enqueue(sessionId) {
         val d = drafter ?: return@enqueue false
         val card = (store.load(sessionId)?.say as? Say.Approve)?.all ?: return@enqueue false
-        if (expected.isEmpty() || card.map { it to d.pending(it)?.digest } != expected) return@enqueue false
-        decline(sessionId, card)
+        if (expected.isEmpty() || d.restore(card).map { it.taskId to it.digest } != expected) return@enqueue false
+        decline(sessionId, card).first
     }
 
-    /** Retires [ids]; [LEFT_IT] only when every one of them ended cancelled. Once begun it finishes, even if new words stop the turn. */
-    private suspend fun decline(id: String, ids: List<String>): Boolean = withContext(NonCancellable) {
-        val d = drafter ?: return@withContext false
-        val left = ids.map { d.discard(it) }.all { it?.state == com.misura.core.task.TaskState.CANCELLED }
+    /**
+     * Retires what still waits of the card group [ids]; [LEFT_IT] only when every member ended cancelled, else the card stays and the
+     * second value says what really happened to each. Once begun it finishes, even if new words stop the turn.
+     */
+    private suspend fun decline(id: String, ids: List<String>): Pair<Boolean, String> = withContext(NonCancellable) {
+        val d = drafter ?: return@withContext false to ""
+        val ends = ids.map { d.discard(it) }
+        val left = ends.isNotEmpty() && ends.all { it?.state == com.misura.core.task.TaskState.CANCELLED }
         if (left) setSay(id, Say.Answer(LEFT_IT))
-        left
+        left to com.misura.core.voice.outcomeLine(ends.map { (it?.payload?.get("name") ?: "?") to it?.state })
     }
 
     /** Read controller state without joining the session queue: a status card alone is not a waiting approval. */

@@ -98,12 +98,12 @@ internal class OpenAiVoice(private val key: String, private val clock: () -> Lon
             "input_audio_buffer.committed" -> listOfNotNull(m.str("item_id")?.let { VoiceEvent.Heard(it, "", false) })
             "conversation.item.input_audio_transcription.completed" -> listOfNotNull(m.str("item_id")?.let { VoiceEvent.Heard(it, m.str("transcript").orEmpty(), true) })
             "conversation.item.input_audio_transcription.failed" -> listOfNotNull(m.str("item_id")?.let { VoiceEvent.Heard(it, "", true) })
-            "response.created" -> { responding = true; autoUntil = 0; emptyList() }
+            "response.created" -> { responding = true; autoUntil = 0; sentAsk = null; emptyList() }
             // The voice's own words for one item, once complete (the transcript of what it generated, heard or not).
             "response.output_audio_transcript.done" -> listOfNotNull(m.str("item_id")?.let { id -> m.str("transcript")?.takeIf { it.isNotBlank() }?.let { VoiceEvent.Said(id, it) } })
             "response.output_audio.delta" -> listOfNotNull(m.str("delta")?.let { VoiceEvent.Audio(m.str("item_id").orEmpty(), unb64(it)) })
             "response.done" -> {
-                responding = false
+                responding = false; sentAsk = null
                 val r = m.obj("response")
                 val whole = r?.str("status") == "completed"
                 val calls = if (!whole) emptyList() else r?.arr("output").orEmpty().mapNotNull { it as? JsonObject }
@@ -115,7 +115,8 @@ internal class OpenAiVoice(private val key: String, private val clock: () -> Lon
             }
             "error" -> when (val code = m.obj("error")?.let { it.str("code") ?: it.str("type") }.orEmpty().filter { it.isLetterOrDigit() || it == '_' }.take(60)) {
                 "conversation_already_has_active_response" -> { responding = true; asks.addFirst(sentAsk ?: PLAIN); sentAsk = null; emptyList() }
-                else -> listOf(VoiceEvent.Failed(code))
+                // A response we asked for and the provider refused: free to ask again, and the desk hears of it (Codex review P2).
+                else -> if (sentAsk != null) { responding = false; sentAsk = null; listOf(VoiceEvent.Failed(code), VoiceEvent.Refused) } else listOf(VoiceEvent.Failed(code))
             }
             else -> emptyList()
         }

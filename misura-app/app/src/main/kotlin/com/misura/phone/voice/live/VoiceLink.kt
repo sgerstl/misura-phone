@@ -18,20 +18,27 @@ internal class VoiceLink(
     /** Ends the conversation, with a word for the log. Called at most once. */
     private val ended: (String) -> Unit,
     private val onStep: (String) -> Unit = {},
+    /**
+     * Empties what the microphone has captured but not yet handed over, then calls done (on the capture's thread): audio from before a
+     * cut must never reach the provider after it. The default has nothing buffered.
+     */
+    private val drain: (done: () -> Unit) -> Unit = { it() },
 ) {
     private val lock = Any()
     private var socket: VoiceSocket? = null
     private var ready = false
     private var closed = false
     private val early = ArrayDeque<ByteArray>()
-    /** The input was just cleared: the next mic chunk may hold audio from before the cut, so it is dropped. */
-    private var dropNext = false
+    /** A cut is under way: every mic chunk until the capture has drained is from before it, and is dropped. */
+    private var cutting = false
     private val desk = deskFor(object : com.misura.core.voice.VoiceSpeaker {
         override fun reply(callId: String, text: String) = send { codec.result(callId, text) }
         override fun announce(text: String) = send { codec.announce(text) }
         override fun manual(on: Boolean) = send { codec.manual(on) }
         override fun respond() = send { codec.respond() }
-        override fun clearInput() = synchronized(lock) { dropNext = true; send { codec.clearInput() } }
+        // The provider's input is cleared only once the capture's backlog is gone, so its ack means both cuts are done.
+        override fun clearInput() { synchronized(lock) { if (closed || cutting) return; cutting = true }
+            drain { synchronized(lock) { cutting = false; send { codec.clearInput() } } } }
         override val confirmsPlayback get() = codec.confirmsPlayback
     })
     /** When either side last spoke or the voice last handed over. */
@@ -45,7 +52,7 @@ internal class VoiceLink(
     /** 100 ms of headset audio. Held (at most 5 s) until the provider is ready. */
     fun mic(pcm: ByteArray) = synchronized(lock) {
         if (closed) return@synchronized
-        if (dropNext) { dropNext = false; return@synchronized }
+        if (cutting) return@synchronized
         if (!ready) { early.addLast(pcm); while (early.size > EARLY) early.removeFirst() } else { if (socket?.send(codec.audio(pcm)) == false) end("connection closed"); for (m in codec.due()) socket?.send(m) }
     }
 
