@@ -1,6 +1,7 @@
 package com.misura.phone.screen
 
 import kotlinx.coroutines.flow.first
+import androidx.lifecycle.repeatOnLifecycle
 
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.runtime.setValue
@@ -184,17 +185,24 @@ fun YourGo(modifier: Modifier = Modifier, size: androidx.compose.ui.unit.Dp = 14
     var beat by remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
     // Rests with Home's texture: REST_AFTER_MS after the last touch it ends its beat and stays a plain ring until the next touch
     // (owner, 3 Dec: an idle Home redraws nothing; any beat redrew the whole screen ~12 times a second).
+    // Like the texture: still with system animations off, and a resume (Home key, unlock) counts as a touch (Codex P2/P3, 3 Dec).
     val touchedAt = LocalTouchedAt.current
-    androidx.compose.runtime.LaunchedEffect(Unit) {
-        var start = -1L
-        while (true) {
-            if (android.os.SystemClock.uptimeMillis() - touchedAt() > REST_AFTER_MS && beat > .97f) {
-                val seen = touchedAt()
-                androidx.compose.runtime.snapshotFlow { touchedAt() }.first { it != seen }
-                start = -1L
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    androidx.compose.runtime.LaunchedEffect(lifecycle) {
+        if (android.provider.Settings.Global.getFloat(context.contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f) { beat = 1f; return@LaunchedEffect }
+        lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
+            val since = android.os.SystemClock.uptimeMillis()
+            var start = -1L
+            while (true) {
+                if (android.os.SystemClock.uptimeMillis() - maxOf(since, touchedAt()) > REST_AFTER_MS && beat > .97f) {
+                    val seen = touchedAt()
+                    androidx.compose.runtime.snapshotFlow { touchedAt() }.first { it != seen }
+                    start = -1L
+                }
+                androidx.compose.animation.core.withInfiniteAnimationFrameMillis { now -> if (start < 0) start = now; beat = M.ease.transform(((now - start) % 2000) / 2000f) }
+                kotlinx.coroutines.delay(TEXTURE_FRAME_MS)
             }
-            androidx.compose.animation.core.withInfiniteAnimationFrameMillis { now -> if (start < 0) start = now; beat = M.ease.transform(((now - start) % 2000) / 2000f) }
-            kotlinx.coroutines.delay(TEXTURE_FRAME_MS)
         }
     }
     androidx.compose.foundation.Canvas(modifier.size(size).testTag(YOUR_GO_TAG)) {

@@ -117,7 +117,7 @@ fun HomeAtmosphere(listening: Boolean, level: () -> Float, targetIn: () -> Float
                 // At rest (owner, 3 Dec): REST_AFTER_MS after the last touch or coming to the front, while not listening or fading,
                 // the texture holds still and draws nothing until a touch, listening or a new target (idle Home was 37% CPU moving).
                 val quietFor = android.os.SystemClock.uptimeMillis() - maxOf(since, touchedAt())
-                if (!listeningNow && quietFor > REST_AFTER_MS && shown.value == target().coerceAtLeast(0f) && blend.value == 0f) {
+                if (!listeningNow && quietFor > REST_AFTER_MS && shown.value == target().coerceAtLeast(0f) && blend.value == 0f && voice.floatValue == 0f) {
                     val touch = touchedAt(); val goal = target()
                     snapshotFlow { Triple(touchedAt(), listeningNow, target()) }.first { (t, l, g) -> t != touch || l || g != goal }
                     previous = 0L
