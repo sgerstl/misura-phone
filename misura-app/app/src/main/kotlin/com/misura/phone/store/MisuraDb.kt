@@ -61,6 +61,7 @@ interface MisuraDao {
     @Query("DELETE FROM sessions WHERE id = :id") suspend fun deleteSession(id: String)
     @Insert suspend fun insertTurn(r: TurnRow)
     @Query("SELECT * FROM turns WHERE sessionId = :sessionId ORDER BY rowId") suspend fun turnsOf(sessionId: String): List<TurnRow>
+    @Query("SELECT * FROM turns WHERE sessionId = :sessionId AND rowId > :after ORDER BY rowId LIMIT :limit") suspend fun turnsAfter(sessionId: String, after: Long, limit: Int): List<TurnRow>
 }
 
 @Database(entities = [TaskRow::class, ApprovalRow::class, AttemptRow::class, ExpectationRow::class, SeenRow::class, AnswerRow::class, SessionRow::class, TurnRow::class], version = 3, exportSchema = true)

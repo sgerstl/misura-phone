@@ -21,6 +21,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.platform.LocalContext
@@ -42,6 +44,8 @@ enum class Atmosphere(val strength: Float) {
 const val QUIET = .35f
 /** Texture redraw interval: 15 fps. Fades run on their own animation clock and stay smooth. */
 const val TEXTURE_FRAME_MS = 66L
+/** How long Home's texture keeps moving after the last touch before it holds still. */
+const val REST_AFTER_MS = 10_000L
 /** Voice level smoothing: at 15 fps steps (~80 ms) each update moves about 63% of the way, so the grain follows speech without snapping. */
 const val VOICE_SMOOTH_MS = 250f
 /** Work shorter than this never brightens the texture, so it cannot flicker in and out. */
@@ -70,7 +74,7 @@ fun HomeAtmosphere(listening: Boolean, level: () -> Float, quiet: Boolean, modif
 
 /** [target] is read only by the frame loop and the drawing, never by composition. */
 @Composable
-fun HomeAtmosphere(listening: Boolean, level: () -> Float, targetIn: () -> Float, modifier: Modifier = Modifier) {
+fun HomeAtmosphere(listening: Boolean, level: () -> Float, targetIn: () -> Float, modifier: Modifier = Modifier, touchedAt: () -> Long = { 0L }) {
     val context = LocalContext.current
     // Long-lived collectors and the frame loop always read the latest callback.
     val targetNow by rememberUpdatedState(targetIn)
@@ -108,7 +112,17 @@ fun HomeAtmosphere(listening: Boolean, level: () -> Float, targetIn: () -> Float
     LaunchedEffect(lifecycle, motion, screenOn) {
         if (motion && screenOn) lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             var previous = 0L
+            val since = android.os.SystemClock.uptimeMillis()
             while (true) {
+                // At rest (owner, 3 Dec): REST_AFTER_MS after the last touch or coming to the front, while not listening or fading,
+                // the texture holds still and draws nothing until a touch, listening or a new target (idle Home was 37% CPU moving).
+                val quietFor = android.os.SystemClock.uptimeMillis() - maxOf(since, touchedAt())
+                if (!listeningNow && quietFor > REST_AFTER_MS && shown.value == target().coerceAtLeast(0f) && blend.value == 0f && voice.floatValue == 0f) {
+                    val touch = touchedAt(); val goal = target()
+                    snapshotFlow { Triple(touchedAt(), listeningNow, target()) }.first { (t, l, g) -> t != touch || l || g != goal }
+                    previous = 0L
+                    continue
+                }
                 // Settled out of sight (typing, full app list, also while listening there): no frames until it should show again.
                 if (shown.value == 0f && target() <= 0f) {
                     snapshotFlow { target() }.first { it > 0f }
@@ -131,7 +145,9 @@ fun HomeAtmosphere(listening: Boolean, level: () -> Float, targetIn: () -> Float
         typeface = ResourcesCompat.getFont(context, R.font.ibm_plex_mono_medium)
         textAlign = Paint.Align.CENTER
     } }
-    Canvas(modifier.clearAndSetSemantics {}.drawWithCache {
+    // Its own offscreen layer, kept as one image: every frame of another animation on Home (the your-go ring) would otherwise replay
+    // all these glyphs on the GPU, so a resting texture still cost most of an idle Home (phone profile, 3 Dec).
+    Canvas(modifier.clearAndSetSemantics {}.graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }.drawWithCache {
         paint.textSize = 9.dp.toPx()
         val cell = 8.dp.toPx()
         val line = 10.dp.toPx()
@@ -140,6 +156,35 @@ fun HomeAtmosphere(listening: Boolean, level: () -> Float, targetIn: () -> Float
         // Cache spatial phases, not frame state; only this drawing leaf observes time and voice amplitude.
         val grain = FloatArray(columns * rows) { i -> ((sin(i * 127.1) * 43758.5453) % 1.0 + 1.0).rem(1.0).toFloat() }
         val chars = " .:+*ox#%@".map(Char::toString)
+        // Each glyph drawn once into an alpha-only strip (3 Dec): an ALPHA_8 bitmap draws in the paint's colour, so each cell stamps
+        // its glyph with its own colour and alpha instead of laying out text every frame. Centred like Paint.Align.CENTER, on the baseline.
+        val fm = paint.fontMetrics
+        val slot = ceil(chars.maxOf { paint.measureText(it) } + 2f).toInt()
+        val glyphH = ceil(fm.descent - fm.ascent + 2f).toInt()
+        val atlas = android.graphics.Bitmap.createBitmap(slot * chars.size, glyphH, android.graphics.Bitmap.Config.ALPHA_8)
+        android.graphics.Canvas(atlas).let { c -> chars.forEachIndexed { k, ch -> c.drawText(ch, k * slot + slot / 2f, 1f - fm.ascent, paint) } }
+        val src = android.graphics.Rect(); val dst = android.graphics.RectF()
+        val stamp = Paint(Paint.FILTER_BITMAP_FLAG)
+        // Everything that depends only on where a cell is, worked out once per size, not per frame (3 Dec: per-frame math for ~30k
+        // cells was most of Misura's idle CPU on Home). Same numbers as before; [field0] is the field without a voice.
+        val n = columns * rows
+        val nxA = FloatArray(n); val nyA = FloatArray(n); val dxA = FloatArray(n); val field0 = FloatArray(n)
+        val gentleA = FloatArray(n); val topA = FloatArray(n); val edgeA = FloatArray(n); val wobble = FloatArray(n)
+        for (row in 0 until rows) for (col in 0 until columns) {
+            val i = row * columns + col
+            val nx = col * cell / size.width * 600f; val ny = row * line / size.height * 1280f
+            val dx = (nx - 300f) / 430f; val dy = (ny - 1140f) / 520f
+            nxA[i] = nx; nyA[i] = ny; dxA[i] = nx - 300f
+            field0[i] = exp(-1.45f * (dx * dx + dy * dy))
+            gentleA[i] = .5f + sin(ny * .033f + sin(nx * .013f) * 1.4f) * .45f
+            topA[i] = ((ny - 360f) / 270f).coerceIn(0f, 1f)
+            edgeA[i] = ((1280f - ny) / 65f).coerceIn(0f, 1f).let { e -> e * e * (3f - 2f * e) }
+            wobble[i] = sin(nx / 75f + ny / 85f)
+        }
+        // Cells that can never show without the voice: texture is at most ~1.1, so normal <= 1.09 * field * top; under .065 the
+        // glyph is skipped anyway, and with no edge its alpha is 0. Listening or speech walks every cell as before.
+        val quietCells = (0 until n).filter { field0[it] * topA[it] * 1.09f >= .065f && edgeA[it] > 0f }.toIntArray()
+        val allCells = IntArray(n) { it }
         onDrawBehind {
             val t = if (motion) time else 0f
             // Without motion there is nothing to ease: show the target as a still texture.
@@ -148,20 +193,20 @@ fun HomeAtmosphere(listening: Boolean, level: () -> Float, targetIn: () -> Float
             val speech = if (motion) voice.floatValue else 0f
             if (strength < .005f) return@onDrawBehind
             drawIntoCanvas { canvas ->
-                for (row in 0 until rows) for (col in 0 until columns) {
-                    val x = col * cell
-                    val y = row * line
-                    val nx = x / size.width * 600f
-                    val ny = y / size.height * 1280f
-                    val g = grain[row * columns + col]
+                for (i in if (mix <= .001f && speech == 0f) quietCells else allCells) {
+                    val x = (i % columns) * cell
+                    val y = (i / columns) * line
+                    val nx = nxA[i]
+                    val ny = nyA[i]
+                    val g = grain[i]
                     val phase = g * (2f * PI.toFloat())
-                    val dx = (nx - 300f) / (430f * (1f + speech * .2f))
+                    val dx = dxA[i] / (430f * (1f + speech * .2f))
                     val dy = (ny - 1140f) / 520f
-                    val field = exp(-1.45f * (dx * dx + dy * dy))
-                    val gentle = .5f + sin(ny * .033f + sin(nx * .013f) * 1.4f) * .45f
-                    val local = .5f + .5f * sin(t * (.55f + g * .35f) + phase + sin(nx / 75f + ny / 85f))
+                    val field = if (speech == 0f) field0[i] else exp(-1.45f * (dx * dx + dy * dy))
+                    val gentle = gentleA[i]
+                    val local = .5f + .5f * sin(t * (.55f + g * .35f) + phase + wobble[i])
                     val texture = local * .4f + gentle * .45f + g * .15f + sin(t * (.65f + g * .3f) + phase) * .12f
-                    val top = ((ny - 360f) / 270f).coerceIn(0f, 1f)
+                    val top = topA[i]
                     val normal = (.1f + texture * .9f) * field * top
                     // Listening has no line or shape: the voice brightens and stirs the same grain in the open area above
                     // the headline, and the texture behind the Listening label and field stays faint.
@@ -172,12 +217,16 @@ fun HomeAtmosphere(listening: Boolean, level: () -> Float, targetIn: () -> Float
                     } else normal
                     val density = (normal + (heard - normal) * mix).coerceIn(0f, 1f)
                     if (density < .065f) continue
-                    val edge = ((1280f - ny) / 65f).coerceIn(0f, 1f)
-                    val alpha = min(.78f, density * .88f) * strength * edge * edge * (3f - 2f * edge)
+                    val alpha = min(.78f, density * .88f) * strength * edgeA[i]
                     // Under 2% opacity a glyph is invisible on the dark screen: skip it, so quiet screens draw far fewer glyphs.
                     if (alpha < .02f) continue
-                    paint.setARGB((alpha * 255).toInt(), (219 + density * 30).toInt(), (86 + density * 35).toInt(), (36 + density * 12).toInt())
-                    canvas.nativeCanvas.drawText(chars[(density * chars.size).toInt().coerceIn(1, chars.lastIndex)], x + sin(t * .55f + phase), y + cos(t * .47f + phase), paint)
+                    stamp.setARGB((alpha * 255).toInt(), (219 + density * 30).toInt(), (86 + density * 35).toInt(), (36 + density * 12).toInt())
+                    val k = (density * chars.size).toInt().coerceIn(1, chars.lastIndex)
+                    val left = x + sin(t * .55f + phase) - slot / 2f
+                    val glyphTop = y + cos(t * .47f + phase) + fm.ascent - 1f
+                    src.set(k * slot, 0, (k + 1) * slot, glyphH)
+                    dst.set(left, glyphTop, left + slot, glyphTop + glyphH)
+                    canvas.nativeCanvas.drawBitmap(atlas, src, dst, stamp)
                 }
             }
         }

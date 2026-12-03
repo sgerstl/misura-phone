@@ -47,10 +47,16 @@ class StorageCipher(
 
     private fun open(value: ByteArray): ByteArray {
         require(value.size >= 12 + 16)
+        val timed = TIMING
+        val t0 = if (timed) System.nanoTime() else 0L
+        val k = key()
+        val t1 = if (timed) System.nanoTime() else 0L
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, value.copyOfRange(0, 12)))
+        cipher.init(Cipher.DECRYPT_MODE, k, GCMParameterSpec(128, value.copyOfRange(0, 12)))
         cipher.updateAAD(PREFIX.toByteArray(Charsets.UTF_8))
-        return cipher.doFinal(value, 12, value.size - 12)
+        val out = cipher.doFinal(value, 12, value.size - 12)
+        if (timed) { CipherTiming.keyNs.addAndGet(t1 - t0); CipherTiming.cryptNs.addAndGet(System.nanoTime() - t1); CipherTiming.opens.incrementAndGet(); CipherTiming.bytes.addAndGet(value.size.toLong()) }
+        return out
     }
 
     // Failed authentication/key access never turns ciphertext into plaintext. Callers leave unreadable records intact.
@@ -59,13 +65,32 @@ class StorageCipher(
     companion object {
         const val PREFIX = "misura:enc:v1:"
         private const val FAMILY = "misura:enc:"
-        val shared = StorageCipher()
+        val shared = StorageCipher(CachedKey(::storageKey))
     }
+}
+
+/**
+ * Keeps the key handle after the first successful lookup so each read does not re-open the Keystore.
+ * A failure is never cached (a temporary Keystore error is retried next call); the Cipher stays per operation.
+ */
+class CachedKey(private val load: () -> SecretKey) : () -> SecretKey {
+    @Volatile private var cached: SecretKey? = null
+    override fun invoke(): SecretKey = cached ?: synchronized(this) { cached ?: load().also { cached = it } }
+}
+
+/** Timing and counters (clock reads, atomics, log strings) run only when this is true; release does none of it. */
+internal val TIMING = BuildConfig.DEBUG || BuildConfig.DIAGNOSTICS
+
+/** Debug measurement only (2 Dec speed work): time spent fetching the key vs running the cipher on reads. */
+object CipherTiming {
+    val keyNs = java.util.concurrent.atomic.AtomicLong(); val cryptNs = java.util.concurrent.atomic.AtomicLong()
+    val opens = java.util.concurrent.atomic.AtomicLong(); val bytes = java.util.concurrent.atomic.AtomicLong()
+    fun take(): String = "opens=${opens.getAndSet(0)} keyMs=${keyNs.getAndSet(0) / 1_000_000} cryptMs=${cryptNs.getAndSet(0) / 1_000_000} kb=${bytes.getAndSet(0) / 1024}"
 }
 
 private fun ByteArray.startsWith(prefix: ByteArray) = size >= prefix.size && prefix.indices.all { this[it] == prefix[it] }
 
-@Synchronized private fun storageKey(): SecretKey {
+@Synchronized internal fun storageKey(): SecretKey {
     val alias = "misura.storage.v1"
     val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
     // Never replace an existing alias: doing so would strand previously encrypted data.

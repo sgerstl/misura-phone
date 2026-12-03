@@ -112,4 +112,31 @@ class StorageCipherTest {
         assertFalse(prefs.getString("credential", null)!!.contains("synthetic value"))
         assertEquals("synthetic value", prefs.privateString("credential", cipher))
     }
+
+    @Test fun cachedKeyAsksTheProviderOnceForManyOperations() {
+        var calls = 0
+        val c = StorageCipher(CachedKey { calls++; key }, { })
+        val sealed = (1..5).map { c.encrypt("m$it") }
+        sealed.forEachIndexed { i, s -> assertEquals("m${i + 1}", c.decrypt(s)) }
+        assertEquals(1, calls)
+    }
+
+    @Test fun cachedKeyNeverCachesAFailure() {
+        var calls = 0
+        val c = StorageCipher(CachedKey { calls++; if (calls == 1) throw KeyStoreException("busy") else key }, { })
+        assertNull(c.encryptStrict("x"))
+        val sealed = c.encryptStrict("x")
+        assertNotNull(sealed)
+        assertEquals("x", c.decrypt(sealed!!))
+        assertEquals(2, calls)
+    }
+
+    @Test fun cachedKeyIsSafeUnderConcurrentFirstUse() {
+        val calls = java.util.concurrent.atomic.AtomicInteger()
+        val k = CachedKey { calls.incrementAndGet(); Thread.sleep(20); key }
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(8)
+        (1..8).map { pool.submit<Any> { k() } }.forEach { it.get() }
+        pool.shutdown()
+        assertEquals(1, calls.get())
+    }
 }

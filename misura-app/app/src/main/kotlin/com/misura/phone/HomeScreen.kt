@@ -75,6 +75,8 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.runtime.key
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.flow.drop
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -151,7 +153,7 @@ const val PLACES_MAX_AGE_MS = 30L * 24 * 3_600_000
 /** A request to open one task (from a notification); [nonce] makes the same id open again. */
 data class OpenRequest(val sessionId: String, val nonce: Long)
 
-/** One open task as the screen needs it, rebuilt from the store on every poll. */
+/** One open task as the screen needs it, worked out from the last read ([OpenRaw]) and the clock. */
 /** [turn] = how many things you said in this task; the screen shows only that turn's steps. */
 /** [steps] = the session's steps as shown (sends follow their tasks); [tasks] = the send tasks those steps and the card point at. */
 private data class Open(
@@ -167,6 +169,19 @@ class Sends(val tasks: TaskStore, val controller: Controller, val scope: Corouti
 /** [line] = the task as the Earlier list shows it; [name] + [kind] = how home shows it while it is open; [fresh] = from the last day. */
 private data class Row(val id: String, val line: String, val kind: com.misura.core.agent.HomeKind = com.misura.core.agent.HomeKind.DONE, val name: String = line, val fresh: Boolean = true)
 private val Row.visibleOnHome get() = fresh && kind != com.misura.core.agent.HomeKind.DONE
+/** One task as Home last read it: the stored inputs only. [dismissed] = swiped off Home here, ahead of the store's answer. */
+private data class HomeRaw(val s: Session, val asked: String, val kind: com.misura.core.agent.HomeKind, val sent: Set<String>, val dismissed: Boolean = false)
+private fun HomeRaw.row(now: Long) = Row(s.id, homeLine(s, asked, stale = now - s.createdAt > PLACES_MAX_AGE_MS, sent = sent), kind,
+    com.misura.core.agent.homeName(s, asked), !dismissed && com.misura.core.agent.onHome(s, now, kind))
+/** The open task as last read, histories parsed once per read; [present] adds what depends on the clock and the controller. */
+private data class OpenRaw(val s: Session, val asked: String, val echo: String, val facts: Map<String, PlaceFact>, val turn: Int, val items: Map<String, ItemFact>,
+    val tasks: Map<String, Task>, val thread: List<com.misura.core.agent.Exchange>, val ids: Set<String>)
+private fun OpenRaw.present(stale: Boolean, checking: Set<String>) = Open(s, asked, echo, if (stale) facts.mapValues { it.value.stale() } else facts, stale, turn, items,
+    shownSteps(s.steps, s.say, { tasks[it] }, { it in checking }), tasks, checking,
+    // Old answers can carry old hours (Places terms): past 30 days the thread keeps your words only.
+    if (stale) thread.map { it.copy(answer = null) } else thread)
+/** At least this long between two of Home's store reads, so a busy agent's stream of writes costs at most ~2 reads a second. */
+private const val READ_GAP_MS = 300L
 /** How many tasks the Earlier list shows; open ones further back are added to it. */
 private const val EARLIER_ROWS = 30
 
@@ -190,13 +205,19 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
     /** Debug builds only: the owner's notebook (Home's "Notes ›" link and the Notes screens) and the reference files' status for its last line; null = no Notes. */
     notebook: com.misura.phone.brain.Notebook? = null, referenceStatus: () -> com.misura.phone.brain.RefStatus? = { null },
     /** Home's navigation counter; the activity passes its own so an arriving intent bumps it synchronously. Null = Home keeps one. */
-    navEpoch: java.util.concurrent.atomic.AtomicInteger? = null, openApp: (String) -> Unit = {}) {
+    navEpoch: java.util.concurrent.atomic.AtomicInteger? = null,
+    /** Emits whenever the stored sessions, turns or tasks change (Room's invalidation flow; its first emission is the initial load).
+     *  Home reads the store on these, not on a timer. Null = no such signal (fakes in tests, previews): Home reads every 250 ms as before. */
+    changes: kotlinx.coroutines.flow.Flow<*>? = null, openApp: (String) -> Unit = {}) {
     // Every shortcut mutation goes through the keeper; a Home built with only a store (tests, previews) gets one with no pin work.
     val keeper = shortcutKeeper ?: remember(shortcutStore) { shortcutStore?.let { com.misura.phone.shortcut.ShortcutKeeper(it, pins = null) } }
     var openId by rememberSaveable { mutableStateOf<String?>(null) }
     var nav by rememberSaveable(stateSaver = NavSaver) { mutableStateOf(Nav()) }
-    var open by remember { mutableStateOf<Open?>(null) }
-    var rows by remember { mutableStateOf<List<Row>>(emptyList()) }
+    // What the last read found, before anything that depends on the clock; [rows] and [open] are worked out from these and [now].
+    var homeRaw by remember { mutableStateOf<List<HomeRaw>>(emptyList()) }
+    var openRaw by remember { mutableStateOf<OpenRaw?>(null) }
+    // The open task's sends the controller is still checking (sampled, not stored).
+    var checking by remember { mutableStateOf<Set<String>>(emptySet()) }
     // Kept shortcuts, read in the same deferred poll as [rows], so a change never reflows Home under a sheet drag.
     var shortcuts by remember { mutableStateOf<List<com.misura.core.shortcut.Shortcut>>(emptyList()) }
     // A tapped shortcut is starting its task: a second tap before the task screen opens starts nothing.
@@ -210,6 +231,10 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
     var lineNote by remember { mutableStateOf<Pair<String, String>?>(null) }
     var menuFor by remember { mutableStateOf<String?>(null) }
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    // Rows follow the clock (a day on Home, an hour for a failed look-up, 30 days for Places content) without reading again.
+    val rows by remember { derivedStateOf(androidx.compose.runtime.structuralEqualityPolicy()) { homeRaw.map { it.row(now) } } }
+    val openStale by remember { derivedStateOf { openRaw?.let { now - it.s.createdAt > PLACES_MAX_AGE_MS } == true } }
+    val open = remember(openRaw, openStale, checking) { openRaw?.present(openStale, checking) }
     var text by rememberSaveable { mutableStateOf("") }
     var focused by remember { mutableStateOf(false) }
     // The card you were looking at when you started typing, and its task; both survive recreation.
@@ -293,58 +318,112 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
     LaunchedEffect(openRequest) { openRequest?.let { navEpoch.incrementAndGet(); openId = it.sessionId; nav = Nav() } }
     // Every navigation also bumps it synchronously where it happens (taps, back, Home); this catches any other change of what is in front.
     LaunchedEffect(openId, earlier) { navEpoch.incrementAndGet() }
-    LaunchedEffect(openId) {
+    // Home reads the store when it changes, not on a timer (2 Dec): Room's invalidation of sessions/turns/tasks, a kept-shortcut
+    // write, or Home coming to the front. Only while resumed; a resume or a new openId reads at once. One reader: at most one read
+    // in flight, at least READ_GAP_MS between reads, and a change that lands during a read is read right after (never dropped).
+    // The clock ticks once a second without reading; anything that depends on the time is worked out from the last read.
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(openId, lifecycle) {
         openId?.let { id -> launch { runCatching { agent.restoreDraft(id).await() } } }
         var lastPlaces: List<String>? = null
         val continued = mutableSetOf<String>()
         val continuedFromHome = mutableSetOf<String>()
-        while (true) {
-            // Defer the home poll too: its clock/row writes would recompose HomeScreen mid-drag or settle.
-            if (sheet.moving) { delay(250); continue }
+        val id = openId
+        if (id == null) openRaw = null
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             now = System.currentTimeMillis()
-            val id = openId
-            if (id == null) {
-                open = null
-                // Open tasks are looked for far past what Earlier lists, so a draft never drops out of sight behind 30 newer tasks (Codex P1).
-                // ponytail: 200 tasks back; past that an open task is only reachable from its notification.
-                rows = sessions.recent(200).mapIndexedNotNull { i, s ->
-                    val draft = (s.say as? Say.Approve)?.let { a -> com.misura.core.agent.cardState(a.all.map { sends?.tasks?.load(it)?.state }) }
-                    val kind = com.misura.core.agent.homeKind(s, draft)
-                    if (i >= EARLIER_ROWS && kind == com.misura.core.agent.HomeKind.DONE && s.dismissedAt == null) return@mapIndexedNotNull null
-                    // A list whose message went out but whose next step never started (the process died in between): start it from here too.
-                    (s.say as? Say.Approve)?.let { a -> if (a.more && s.dismissedAt == null && s.status != SessionStatus.THINKING && draft in SENT && continuedFromHome.add(a.taskId)) agent.sent(s.id, a.taskId) }
-                    val sent = (s.steps.mapNotNull { it.taskId } + listOfNotNull((s.say as? Say.Approve)?.taskId)).toSet().filter { sends?.tasks?.load(it)?.state in SENT }.toSet()
-                    val asked = firstText(sessions.turns(s.id)) ?: "Earlier task"
-                    Row(s.id, homeLine(s, asked, stale = now - s.createdAt > PLACES_MAX_AGE_MS, sent = sent), kind, com.misura.core.agent.homeName(s, asked), com.misura.core.agent.onHome(s, now, kind))
-                }
-                // An unreadable list reads as empty in the store; anything else it throws keeps what Home already shows.
-                if (shortcutStore != null) {
-                    val kept = try { withContext(Dispatchers.IO) { shortcutStore.all() } } catch (_: com.misura.phone.store.StorageUnavailableException) { shortcuts }
-                    // A drag that began during the reads above waits too: the new lines come with the next poll after it.
-                    if (!sheet.moving) shortcuts = kept
-                }
-            } else sessions.load(id)?.let { s ->
-                val turns = sessions.turns(id)
-                val stale = now - s.createdAt > PLACES_MAX_AGE_MS
-                val facts = placeFacts(turns).let { f -> if (stale) f.mapValues { it.value.stale() } else f }
-                // New places came in: back to the carousel's first card. Frozen while a finger is on a card (§9.2).
-                if (!pressed) {
-                    val shown = s.places?.placeIds ?: s.items?.itemIds
-                    if (shown != lastPlaces && lastPlaces != null) nav = nav.reset()
-                    lastPlaces = shown
-                    val ids = (s.steps.mapNotNull { it.taskId } + (s.say as? Say.Approve)?.all.orEmpty()).toSet()
-                    val tasks = sends?.let { x -> ids.mapNotNull { x.tasks.load(it) }.associateBy { it.id } }.orEmpty()
-                    val checking = ids.filter { sends?.controller?.isChecking(it) == true }.toSet()
-                    // More on Misura's list and the message on the card went out (also when a re-check confirmed it later): it hears so, once, and carries on.
-                    // The controller tells the agent itself when a send is confirmed; this covers a confirm the process died after.
-                    (s.say as? Say.Approve)?.let { a -> if (a.more && s.status != SessionStatus.THINKING && a.all.all { tasks[it]?.state in SENT } && continued.add(a.taskId)) agent.sent(id, a.taskId) }
-                    open = Open(s, firstText(turns) ?: "Earlier task", lastText(turns) ?: "", facts, stale, com.misura.core.agent.turnNumber(turns), itemFacts(turns),
-                        shownSteps(s.steps, s.say, { tasks[it] }, { it in checking }), tasks, checking,
-                        // Old answers can carry old hours (Places terms): past 30 days the thread keeps your words only.
-                        com.misura.core.agent.thread(turns).let { th -> if (stale) th.map { it.copy(answer = null) } else th })
+            val wake = kotlinx.coroutines.channels.Channel<String>(kotlinx.coroutines.channels.Channel.CONFLATED)
+            // Kept shortcuts: their store bumps a counter on every write (its current value is covered by the first read).
+            if (id == null && shortcutStore != null) launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                shortcutStore.changes.drop(1).collect { wake.trySend("shortcut") }
+            }
+            // Room's flow starts with one emission: that is the read on resume. Without it, every 250 ms as before.
+            launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                var first = true
+                (changes ?: kotlinx.coroutines.flow.flow { while (true) { emit(Unit); delay(250) } })
+                    .collect { wake.trySend(if (first) "resume" else if (changes == null) "timer" else "room"); first = false }
+            }
+            // The clock: once a second, no store reads; it stands still while the sheet moves (its recomposition would land mid-drag).
+            // Plain Home shows minutes only: there it changes only when the minute does (3 Dec: a change each second redrew an otherwise
+            // resting Home). An open task, Notes or Earlier still gets every second; checking costs nothing when nothing changes.
+            launch { while (true) {
+                delay(1_000)
+                while (sheet.moving) delay(100)
+                val t = System.currentTimeMillis()
+                if (id != null || notesOpen() || earlier || t / 60_000 != now / 60_000) now = t
+            } }
+            // Whether a send is still being checked lives in the controller, not the store: a cheap look at it, no store reads.
+            if (id != null) launch {
+                while (true) {
+                    delay(250)
+                    val raw = openRaw?.takeIf { it.s.id == id } ?: continue
+                    if (pressed || sheet.moving) continue
+                    val c = raw.ids.filter { sends?.controller?.isChecking(it) == true }.toSet()
+                    if (c != checking) checking = c
                 }
             }
-            delay(250)
+            while (true) {
+                val trigger = wake.receive()
+                val timed = com.misura.phone.store.TIMING
+                val readStart = if (timed) android.os.SystemClock.uptimeMillis() else 0L
+                if (id == null) {
+                    if (timed) com.misura.phone.store.CipherTiming.take()
+                    var turnReads = 0
+                    var turnMs = 0L
+                    // Open tasks are looked for far past what Earlier lists, so a draft never drops out of sight behind 30 newer tasks (Codex P1).
+                    // ponytail: 200 tasks back; past that an open task is only reachable from its notification.
+                    val recentList = sessions.recent(com.misura.core.agent.CONFIRM_LOOKBACK)
+                    val recentMs = if (timed) android.os.SystemClock.uptimeMillis() - readStart else 0L
+                    val read = recentList.mapIndexedNotNull { i, s ->
+                        val draft = (s.say as? Say.Approve)?.let { a -> com.misura.core.agent.cardState(a.all.map { sends?.tasks?.load(it)?.state }) }
+                        val kind = com.misura.core.agent.homeKind(s, draft)
+                        if (i >= EARLIER_ROWS && kind == com.misura.core.agent.HomeKind.DONE && s.dismissedAt == null) return@mapIndexedNotNull null
+                        // A list whose message went out but whose next step never started (the process died in between): start it from here too.
+                        (s.say as? Say.Approve)?.let { a -> if (a.more && s.dismissedAt == null && s.status != SessionStatus.THINKING && draft in SENT && continuedFromHome.add(a.taskId)) agent.sent(s.id, a.taskId) }
+                        val sent = (s.steps.mapNotNull { it.taskId } + listOfNotNull((s.say as? Say.Approve)?.taskId)).toSet().filter { sends?.tasks?.load(it)?.state in SENT }.toSet()
+                        turnReads++
+                        val t0 = if (timed) android.os.SystemClock.uptimeMillis() else 0L
+                        val asked = sessions.firstText(s.id) ?: "Earlier task"
+                        if (timed) turnMs += android.os.SystemClock.uptimeMillis() - t0
+                        HomeRaw(s, asked, kind, sent)
+                    }
+                    // An unreadable list reads as empty in the store; anything else it throws keeps what Home already shows.
+                    val kept = if (shortcutStore == null) null
+                        else try { withContext(Dispatchers.IO) { shortcutStore.all() } } catch (_: com.misura.phone.store.StorageUnavailableException) { shortcuts }
+                    // Debug timing (counts only): one Home read, what woke it, and since process start for the first ones.
+                    if (timed) com.misura.phone.hidden.hiddenTiming("home-poll kind=home trigger=$trigger ms=${android.os.SystemClock.uptimeMillis() - readStart} rows=${read.size} turnReads=$turnReads turnMs=$turnMs recentMs=$recentMs recentN=${recentList.size} ${com.misura.phone.store.CipherTiming.take()} ${com.misura.phone.store.MemoStats.take()} sinceStart=${android.os.SystemClock.uptimeMillis() - android.os.Process.getStartUptimeMillis()}")
+                    // Never reflow Home under a sheet drag or settle: what was read waits for the sheet to rest, then shows (no new write needed).
+                    while (sheet.moving) delay(100)
+                    if (openId != id) continue
+                    homeRaw = read
+                    if (kept != null) shortcuts = kept
+                } else {
+                    val s = sessions.load(id)
+                    if (s != null) {
+                        val turns = sessions.turns(id)
+                        val ids = (s.steps.mapNotNull { it.taskId } + (s.say as? Say.Approve)?.all.orEmpty()).toSet()
+                        val tasks = sends?.let { x -> ids.mapNotNull { x.tasks.load(it) }.associateBy { it.id } }.orEmpty()
+                        val raw = OpenRaw(s, firstText(turns) ?: "Earlier task", lastText(turns) ?: "", placeFacts(turns), com.misura.core.agent.turnNumber(turns),
+                            itemFacts(turns), tasks, com.misura.core.agent.thread(turns), ids)
+                        if (timed) com.misura.phone.hidden.hiddenTiming("home-poll kind=open trigger=$trigger ms=${android.os.SystemClock.uptimeMillis() - readStart} turns=${turns.size} tasks=${tasks.size}")
+                        // Frozen while a finger is on a card or the sheet moves (§9.2): what was read waits, then shows.
+                        while (sheet.moving) delay(100)
+                        snapshotFlow { pressed }.first { !it }
+                        if (openId != id) continue
+                        // New places came in: back to the carousel's first card.
+                        val shown = s.places?.placeIds ?: s.items?.itemIds
+                        if (shown != lastPlaces && lastPlaces != null) nav = nav.reset()
+                        lastPlaces = shown
+                        checking = ids.filter { sends?.controller?.isChecking(it) == true }.toSet()
+                        // More on Misura's list and the message on the card went out (also when a re-check confirmed it later): it hears so, once, and carries on.
+                        // The controller tells the agent itself when a send is confirmed; this covers a confirm the process died after.
+                        (s.say as? Say.Approve)?.let { a -> if (a.more && s.status != SessionStatus.THINKING && a.all.all { tasks[it]?.state in SENT } && continued.add(a.taskId)) agent.sent(id, a.taskId) }
+                        openRaw = raw
+                    }
+                }
+                // Bounded reads under a burst of writes (an agent at work writes turns all the time); a change during the gap waits in [wake].
+                delay(READ_GAP_MS)
+            }
         }
     }
 
@@ -394,12 +473,17 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
     BackHandler(enabled = openId != null || earlier || notesOpen()) { navEpoch.incrementAndGet(); if (openId == null) { if (earlier) earlier = false else nav = nav.back() ?: Nav() } else nav = nav.back() ?: run { goHome(); nav } }
     BackHandler(enabled = animateRequest && focused) { requestIme.hide() }
 
+    val atmosphere = atmosphereOf(plainHome, earlier || notesOn, requestKeyboard, listening, homeHasLines, open?.takeIf { it.s.id == openId }, nav, openId != null)
+    // Last touch anywhere on Home (seen first, never consumed): the texture moves for a while after it, then rests.
+    val touchedAt = remember { androidx.compose.runtime.mutableLongStateOf(0L) }
+    androidx.compose.runtime.CompositionLocalProvider(com.misura.phone.screen.LocalTouchedAt provides { touchedAt.longValue }) {
     MisuraSurface {
-        Box(Modifier.fillMaxSize().pointerInput(requestKeyboard) {
+        Box(Modifier.fillMaxSize().semantics { this[HomeAtmosphereKind] = atmosphere }.pointerInput(Unit) {
+            awaitPointerEventScope { while (true) { awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial); touchedAt.longValue = android.os.SystemClock.uptimeMillis() } }
+        }.pointerInput(requestKeyboard) {
             if (requestKeyboard) detectTapGestures { requestIme.hide() }
         }) {
-        HomeDecoration(sheet, listening && plainHome, { voice?.level ?: 0f }, atmosphereOf(
-            plainHome, earlier || notesOn, requestKeyboard, listening, homeHasLines, open?.takeIf { it.s.id == openId }, nav, openId != null))
+        HomeDecoration(sheet, listening && plainHome, { voice?.level ?: 0f }, atmosphere) { touchedAt.longValue }
         Column(Modifier.fillMaxSize().systemBarsPadding().imePadding()
             .onGloballyPositioned { sheet.gestureOffset = it.positionInWindow() }
             .appSheetGesture(sheet, plainHome).padding(M.m), verticalArrangement = Arrangement.spacedBy(M.p)) {
@@ -428,7 +512,7 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
                     // Open ones first, each with its sign, then everything else newest first.
                     rows.sortedBy { it.kind == com.misura.core.agent.HomeKind.DONE }.forEach { r -> key(r.id) { TaskLine(r.line, sign = when (r.kind) {
                         com.misura.core.agent.HomeKind.YOURS -> ({ com.misura.phone.screen.YourGo() }); com.misura.core.agent.HomeKind.RUNNING -> ({ com.misura.phone.screen.WorkingDot() })
-                        com.misura.core.agent.HomeKind.FAILED -> ({ Text("✕", style = ST.step, color = M.orange) }); else -> null }, maxLines = 2, action = "Delete", onRemove = { agent.delete(r.id).await(); rows = rows.filter { it.id != r.id } }) { navEpoch.incrementAndGet(); openId = r.id; nav = Nav() } } }
+                        com.misura.core.agent.HomeKind.FAILED -> ({ Text("✕", style = ST.step, color = M.orange) }); else -> null }, maxLines = 2, action = "Delete", onRemove = { agent.delete(r.id).await(); homeRaw = homeRaw.filter { it.s.id != r.id } }) { navEpoch.incrementAndGet(); openId = r.id; nav = Nav() } } }
                 }
             }
             else if (openId == null) Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -443,7 +527,7 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
                         shortcuts = shortcuts.filter { it.id != sc.id }
                     }, note = lineNote, menuFor = menuFor, onMenu = { menuFor = it }, onNote = { lineNote = it }, onEarlier = { if (!sheet.searching) { navEpoch.incrementAndGet(); earlier = true } },
                         onNotes = if (notebook == null) null else ({ if (!sheet.searching) { navEpoch.incrementAndGet(); notesQuery = ""; nav = nav.open(Screen.Notes) } }), onDismiss = { ids ->
-                        if (!sheet.searching) { ids.map { agent.dismiss(it) }.forEach { it.await() }; rows = rows.map { if (it.id in ids) it.copy(fresh = false) else it } }
+                        if (!sheet.searching) { ids.map { agent.dismiss(it) }.forEach { it.await() }; homeRaw = homeRaw.map { if (it.s.id in ids) it.copy(dismissed = true) else it } }
                     }, hint = { com.misura.phone.screen.FirstUseHints(sheet, !focused && !listening && !homeHasLines) }) {
                         if (!sheet.searching) { navEpoch.incrementAndGet(); openId = it; nav = Nav() }
                     }
@@ -476,7 +560,7 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
                             else (say as? Say.Answer)?.takeIf { o.s.revision > detailRevision }?.let { AnswerText(it.line, Modifier.padding(horizontal = M.gutter - M.m), it) }
                             // While Misura works on it, the place steps aside: the "Working on" chip names it, and the steps no longer push
                             // the card down a step at a time (owner, 26 Nov). It comes back with the answer.
-                            if (say !is Say.Approve && !thinking) front?.let { PlaceDetail(it, photos) }
+                            if (say !is Say.Approve && !thinking) front?.let { PlaceDetail(it, photos, today = java.time.Instant.ofEpochMilli(now).atZone(java.time.ZoneId.systemDefault()).toLocalDate()) }
                         }
                         Screen.FullMap, Screen.Root -> when {
                             t == Screen.FullMap || (!thinking && places.isNotEmpty() && items.isEmpty() && !drafting && (say as? Say.Answer)?.citations.isNullOrEmpty()) ->
@@ -658,8 +742,12 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
             }
         }
     }
+    }
 }
 }
+
+/** The texture strength Home chose, as a semantics property for tests only (accessibility services ignore it). */
+internal val HomeAtmosphereKind = androidx.compose.ui.semantics.SemanticsPropertyKey<Atmosphere>("HomeAtmosphereKind")
 
 /**
  * Which texture strength the screen in front gets (design-system §12 Atmosphere). Mirrors the render branches below
@@ -703,7 +791,7 @@ private fun atmosphereOf(plainHome: Boolean, earlier: Boolean, requestKeyboard: 
 
 /** Observe only discrete sheet state here, keeping frame progress and eased strength out of HomeScreen composition. */
 @Composable
-private fun HomeDecoration(sheet: AppSheetState, listening: Boolean, level: () -> Float, kind: Atmosphere) {
+private fun HomeDecoration(sheet: AppSheetState, listening: Boolean, level: () -> Float, kind: Atmosphere, touchedAt: () -> Long) {
     val fullSheet by remember(sheet) { androidx.compose.runtime.derivedStateOf { sheet.progress.value >= .999f } }
     val behindSheet by remember(sheet) { androidx.compose.runtime.derivedStateOf { sheet.progress.value > .01f } }
     val home = kind == Atmosphere.HOME || kind == Atmosphere.HOME_QUIET || kind == Atmosphere.LISTENING
@@ -723,7 +811,7 @@ private fun HomeDecoration(sheet: AppSheetState, listening: Boolean, level: () -
         }
         target.floatValue = wanted
     }
-    com.misura.phone.screen.HomeAtmosphere(listening, level, { target.floatValue }, Modifier.fillMaxSize())
+    com.misura.phone.screen.HomeAtmosphere(listening, level, { target.floatValue }, Modifier.fillMaxSize(), touchedAt)
 }
 
 /** Only this input leaf switches field mode and removes the home action, after release. */
@@ -993,6 +1081,6 @@ internal fun TaskLine(text: String, says: String = text, sign: (@Composable () -
 }
 
 private fun texts(t: Turn) = (t.content["parts"] as? JsonArray).orEmpty().mapNotNull { ((it as? JsonObject)?.get("text") as? JsonPrimitive)?.content }
-private fun firstText(turns: List<Turn>) = turns.firstOrNull { it.role == "user" && texts(it).isNotEmpty() }?.let { texts(it).first() }
+private fun firstText(turns: List<Turn>) = com.misura.core.agent.firstText(turns)
 /** The last thing you said. A tap on a card's choice isn't speech, so the echo stays on your own words. */
 private fun lastText(turns: List<Turn>) = turns.lastOrNull { it.role == "user" && texts(it).let { t -> t.isNotEmpty() && com.misura.core.agent.PICK_NOTE !in t && com.misura.core.agent.SENT_NOTE !in t } }?.let { texts(it).first() }
