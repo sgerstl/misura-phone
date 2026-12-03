@@ -701,7 +701,12 @@ class Agent(
                             }
                                 ?.also { if (c.name == FIND_PLACES) facts.putAll(factsFromResult(it)); items.putAll(itemsFromResult(it)) }
                                 // A tool that stopped before something that commits asks through its own card and ends the turn.
-                                ?.also { r -> toolQuestion(r)?.let { q -> pending += { setSay(id, q) }; ended = true; asking = true } } ?: error("unknown tool ${c.name}")
+                                ?.also { r -> toolQuestion(r)?.let { q -> pending += { setSay(id, q) }; ended = true; asking = true } }
+                                // A message the tool typed and stopped before Send is a task of its own (foundation step 1): its card is a
+                                // draft's, drawn from the task, never from the result's words. Nothing later in this reply runs.
+                                ?.also { r -> preparedTask(r)?.let { tid -> drafter?.pending(tid) }?.let { d -> val first = drafts++ == 0
+                                    pending += { setDraft(id, turnNo, d, unfinishedWork, first) }; ended = true; asking = true } }
+                                ?: error("unknown tool ${c.name}")
                         }
                         tools[c.name]?.takeIf { it.ownerRequest && it.ownerAction(c.args) != null }?.let {
                             unsaved.remove(c.name)
@@ -761,10 +766,15 @@ class Agent(
         val s = store.load(id)!!
         val recovered = pendingDraft(s)
         val old = s.say as? Say.Approve ?: recovered
+        // A later reply for the same request (a person not reachable by quick reply, prepared in their app next) joins the card that still
+        // waits, so the earlier message is not retired (Codex audit P2). Not when that person is already on it: then the card is redone.
+        val sameRequest = old != null && s.steps.any { it.taskId == old.taskId && it.turn == turnNo } && d.name !in (listOf(old.name) + old.also.map { it.name }) &&
+            old.all.all { drafter?.pending(it) != null }
+        val fresh = (first && !sameRequest) || old == null
         val will = Step(UUID.randomUUID().toString(), turnNo, "Send to ${d.name}", StepState.WILL, null, clock(), taskId = d.taskId, app = d.pkg,
-            draftGroup = if (first || old == null) d.taskId else old.taskId)
-        val say = if (first || old == null) { old?.all?.filter { it != d.taskId }?.forEach { drafter?.discard(it) }; Say.Approve(d.taskId, d.name, d.app, more) }
-            else old.copy(more = old.more || more, also = old.also + Say.Also(d.taskId, d.name))
+            draftGroup = if (fresh) d.taskId else old!!.taskId)
+        val say = if (fresh) { old?.all?.filter { it != d.taskId }?.forEach { drafter?.discard(it) }; Say.Approve(d.taskId, d.name, d.app, more) }
+            else old!!.copy(more = old.more || more, also = old.also + Say.Also(d.taskId, d.name))
         store.save(s.copy(say = say, approvalAnswer = null, approvalAside = null, steps = s.steps + will, revision = s.revision + 1))
     }
 
@@ -907,6 +917,9 @@ class Agent(
         putJsonObject("functionResponse") { put("name", c.name); c.id?.let { put("id", it) }; put("response", result) }
     }
 }
+
+/** A tool result's prepared message: {"prepared": {"taskId": …}}. The task is the truth; the id only finds it. */
+fun preparedTask(result: JsonObject): String? = (result["prepared"] as? JsonObject)?.text("taskId")
 
 /** A tool result's own question for the user: {"askUser": {"id": …, "line": …, "choices": [go ahead, don't]}}. */
 fun toolQuestion(result: JsonObject): Say.Question? {

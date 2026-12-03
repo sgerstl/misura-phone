@@ -243,6 +243,39 @@ class UseApp(
     override fun steer(text: String): Boolean = synchronized(lock) { (added?.add(text) != null) }.also { if (it) stopped() }
     /** A turn was stopped or failed, or words came in: the yes dies, and so does the screen that waited for it. */
     fun stopped() { gate.revoke(); dropParked(asked = true, "revoked") }
+
+    /**
+     * Set by the graph (foundation step 1, 3 Dec): a message typed in an app and stopped right before its Send tap becomes a controller
+     * task through this (ChatDrafter.prepared), its card drawn from that task, and [AppSendHand] presses the Send on the screen kept in
+     * [prepared]. Returns the task id; null = no task, the old question card asks instead. Unset = the old card for every stop.
+     */
+    @Volatile var prepareSend: (suspend (com.misura.core.task.Payload) -> String?)? = null
+    /** Screens holding a prepared message, apart from the one parked screen. */
+    val prepared = PreparedScreens(hidden, log)
+    /** Another run, open_app, a hidden send or the user needs [pkg]: a prepared message's screen on it is void at once, closed now. Caller holds the lease. */
+    private suspend fun dropPrepared(pkg: String?, why: String) {
+        prepared.expired(System.nanoTime()).forEach { prepared.close(it, "expired") }
+        if (pkg != null) prepared.invalidate(pkg).forEach { prepared.close(it, why) }
+    }
+    /**
+     * The commit gate stopped before a Send tap on a named chat with one typed text: keep the screen for [AppSendHand] and make the
+     * message a controller task. Null = not such a stop (pay, book, delete, a form, Enter) or no task could be made: the question card asks.
+     */
+    private suspend fun prepareMessage(s: DisplaySession, pkg: String, app: String, label: String, target: Seen?, out: CommitGate.Out, fields: List<String>): JsonObject? {
+        val make = prepareSend ?: return null
+        if (target == null || label == "Enter" || out.who.isEmpty() || fields.size != 1 || !isSendWord(label)) { log("use_app $pkg: stop is not a prepared message"); return null }
+        val park = java.util.UUID.randomUUID().toString()
+        val payload = com.misura.core.task.Payload(mapOf("channel" to APP_SEND, "recipient" to "$pkg:${out.who}", "name" to out.who, "content" to out.text,
+            "pkg" to pkg, "app" to app, "park" to park, "control" to target.words, "at" to target.bounds.joinToString(","), "whoAt" to out.at.joinToString(",")))
+        prepared.add(park, s, pkg, System.nanoTime() + parkMs * 1_000_000)
+        val id = runCatching { make(payload) }.onFailure { log("use_app $pkg: no task for the prepared message (${it.javaClass.simpleName})") }.getOrNull() ?: run { prepared.take(park); return null }
+        log("use_app $pkg: prepared a message, the screen waits for its Send")
+        scope.launch { delay(parkMs); hiddenOperation.withLock { dropPrepared(null, "expired") } }
+        return buildJsonObject {
+            put("stopped", "before sending: the message is on the user's card with a Send button. Nothing was sent; it goes out only from that card.")
+            put("prepared", buildJsonObject { put("taskId", id) })
+        }
+    }
     /** Your tap on the card. A no also lets the waiting screen go; a yes keeps it for the follow-up run. */
     fun answered(id: String, yes: Boolean) { gate.answered(id, yes); if (!yes) dropParked(asked = true, "no") }
 
@@ -257,7 +290,7 @@ class UseApp(
     /** The parked screen, for tests that change what it shows. */
     internal val parkedSession: DisplaySession? get() = synchronized(lock) { parked?.s }
     /** Closes whatever is parked now (tests end with it, so no screen outlives them). */
-    internal suspend fun releaseParked() { synchronized(lock) { parked.also { parked = null } }?.let { it.timer?.cancel(); release(it, "released") } }
+    internal suspend fun releaseParked() { synchronized(lock) { parked.also { parked = null } }?.let { it.timer?.cancel(); release(it, "released") }; prepared.closeAll() }
     private var parkedClosed = CompletableDeferred<Unit>() // under lock; Home may already be waiting for the operation lease
     private suspend fun release(p: Parked, why: String) {
         log("use_app ${p.pkg}: parked closed kind=${p.kind} why=$why age_ms=${p.ageMs}")
@@ -276,11 +309,13 @@ class UseApp(
     }
     /** Something else opened [pkg] (open_app, a hidden send, the user on the main screen): a screen parked on it is let go, so nothing fights over the app. */
     fun appOpened(pkg: String) {
+        prepared.invalidate(pkg).takeIf { it.isNotEmpty() }?.let { gone -> scope.launch(start = CoroutineStart.UNDISPATCHED) { hiddenOperation.withLock { gone.forEach { prepared.close(it, "app opened elsewhere") } } } }
         val p = synchronized(lock) { parked?.takeIf { it.pkg == pkg } } ?: return
         scope.launch(start = CoroutineStart.UNDISPATCHED) { hiddenOperation.withLock { releaseIfParked(p, "app opened elsewhere") } }
     }
     /** Called with the hidden operation lease before another hand opens the same package. */
     internal suspend fun beforeHiddenOpen(pkg: String) {
+        dropPrepared(pkg, "app opened elsewhere")
         val p = synchronized(lock) { parked?.takeIf { it.pkg == pkg } } ?: return
         releaseIfParked(p, "app opened elsewhere")
     }
@@ -307,6 +342,7 @@ class UseApp(
             }
             if (!acquired) continue
             try {
+                dropPrepared(pkg, "app opened by the user") // a typed message waiting on its card is not handed over: its Send then fails visibly
                 val p = synchronized(lock) { parked?.takeIf { it.pkg == pkg }?.also { parked = null } } ?: return false
                 p.timer?.cancel()
                 val moved = runCatching { hidden.moveToMain(p.s, pkg) }.getOrDefault(false)
@@ -394,6 +430,7 @@ class UseApp(
             synchronized(lock) { parked?.takeIf { it.pkg == pkg }?.also { parked = null } }?.let { it.timer?.cancel(); release(it, "app blocked") }
             return err("$why.")
         }
+        dropPrepared(pkg, "app used again")
         val goalIn = args.str("goal") ?: return err("use_app needs goal")
         val session = coroutineContext[RunningFor]?.session
         // A card tap names the thing by its id; its words come from what was recorded off the screen, never from the model.
@@ -718,6 +755,7 @@ class UseApp(
                     val out = CommitGate.Out(who?.takeIf { fields.isNotEmpty() }?.words.orEmpty(), who?.takeIf { fields.isNotEmpty() }?.bounds?.toList().orEmpty(), fields.joinToString("\n"))
                     // The card must not ask about words the user has just corrected.
                     if (heardMore(heard, words.size)) return "not done: the user said something new, see The user added"
+                    prepareMessage(s, pkg, app, label, target, out, fields)?.let { return it }
                     val askId = gate.ask(pkg, label, out, session, goal = norm(goalIn), at = at, row = row)
                     val short = cardWords(label)
                     keep = Parked(s, pkg, goal, true, did.toList(), session)
@@ -890,7 +928,8 @@ class UseApp(
     /** How every run ends (one call: a finally is copied into each of work()'s many exits, and work() sits at the JVM method-size limit). */
     private suspend fun endRun(heard: MutableList<String>, keep: Parked?, s: DisplaySession) {
         synchronized(lock) { if (added === heard) added = null }
-        withContext(NonCancellable) { keep?.let { park(it); com.misura.phone.hidden.ScreenHold.closed() /* nothing works on a parked screen: no light for it */ } ?: runCatching { hidden.close(s) } }
+        withContext(NonCancellable) { keep?.let { park(it); com.misura.phone.hidden.ScreenHold.closed() /* nothing works on a parked screen: no light for it */ }
+            ?: if (prepared.holds(s)) com.misura.phone.hidden.ScreenHold.closed() else runCatching { hidden.close(s) } }
     }
 
     /** The app's screen, waiting up to 10 s for a window to exist. */

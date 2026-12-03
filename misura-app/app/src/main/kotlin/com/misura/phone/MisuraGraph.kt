@@ -114,6 +114,14 @@ object MisuraGraph {
         // Fallback when there is no notification to reply to: the hidden screen.
         val hidden = ShizukuHiddenScreen(app)
         hands += HiddenChatHand(hidden, ScreenReader, HiddenInput, "testchat", "com.misura.testapp", TestChatScript(hidden, ScreenReader), app.getSharedPreferences("hidden_baselines", Context.MODE_PRIVATE), onOpening = { parkedApp(it) })
+        // A message the general hand typed and stopped before Send: pressed by this hand on that same screen (foundation step 2).
+        val useApp = com.misura.phone.hands.UseApp(hidden, ConfiguredHandBrain, { apps }, log = { if (BuildConfig.DEBUG || BuildConfig.DIAGNOSTICS) android.util.Log.i("MisuraAgent", it) }, filesDir = app.filesDir, scope = scope,
+            // One location read per near run (a fresh warm fix when Misura was opened, else one read): its city, the pins and the map's dot.
+            here = { com.misura.phone.brain.PhoneLocation.now(app) }, whereNow = { at -> at?.let { com.misura.phone.brain.PhoneLocation.city(app, it) } },
+            // Item 7: map pins for near-me finds through the turn's own Google route (as find_places); no Google access = no lookup.
+            pins = com.misura.phone.brain.routedPins())
+        parkedApp = useApp::beforeHiddenOpen; bringParked = useApp::bringParked
+        hands += com.misura.phone.hands.AppSendHand(useApp, app.getSharedPreferences("app_send_evidence", Context.MODE_PRIVATE))
         controller = Controller(tasks, hands, System::currentTimeMillis, scope).apply {
             onLiveChanged = { n -> if (n > 0) WorkingService.start(app) else WorkingService.idle(app) }
             // A failed send: its Problems alert replaces the session's "needs your OK".
@@ -127,12 +135,6 @@ object MisuraGraph {
         val routes = ModelRoutes(credentials::route)
         val places = RouteTool(FindPlaces(TokenProvider { null }, { "" })) { ctx -> FindPlaces(ctx.google.tokens, { ctx.google.project }, here = { com.misura.phone.brain.PhoneLocation.now(app) }) }
         val lookup = RouteTool(LookUp(TokenProvider { null }, { "" }), ::LookUp)
-        val useApp = com.misura.phone.hands.UseApp(hidden, ConfiguredHandBrain, { apps }, log = { if (BuildConfig.DEBUG || BuildConfig.DIAGNOSTICS) android.util.Log.i("MisuraAgent", it) }, filesDir = app.filesDir, scope = scope,
-            // One location read per near run (a fresh warm fix when Misura was opened, else one read): its city, the pins and the map's dot.
-            here = { com.misura.phone.brain.PhoneLocation.now(app) }, whereNow = { at -> at?.let { com.misura.phone.brain.PhoneLocation.city(app, it) } },
-            // Item 7: map pins for near-me finds through the turn's own Google route (as find_places); no Google access = no lookup.
-            pins = com.misura.phone.brain.routedPins())
-        parkedApp = useApp::beforeHiddenOpen; bringParked = useApp::bringParked
         ScreenReader.userOpened = useApp::appOpened
         val calendar = com.misura.phone.hands.Calendar(app)
         // A turn can hold a first call (60 s), a hand run (150 s budget + 30 s grace) and the final call (60 s) = 300 s; the 90 s default cut it off.
@@ -158,6 +160,9 @@ object MisuraGraph {
         // Debug builds only: the owner's notes and reference files, one shared notebook (its lock must be the only one).
         notebook = references?.let { com.misura.phone.brain.Notebook(brainPrefs, System::currentTimeMillis) }
         val memory = references?.let { refs -> notebook!! to refs }
+        val drafter = com.misura.phone.hands.ChatDrafter({ MisuraListener.instance?.chatsAll().orEmpty() },
+            appLabel, tasks, controller, System::currentTimeMillis, { MisuraListener.instance?.chatPackages().orEmpty() }, installedApps = { apps })
+        useApp.prepareSend = drafter::prepared // a message typed in an app and stopped before Send becomes a task like a draft
         agent = Agent(sessions, ConfiguredBrain, listOf(com.misura.phone.notify.ReadNotifications(app), places, lookup, com.misura.phone.brain.Remember(brainPrefs)) + (memory?.let { (notebook, refs) -> listOf(com.misura.phone.brain.NoteTool(notebook), com.misura.phone.brain.RecallTool(notebook, refs)) } ?: emptyList()) + listOf(useApp, com.misura.phone.hands.OpenApp(app, { apps }) { bringParked(it) }, calendar, com.misura.phone.hands.Clock(app, useApp::beforeHiddenOpen), com.misura.phone.hands.Contacts(app), com.misura.core.agent.Directions({ url -> openDirections(app, url) }, guide = com.misura.phone.nav.Guides, times = com.misura.phone.brain.routedTravelTimes(app)), routineTool, shortcutTool), System::currentTimeMillis, scope, turnTimeoutMs = 300_000, callTimeoutMs = 60_000, // the call after a long app run carries its items and was timing out at 30 s on a slow evening
             turnContext = routes::capture,
             // Matching notes and reference excerpts, per model call; a refresh starts in the background when the last one is over 30 minutes old and the turn never waits for it.
@@ -170,9 +175,7 @@ object MisuraGraph {
             about = { com.misura.phone.brain.aboutWithNotes(brainPrefs.privateString(com.misura.phone.debug.ABOUT_KEY), com.misura.phone.brain.notes(brainPrefs)) },
             device = "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}, Android ${android.os.Build.VERSION.RELEASE}",
             onProblem = { s, why -> ProblemAlert.showSession(app, s.id, why) }, onStep = { if (BuildConfig.DEBUG || (BuildConfig.DIAGNOSTICS && " failed: " !in it)) android.util.Log.i("MisuraAgent", it) }, // fast builds: counts and timings only (failure lines can carry error text)
-            drafter = com.misura.phone.hands.ChatDrafter({ MisuraListener.instance?.chatsAll().orEmpty() },
-                appLabel,
-                tasks, controller, System::currentTimeMillis, { MisuraListener.instance?.chatPackages().orEmpty() }, installedApps = { apps }))
+            drafter = drafter)
         // A list moves on wherever you are: the next message is drafted while you're on home, and its row says who it's for.
         controller.onSent = { t -> scope.launch { agent.taskSent(t.id) { id -> tasks.load(id)?.state.let { it == com.misura.core.task.TaskState.DONE || it == com.misura.core.task.TaskState.WAITING } } } }
         // ponytail: everyone counts as a person and "?" means a question, until the model classifies (Plan 2).
