@@ -21,8 +21,6 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.graphics.CompositingStrategy
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.platform.LocalContext
@@ -133,10 +131,7 @@ fun HomeAtmosphere(listening: Boolean, level: () -> Float, targetIn: () -> Float
         typeface = ResourcesCompat.getFont(context, R.font.ibm_plex_mono_medium)
         textAlign = Paint.Align.CENTER
     } }
-    // Its own offscreen layer (3 Dec): without it the texture shares a layer with everything above it, so any other animation on
-    // Home (the beating "your go" ring, the working dots) re-ran these thousands of glyphs every display frame, ~90 a second instead
-    // of the texture's 15 (phone: 96% CPU idle on Home with one task ready). Now the texture redraws only when its own time moves.
-    Canvas(modifier.clearAndSetSemantics {}.graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }.drawWithCache {
+    Canvas(modifier.clearAndSetSemantics {}.drawWithCache {
         paint.textSize = 9.dp.toPx()
         val cell = 8.dp.toPx()
         val line = 10.dp.toPx()
@@ -145,6 +140,26 @@ fun HomeAtmosphere(listening: Boolean, level: () -> Float, targetIn: () -> Float
         // Cache spatial phases, not frame state; only this drawing leaf observes time and voice amplitude.
         val grain = FloatArray(columns * rows) { i -> ((sin(i * 127.1) * 43758.5453) % 1.0 + 1.0).rem(1.0).toFloat() }
         val chars = " .:+*ox#%@".map(Char::toString)
+        // Everything that depends only on where a cell is, worked out once per size, not per frame (3 Dec: per-frame math for ~30k
+        // cells was most of Misura's idle CPU on Home). Same numbers as before; [field0] is the field without a voice.
+        val n = columns * rows
+        val nxA = FloatArray(n); val nyA = FloatArray(n); val dxA = FloatArray(n); val field0 = FloatArray(n)
+        val gentleA = FloatArray(n); val topA = FloatArray(n); val edgeA = FloatArray(n); val wobble = FloatArray(n)
+        for (row in 0 until rows) for (col in 0 until columns) {
+            val i = row * columns + col
+            val nx = col * cell / size.width * 600f; val ny = row * line / size.height * 1280f
+            val dx = (nx - 300f) / 430f; val dy = (ny - 1140f) / 520f
+            nxA[i] = nx; nyA[i] = ny; dxA[i] = nx - 300f
+            field0[i] = exp(-1.45f * (dx * dx + dy * dy))
+            gentleA[i] = .5f + sin(ny * .033f + sin(nx * .013f) * 1.4f) * .45f
+            topA[i] = ((ny - 360f) / 270f).coerceIn(0f, 1f)
+            edgeA[i] = ((1280f - ny) / 65f).coerceIn(0f, 1f).let { e -> e * e * (3f - 2f * e) }
+            wobble[i] = sin(nx / 75f + ny / 85f)
+        }
+        // Cells that can never show without the voice: texture is at most ~1.1, so normal <= 1.09 * field * top; under .065 the
+        // glyph is skipped anyway, and with no edge its alpha is 0. Listening or speech walks every cell as before.
+        val quietCells = (0 until n).filter { field0[it] * topA[it] * 1.09f >= .065f && edgeA[it] > 0f }.toIntArray()
+        val allCells = IntArray(n) { it }
         onDrawBehind {
             val t = if (motion) time else 0f
             // Without motion there is nothing to ease: show the target as a still texture.
@@ -153,20 +168,20 @@ fun HomeAtmosphere(listening: Boolean, level: () -> Float, targetIn: () -> Float
             val speech = if (motion) voice.floatValue else 0f
             if (strength < .005f) return@onDrawBehind
             drawIntoCanvas { canvas ->
-                for (row in 0 until rows) for (col in 0 until columns) {
-                    val x = col * cell
-                    val y = row * line
-                    val nx = x / size.width * 600f
-                    val ny = y / size.height * 1280f
-                    val g = grain[row * columns + col]
+                for (i in if (mix <= .001f && speech == 0f) quietCells else allCells) {
+                    val x = (i % columns) * cell
+                    val y = (i / columns) * line
+                    val nx = nxA[i]
+                    val ny = nyA[i]
+                    val g = grain[i]
                     val phase = g * (2f * PI.toFloat())
-                    val dx = (nx - 300f) / (430f * (1f + speech * .2f))
+                    val dx = dxA[i] / (430f * (1f + speech * .2f))
                     val dy = (ny - 1140f) / 520f
-                    val field = exp(-1.45f * (dx * dx + dy * dy))
-                    val gentle = .5f + sin(ny * .033f + sin(nx * .013f) * 1.4f) * .45f
-                    val local = .5f + .5f * sin(t * (.55f + g * .35f) + phase + sin(nx / 75f + ny / 85f))
+                    val field = if (speech == 0f) field0[i] else exp(-1.45f * (dx * dx + dy * dy))
+                    val gentle = gentleA[i]
+                    val local = .5f + .5f * sin(t * (.55f + g * .35f) + phase + wobble[i])
                     val texture = local * .4f + gentle * .45f + g * .15f + sin(t * (.65f + g * .3f) + phase) * .12f
-                    val top = ((ny - 360f) / 270f).coerceIn(0f, 1f)
+                    val top = topA[i]
                     val normal = (.1f + texture * .9f) * field * top
                     // Listening has no line or shape: the voice brightens and stirs the same grain in the open area above
                     // the headline, and the texture behind the Listening label and field stays faint.
@@ -177,8 +192,7 @@ fun HomeAtmosphere(listening: Boolean, level: () -> Float, targetIn: () -> Float
                     } else normal
                     val density = (normal + (heard - normal) * mix).coerceIn(0f, 1f)
                     if (density < .065f) continue
-                    val edge = ((1280f - ny) / 65f).coerceIn(0f, 1f)
-                    val alpha = min(.78f, density * .88f) * strength * edge * edge * (3f - 2f * edge)
+                    val alpha = min(.78f, density * .88f) * strength * edgeA[i]
                     // Under 2% opacity a glyph is invisible on the dark screen: skip it, so quiet screens draw far fewer glyphs.
                     if (alpha < .02f) continue
                     paint.setARGB((alpha * 255).toInt(), (219 + density * 30).toInt(), (86 + density * 35).toInt(), (36 + density * 12).toInt())

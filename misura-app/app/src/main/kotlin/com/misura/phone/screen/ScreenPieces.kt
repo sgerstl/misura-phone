@@ -178,7 +178,15 @@ private const val QUIET_BARS = 0.22f
  */
 @Composable
 fun YourGo(modifier: Modifier = Modifier, size: androidx.compose.ui.unit.Dp = 14.u) {
-    val beat by rememberInfiniteTransition(label = "your go").animateFloat(0f, 1f, infiniteRepeatable(tween(2000, easing = M.ease)), label = "beat")
+    // Steps at the Home texture's 15 fps, not every display frame (3 Dec: at ~90 fps this ring alone added ~30% CPU on an idle Home).
+    var beat by remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        var start = -1L
+        while (true) {
+            androidx.compose.animation.core.withInfiniteAnimationFrameMillis { now -> if (start < 0) start = now; beat = M.ease.transform(((now - start) % 2000) / 2000f) }
+            kotlinx.coroutines.delay(TEXTURE_FRAME_MS)
+        }
+    }
     androidx.compose.foundation.Canvas(modifier.size(size).testTag(YOUR_GO_TAG)) {
         val w = this.size.width; val r = w * 0.27f; val stroke = w * 0.1f
         drawCircle(M.orange, r, style = androidx.compose.ui.graphics.drawscope.Stroke(stroke))
