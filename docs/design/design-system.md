@@ -114,7 +114,7 @@ Problem = question card after a ✕ step: what failed, whether anything went out
 |---|---|---|
 | Commit | solid `orange`, `ink` label, trailing → | Sends, books, creates. Label names every effect ("Book & send", "Add to home"). At most one per screen |
 | Forward | `orange` 1.5 px outline and label | Moves forward, nothing sent (Reserve, Draft a nudge) |
-| Secondary | `outline` 1.5 px edge, `text` label | Anything else (Edit, Change, Directions, Not now) |
+| Secondary | `outline` 1.5 px edge, `text` label | Anything else (Don't, Change, Directions, Not now) |
 | Option | `paper` tile, `ink` label | One of several to pick |
 
 ### States (every tappable element)
@@ -137,7 +137,7 @@ Long-press a card (and a TalkBack action with the same items): Open in app (e.g.
 
 Only a horizontal drag starting on the line counts; the line follows the finger 1:1. Keep mandatory system gesture edge zones for Android, vertical scrolling and tap-to-open. Behind the line a `surface` band grows from the right, inset 3 u top/bottom and 6 u right, with 8 u corners, and it runs out to the screen edge (the lines sit inside the side padding). Right aligned at 18 u: an 11 u drawn cross (1.6 u stroke), 6 u gap, and Dismiss in task-line size, weight 600. Cross and word fade from 14 to 40 u travel, `text-2` until past half the line width, then `text`. No orange or new colour.
 
-Release past halfway: slide out in 200 ms, then collapse height in 180 ms; the bottom-anchored home lines above settle. Shorter swipe returns in 180 ms with the mockup’s spring-like ease. System animator scale applies; disabled animations remove without movement. TalkBack offers Dismiss on the same line that opens the task.
+Release past halfway: slide out in 200 ms, then collapse height in 180 ms; the bottom-anchored home lines above settle. Shorter swipe returns in 180 ms with the mockup’s spring-like ease. System animator scale applies; disabled animations remove without movement. TalkBack offers Dismiss on the same line that opens the task. The waiting message card takes the same swipe with the word Don't (3 Dec): it leaves the messages unsent ("Left it."), never while Undo counts down or a send runs.
 
 Dismiss stops running agent work, keeps a waiting draft, and persists into Earlier across restart; a grouped working line dismisses its represented tasks. In Earlier, the same gesture and TalkBack action say Delete: permanently remove the conversation, saved turns and item photos, with no undo. Discard waiting drafts first; nothing is sent by either action. Already approved sends keep their controller evidence and cannot be recalled. Opening alone keeps dismissal; new words follow the existing old-task rules, and a fresh go on the reopened draft lets its list continue.
 
@@ -198,6 +198,8 @@ Working (steps ●) → needs you (card rises, one buzz) → committing (steps �
 10. **Accessibility:** TalkBack label and role per piece; reading order nav → said/echo → steps → card (label, title, body, actions); step changes announced without stealing focus; accessible actions instead of swipe and long-press; 48 dp targets; reduced motion.
 
 ## 10. Decisions
+
+- 3 Dec (night): message card = **Send** (Commit) + **Don't** (Secondary, grey outline); Edit is gone (say the change in the field; tap-into-text editing comes later with its own mockup and owner go). After a spoken go Undo takes Don't's place for 3 s. Swipe left on the waiting card = Don't (task-line swipe, variant C), TalkBack action "Don't". Every decline (Don't, swipe, spoken no, "don't send") ends on "Left it.". No mockup: button copy + the existing swipe (owner).
 
 - 16 Nov (afternoon): task swipe uses variant C: grey surface band, cross + word, brightens past half width; Dismiss keeps the task in Earlier, Delete there is permanent. No undo; TalkBack actions and system gesture edges included.
 
