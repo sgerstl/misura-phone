@@ -21,6 +21,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
@@ -144,8 +145,9 @@ fun HomeAtmosphere(listening: Boolean, level: () -> Float, targetIn: () -> Float
         typeface = ResourcesCompat.getFont(context, R.font.ibm_plex_mono_medium)
         textAlign = Paint.Align.CENTER
     } }
-    // Its own layer: another animation on Home (the your-go ring) re-records only itself, not these glyphs, so a resting texture draws nothing.
-    Canvas(modifier.clearAndSetSemantics {}.graphicsLayer {}.drawWithCache {
+    // Its own offscreen layer, kept as one image: every frame of another animation on Home (the your-go ring) would otherwise replay
+    // all these glyphs on the GPU, so a resting texture still cost most of an idle Home (phone profile, 3 Dec).
+    Canvas(modifier.clearAndSetSemantics {}.graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }.drawWithCache {
         paint.textSize = 9.dp.toPx()
         val cell = 8.dp.toPx()
         val line = 10.dp.toPx()
