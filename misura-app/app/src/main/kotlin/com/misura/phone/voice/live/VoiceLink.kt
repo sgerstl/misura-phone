@@ -45,7 +45,8 @@ internal class VoiceLink(
             else -> { if (e !is VoiceEvent.SpeechDone) lastActivity = System.currentTimeMillis(); desk.on(e) }
         }
     }
-    private fun isClosed() = synchronized(lock) { closed }
+    /** Over, by either side: a socket failure after this is the conversation ending, not a drop. */
+    fun isClosed() = synchronized(lock) { closed }
     fun failed(why: String) = synchronized(lock) { end(why) }
 
     private fun send(make: () -> List<String>) = synchronized(lock) { if (!closed) { lastActivity = System.currentTimeMillis(); for (m in make()) if (socket?.send(m) == false) { end("connection closed"); break } } }

@@ -174,16 +174,41 @@ class VoiceService : Service() {
         var ws: WebSocket? = null
         try {
             log("voice $codec")
+            // For the log when the connection drops (2 Dec: one drop, cause unknown): when the last message came in and how long its handling
+            // took. Protocol pongs never reach onMessage, so these show the provider's messages, not the ping exchange.
+            val since = SystemClock.elapsedRealtime()
+            val lastIn = java.util.concurrent.atomic.AtomicLong(0); val inSince = java.util.concurrent.atomic.AtomicLong(0)
+            fun take(text: String) { val t = SystemClock.elapsedRealtime(); lastIn.set(t); inSince.set(t); try { link.message(text) } finally { inSince.set(0) } }
+            val logged = java.util.concurrent.atomic.AtomicBoolean(false)
+            // A refused send ends the conversation under the link's lock: only the reason is kept there; the socket's failure that follows the close logs it.
+            val sendLost = java.util.concurrent.atomic.AtomicReference<String?>(null)
+            // Once per conversation. The snapshot is taken before anything waits on the link's lock; the log line can never stop or delay the end.
+            fun lost(what: String, w: WebSocket, t: Throwable?, end: () -> Unit) {
+                val li = lastIn.get(); val ins = inSince.get(); val q = w.queueSize()
+                // The reason is read after the closed check: a send refused while this waited on the lock has set it by then (Codex re-check).
+                val open = !link.isClosed(); val sl = sendLost.get()
+                val real = open || sl != null // closed already, with no refused send = the conversation ending, not a drop
+                end()
+                if (real && logged.compareAndSet(false, true)) runCatching { drop(if (sl != null) "$sl, then $what" else what, q, since, li, ins, t) }
+            }
             ws = client.newWebSocket(request, object : WebSocketListener() {
                 override fun onOpen(w: WebSocket, r: Response) = link.opened(object : VoiceSocket {
                     // A socket that cannot keep up (1 MB queued, over 15 s of audio) is a lost connection.
-                    override fun send(text: String) = w.queueSize() < 1_000_000 && w.send(text)
+                    override fun send(text: String): Boolean {
+                        val q = w.queueSize()
+                        if (q >= 1_000_000) { sendLost.compareAndSet(null, "send queue full ($q B)"); return false }
+                        return w.send(text).also { if (!it) sendLost.compareAndSet(null, "send refused") }
+                    }
                     override fun close() = w.cancel()
                 })
-                override fun onMessage(w: WebSocket, text: String) = link.message(text)
-                override fun onMessage(w: WebSocket, bytes: ByteString) = link.message(bytes.utf8())
-                override fun onFailure(w: WebSocket, t: Throwable, r: Response?) = link.failed("connection failed ${r?.code ?: t.javaClass.simpleName}")
-                override fun onClosing(w: WebSocket, code: Int, reason: String) = link.failed("connection closed $code")
+                override fun onMessage(w: WebSocket, text: String) = take(text)
+                override fun onMessage(w: WebSocket, bytes: ByteString) = take(bytes.utf8())
+                override fun onFailure(w: WebSocket, t: Throwable, r: Response?) =
+                    lost("failed ${t.javaClass.simpleName}: ${t.message} (cause ${t.cause?.javaClass?.simpleName}, http ${r?.code})", w, t) {
+                        link.failed("connection failed ${r?.code ?: t.javaClass.simpleName}")
+                    }
+                override fun onClosing(w: WebSocket, code: Int, reason: String) =
+                    lost("closed by the provider $code ${reason.take(120)}", w, null) { link.failed("connection closed $code") }
             })
             val mic = AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, VOICE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, VOICE_RATE * 2).also { rec = it }
             if (mic.state != AudioRecord.STATE_INITIALIZED) return "microphone unavailable"
@@ -278,6 +303,30 @@ class VoiceService : Service() {
     }
 
     private fun log(s: String) { if (com.misura.phone.BuildConfig.DEBUG) Log.i(TAG, s) }
+
+    /**
+     * One line that tells why a live conversation lost its connection: the error's own message (OkHttp's missed pong and a 10 s write timeout
+     * throw the same exception type), audio still queued, socket age, last provider message, a message still being handled, network, screen.
+     * ponytail: diagnostics only, no behaviour change; decide ping/reconnect from the next drop (Codex audit 3 Dec).
+     */
+    private fun drop(what: String, queued: Long, since: Long, lastIn: Long, inSince: Long, t: Throwable?) {
+        val now = SystemClock.elapsedRealtime()
+        val net = runCatching {
+            val cm = getSystemService(android.net.ConnectivityManager::class.java)
+            val c = cm.getNetworkCapabilities(cm.activeNetwork) ?: return@runCatching "none"
+            val kind = when {
+                c.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) -> "wifi"
+                c.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR) -> "mobile"
+                else -> "other"
+            }
+            kind + if (c.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)) " validated" else " not validated"
+        }.getOrElse { "unknown ${it.javaClass.simpleName}" }
+        val screen = if (getSystemService(PowerManager::class.java).isInteractive) "on" else "off"
+        val note = "drop: $what; queued $queued B; open ${(now - since) / 1000} s; last message " +
+            (if (lastIn == 0L) "never" else "${now - lastIn} ms ago") + (if (inSince != 0L) "; handling one for ${now - inSince} ms" else "") +
+            "; network $net; screen $screen"
+        if (com.misura.phone.BuildConfig.DEBUG) Log.w(TAG, note, t)
+    }
 
     companion object {
         const val TAG = "MisuraVoice"
