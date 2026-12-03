@@ -635,7 +635,7 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
                             sends?.scope?.launch {
                                 try {
                                     val went = com.misura.core.exec.sendApproved(agent, sends.controller, o.s.id, say.taskId, ts.map { t -> t.id to t.payload!!.digest() })
-                                    if (went.any { it == null }) tapped = null
+                                    if (went == null || went.any { it == null }) tapped = null
                                 } catch (_: com.misura.phone.store.StorageUnavailableException) {
                                     withContext(Dispatchers.Main) {
                                         tapped = null

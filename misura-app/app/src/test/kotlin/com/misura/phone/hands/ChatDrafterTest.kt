@@ -10,6 +10,7 @@ import com.misura.core.exec.TaskStore
 import com.misura.core.task.Task
 import com.misura.phone.notify.Chat
 import io.kotest.matchers.shouldBe
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.advanceTimeBy
 import io.kotest.matchers.string.shouldContain
@@ -228,6 +229,9 @@ class ChatDrafterTest {
         val work = VoiceWork(this, { r.agent }, r.sessions::load, r.sessions::turns,
             sends = { com.misura.phone.voice.live.VoiceCardSends({ r.agent }, { r.controller }, r.tasks::load, r.sessions::load) })
         r.settled = work.joined({})
+        // As MisuraGraph wires it: a confirmed send lets the Agent carry the turn on (Codex review: the tests skipped this path).
+        val test = this
+        r.controller.onSent = { t -> test.launch { r.agent.taskSent(t.id) { id -> r.tasks.load(id)?.state.let { it == TaskState.DONE || it == TaskState.WAITING } } } }
         val speech = mutableListOf<String>()
         val desk = work.open({ _, text -> speech += text })
         desk.on(VoiceEvent.Heard("ask", "message recipient see you at 7.30", true)); desk.on(VoiceEvent.HandOver("draft")); advanceUntilIdle()
@@ -236,9 +240,9 @@ class ChatDrafterTest {
         readback shouldContain "\"See you at 7.30\"."
         // The voice says it (its own transcript of what it generated), then the owner answers.
         desk.on(VoiceEvent.Said("v1", readback.removePrefix("Read this out word for word: "))); runCurrent()
-        desk.on(VoiceEvent.SpeechStarted); desk.on(VoiceEvent.Heard("ok", "Send it.", true)); desk.on(VoiceEvent.SpeechStopped); desk.on(VoiceEvent.HandOver("ok")); runCurrent()
+        desk.on(VoiceEvent.SpeechStarted); desk.on(VoiceEvent.SpeechStopped); desk.on(VoiceEvent.Heard("ok", "Send it.", true)); desk.on(VoiceEvent.HandOver("ok")); runCurrent()
         advanceTimeBy(5_000); runCurrent()
-        if (stop) { desk.on(VoiceEvent.SpeechStarted); desk.on(VoiceEvent.Heard("stop", "Stop!", true)); desk.on(VoiceEvent.HandOver("stop")) }
+        if (stop) { desk.on(VoiceEvent.SpeechStarted); desk.on(VoiceEvent.SpeechStopped); desk.on(VoiceEvent.Heard("stop", "Stop!", true)); desk.on(VoiceEvent.HandOver("stop")) }
         advanceTimeBy(20_000); advanceUntilIdle()
         val card = r.sessions.load(desk.sessionId!!)!!.say as Say.Approve
         val task = r.tasks.load(card.taskId)!!

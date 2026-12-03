@@ -19,10 +19,19 @@ class VoiceOkTest {
     private class Rig(val scope: TestScope, val item: Readback.Item) {
         val asked = mutableListOf<String>(); val replies = mutableListOf<Pair<String, String>>()
         val sent = mutableListOf<Readback>()
+        /** Set: the send waits here before its claim (a slow queue), so the test can speak meanwhile. */
+        var slow: CompletableDeferred<Unit>? = null
+        /** Set: the send waits here after its claim (going out), so a new request can come meanwhile. */
+        var going: CompletableDeferred<Unit>? = null
         val sessions = mutableMapOf<String, Session>()
         val sends = object : VoiceSends {
             override suspend fun readback(s: Session) = (s.say as? Say.Approve)?.let { Readback(s.id, s.revision, it.taskId, listOf(item)) }
-            override suspend fun send(r: Readback): String { sent += r; return "Sent to Anna." }
+            override suspend fun send(r: Readback, claim: () -> Boolean): String {
+                slow?.await()
+                if (!claim()) return VOICE_STOPPED
+                going?.await()
+                sent += r; return "Sent to Anna."
+            }
         }
         val desk = VoiceDesk(scope, { t, _ -> asked += "start:$t"; sessions["s"] = Session("s", SessionStatus.THINKING, 0, 0); "s" },
             { id, t, _ -> asked += "more:$t"; sessions[id] = sessions[id]!!.copy(status = SessionStatus.THINKING); CompletableDeferred<Unit>().also { it.complete(Unit) } },
@@ -39,7 +48,8 @@ class VoiceOkTest {
         fun readOut(text: String = "Message to Anna on Chat: \"See you at 7.30\". Say send, and it goes in ten seconds. Say stop to keep it.") {
             desk.on(VoiceEvent.Said("v1", text)); step()
         }
-        fun ok(words: String = "Send it.") { desk.on(VoiceEvent.SpeechStarted); heard(words, "ok"); desk.on(VoiceEvent.SpeechStopped); call("b"); step() }
+        // OpenAI's order: speech starts, stops, then the transcription of that item completes; the tool call comes with or after it.
+        fun ok(words: String = "Send it.") { desk.on(VoiceEvent.SpeechStarted); desk.on(VoiceEvent.SpeechStopped); heard(words, "ok"); call("b"); step() }
     }
     private fun rig(block: suspend Rig.() -> Unit) = runTest { val r = Rig(this, item); r.block(); r.desk.close() }
 
@@ -81,9 +91,57 @@ class VoiceOkTest {
         sent shouldBe emptyList(); asked.last() shouldBe "more:Send it."
     }
 
-    @Test fun aNumberIsNotItsDigitsRunTogether() {
-        Readback("s", 0, "t1", listOf(item)).saidIn("Message to Anna on Chat: See you at 730.") shouldBe false
-        Readback("s", 0, "t1", listOf(item)).saidIn("Message to Anna on Chat: \"See you at 7.30.\"") shouldBe true
+    @Test fun theReadbackMustBeSaidAsOnePieceOfWholeWords() {
+        val one = Readback("s", 0, "t1", listOf(item))
+        one.saidIn("Message to Anna on Chat: See you at 730.") shouldBe false
+        one.saidIn("Message to Anna on Chat: \"See you at 7.30.\" Say send.") shouldBe true
+        Readback("s", 0, "t1", listOf(item.copy(name = "Ann"))).saidIn("Message to Anna on Chat: See you at 7.30.") shouldBe false
+        Readback("s", 0, "t1", listOf(item.copy(content = "10"))).saidIn("Message to Anna on Chat: 100.") shouldBe false
+        Readback("s", 0, "t1", listOf(item.copy(content = "-10"))).saidIn("Message to Anna on Chat: 10.") shouldBe false
+        val two = Readback("s", 0, "t1", listOf(item.copy(content = "yes"), Readback.Item("t2", "d2", "Ben", "Chat", "no")))
+        two.saidIn("Messages on Chat. To Anna: \"yes\". To Ben: \"no\".") shouldBe true
+        two.saidIn("Messages on Chat. To Anna: \"no\". To Ben: \"yes\".") shouldBe false // bodies swapped
+    }
+
+    @Test fun aLateOkWhileTheOwnerAlreadySaysMoreIsNotOne() = rig {
+        drafted(); readOut()
+        desk.on(VoiceEvent.SpeechStarted); desk.on(VoiceEvent.SpeechStopped); desk.on(VoiceEvent.SpeechStarted) // already saying more
+        heard("send it", "ok"); call("b"); step()
+        heard("to Ben instead", "more"); desk.on(VoiceEvent.SpeechStopped); step()
+        scope.advanceTimeBy(20_000); step()
+        sent shouldBe emptyList()
+    }
+
+    @Test fun laterWordsWithoutANewStartStillStopTheCountdown() = rig {
+        drafted(); readOut(); ok(); scope.advanceTimeBy(3_000)
+        heard("and tell her hi", "late"); call("c"); step()
+        scope.advanceTimeBy(20_000); step()
+        sent shouldBe emptyList(); asked.last() shouldBe "more:and tell her hi"
+    }
+
+    @Test fun aReadbackCutBeforeItsTranscriptCameIsNotArmed() = rig {
+        drafted(); desk.talkedOver(listOf("v1")); step(); readOut(); ok()
+        scope.advanceTimeBy(20_000); step()
+        sent shouldBe emptyList()
+    }
+
+    @Test fun speakingAfterTheCountdownButBeforeTheClaimStillStopsIt() = rig {
+        slow = CompletableDeferred()
+        drafted(); readOut(); ok(); scope.advanceTimeBy(10_100); step()
+        desk.on(VoiceEvent.SpeechStarted); desk.on(VoiceEvent.SpeechStopped); heard("stop", "stop"); call("c"); step()
+        slow!!.complete(Unit); scope.advanceTimeBy(5_000); step()
+        sent shouldBe emptyList(); replies.last() shouldBe ("c" to VOICE_STOPPED)
+    }
+
+    @Test fun theOutcomeNeverAnswersANewerRequestAsItsOwn() = rig {
+        going = CompletableDeferred()
+        drafted(); readOut(); ok(); scope.advanceTimeBy(10_100); step() // claimed, going out
+        desk.on(VoiceEvent.SpeechStarted); desk.on(VoiceEvent.SpeechStopped); heard("what time is it", "q"); call("c"); step()
+        val s = sessions["s"]!!.copy(status = SessionStatus.IDLE, say = Say.Answer("Noon.")); sessions["s"] = s; desk.settled(s); step()
+        replies.none { it.first == "c" } shouldBe true // not answered while the send runs
+        going!!.complete(Unit); scope.advanceTimeBy(6_000); step() // answers wait for the owner to settle (5 s)
+        replies.last() shouldBe ("c" to "Sent to Anna. Noon.")
+        sent.size shouldBe 1
     }
 
     @Test fun aTalkedOverReadbackIsNotArmed() = rig {

@@ -10,27 +10,32 @@ import com.misura.core.task.TaskState
 data class Readback(val sessionId: String, val revision: Int, val cardTaskId: String, val items: List<Item>) {
     data class Item(val taskId: String, val digest: String, val name: String, val app: String, val content: String)
 
-    /** What the voice is asked to say, word for word. Who, where and the exact words, then how to answer. */
-    fun text(): String {
+    /** Who, where and the exact words, in order: what must be said in one piece. */
+    private fun lines(): String {
         val apps = items.map { it.app }.distinct()
-        val lines = if (items.size == 1) items.single().let { "Message to ${it.name} on ${it.app}: \"${it.content}\"." }
+        return if (items.size == 1) items.single().let { "Message to ${it.name} on ${it.app}: \"${it.content}\"." }
             else "Messages on ${apps.joinToString(" and ")}. " + items.joinToString(" ") { "To ${it.name}${if (apps.size > 1) " on ${it.app}" else ""}: \"${it.content}\"." }
-        return "Read this out word for word: $lines Say send, and it goes in ten seconds. Say stop to keep it."
     }
 
-    /** The voice said every recipient, app and message in full (its own transcript of what it generated). */
-    fun saidIn(said: String): Boolean {
-        val s = norm(said)
-        return items.all { s.contains(norm(it.name)) && s.contains(norm(it.app)) && s.contains(norm(it.content)) }
-    }
+    /** What the voice is asked to say, word for word, then how to answer. */
+    fun text(): String = "Read this out word for word: ${lines()} Say send, and it goes in ten seconds. Say stop to keep it."
+
+    /**
+     * The voice said the whole readback in one piece (its own transcript of what it generated): every recipient with its own words, in
+     * order, as whole words. "Ann" is not "Anna", "10" is not "100", two bodies swapped do not pass (Codex review P1).
+     */
+    fun saidIn(said: String): Boolean = " ${norm(said)} ".contains(" ${norm(lines())} ")
 }
 
 /** What reads a card out and sends it: built by the phone app over the task store and the controller. */
 interface VoiceSends {
     /** The card's messages when every one of them still waits for approval with its saved words; null otherwise. */
     suspend fun readback(s: Session): Readback?
-    /** Sends exactly [r] when nothing changed since it was read out; returns the line the voice says about the outcome. */
-    suspend fun send(r: Readback): String
+    /**
+     * Sends exactly [r] when nothing changed since it was read out; returns the line the voice says about the outcome. [claim] is asked
+     * last, right before the first message is approved: false = the owner stopped it meanwhile, nothing goes out.
+     */
+    suspend fun send(r: Readback, claim: () -> Boolean): String
 }
 
 /**
@@ -41,7 +46,8 @@ fun norm(text: String): String {
     val t = text.lowercase().replace(Regex("[\"'“”‘’]"), "")
     val b = StringBuilder()
     for ((i, c) in t.withIndex()) {
-        val keep = c.isLetterOrDigit() || (c in ".,:" && t.getOrNull(i - 1)?.isDigit() == true && t.getOrNull(i + 1)?.isDigit() == true)
+        val keep = c.isLetterOrDigit() || (c in ".,:" && t.getOrNull(i - 1)?.isDigit() == true && t.getOrNull(i + 1)?.isDigit() == true) ||
+            (c == '-' && t.getOrNull(i + 1)?.isDigit() == true && t.getOrNull(i - 1)?.isLetterOrDigit() != true) // "-10" is not "10"
         b.append(if (keep) c else ' ')
     }
     return b.toString().trim().replace(Regex(" +"), " ")

@@ -169,7 +169,7 @@ class VoiceService : Service() {
         val out = HeadsetOut(audio, { active && linked }, { paused }) { why -> if (active && stopWhy == null) stopWhy = why }
         this.out = out
         val client = OkHttpClient.Builder().connectTimeout(10, TimeUnit.SECONDS).pingInterval(15, TimeUnit.SECONDS).followRedirects(false).followSslRedirects(false).build()
-        val link = VoiceLink(codec, out, { reply -> MisuraGraph.voice.open(reply, ::log) }, { why -> if (active && stopWhy == null) stopWhy = why }, ::log)
+        val link = VoiceLink(codec, out, { reply -> MisuraGraph.voice.open(reply, ::log, spokenOk = codec is OpenAiVoice) }, { why -> if (active && stopWhy == null) stopWhy = why }, ::log)
         var rec: AudioRecord? = null
         var ws: WebSocket? = null
         try {

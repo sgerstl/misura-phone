@@ -87,6 +87,12 @@ class VoiceDesk(
     private var stopped = false
     /** What happened to a spoken ok that no hand-over was there to hear: said with the next answer. */
     private var untold: String? = null
+    /** The call that carried the ok: only it gets the send's outcome, never a newer request's call (Codex review P2). */
+    private var okCall: String? = null
+    /** Items of the voice's speech the owner cut: never proof of a full readback, whenever their transcript comes (Codex review P1). */
+    private val cut = mutableSetOf<String>()
+    /** After the countdown, until the send is claimed: the owner speaking, the call cancelled or the conversation closing still stop it. */
+    private val gate = java.util.concurrent.atomic.AtomicInteger(OPEN)
     private var jobs = 0
     private var talking = false
     /** The owner just stopped: what they said may be a correction on its way, so a result waits until the voice has dealt with it. */
@@ -104,15 +110,15 @@ class VoiceDesk(
     fun settled(s: Session) { work.trySend { if (s.id == session) look() } }
 
     /** A countdown in progress ends unsent; a send already claimed runs to its saved outcome (the card shows it). */
-    fun close() { closed = true; undoJob?.cancel(); undoing = null; work.close() }
+    fun close() { closed = true; undoJob?.cancel(); undoing = null; gate.compareAndSet(OPEN, STOPPED); work.close() }
 
     /** The headset dropped these items of the voice's speech before the owner heard them out. */
-    fun talkedOver(itemIds: Collection<String>) { work.trySend { transcript.talkedOver(itemIds); if (read?.second in itemIds) { read = null; onStep("readback talked over") } } }
+    fun talkedOver(itemIds: Collection<String>) { work.trySend { transcript.talkedOver(itemIds); cut += itemIds; if (read?.second in itemIds) { read = null; onStep("readback talked over") } } }
 
     private suspend fun take(e: VoiceEvent) {
         when (e) {
             // A start without a stop (noise, a lost event) must not hold a result for good.
-            is VoiceEvent.SpeechStarted -> { revoke("owner spoke")?.let { stopped = true }; talking = true; settling = false; val n = ++speech; scope.launch { delay(TALK_MAX_MS); work.trySend { if (speech == n) { talking = false; settling = false; look() } } } }
+            is VoiceEvent.SpeechStarted -> { if (revoke("owner spoke") != null || stopSend("owner spoke")) stopped = true; talking = true; settling = false; val n = ++speech; scope.launch { delay(TALK_MAX_MS); work.trySend { if (speech == n) { talking = false; settling = false; look() } } } }
             is VoiceEvent.SpeechStopped -> if (talking) { talking = false; settling = true; val n = speech; scope.launch { delay(SETTLE_MS); work.trySend { if (speech == n && settling) { settling = false; look() } } } }
             is VoiceEvent.SpeechDone -> if (!talking && settling) { settling = false; look() }
             is VoiceEvent.Heard -> {
@@ -128,13 +134,13 @@ class VoiceDesk(
                 waiting = e.callId
                 if (words().isNotEmpty() && open.isEmpty()) handOver(e.callId)
                 // The owner's ok or stop was taken here already: this call is about it. Answered when the send has run, or now.
-                else if (words().isEmpty() && open.isEmpty() && (undoing != null || sending)) held = null
+                else if (words().isEmpty() && open.isEmpty() && (undoing != null || sending)) { held = null; okCall = e.callId }
                 else if (words().isEmpty() && open.isEmpty() && untold != null) { held = null; waiting = null; reply(e.callId, untold!!); untold = null }
-                else { held = e.callId; scope.launch { delay(holdMs); work.trySend { if (held == e.callId) { if ((read != null || stopped) && open.isNotEmpty()) waitFinal(e.callId) else handOver(e.callId) } } } }
+                else { held = e.callId; scope.launch { delay(holdMs); work.trySend { if (held == e.callId) { if ((read != null || reading != null || stopped || undoing != null) && open.isNotEmpty()) waitFinal(e.callId) else handOver(e.callId) } } } }
             }
-            is VoiceEvent.Said -> { transcript.said(e.itemId, e.text); reading?.let { r -> if (r.saidIn(e.text)) { read = r to e.itemId; reading = null; onStep("read out") } } }
+            is VoiceEvent.Said -> { transcript.said(e.itemId, e.text); reading?.let { r -> if (e.itemId !in cut && r.saidIn(e.text)) { read = r to e.itemId; reading = null; onStep("read out") } } }
             // The provider dropped the call: a countdown it belonged to ends unsent, and the call gets no answer (Codex audit).
-            is VoiceEvent.Cancelled -> if (waiting in e.callIds) { waiting = null; held = null; revoke("call cancelled") }
+            is VoiceEvent.Cancelled -> if (waiting in e.callIds || okCall in e.callIds) { if (waiting in e.callIds) { waiting = null; held = null }; revoke("call cancelled"); stopSend("call cancelled"); if (okCall in e.callIds) okCall = null }
             else -> Unit
         }
     }
@@ -209,12 +215,16 @@ class VoiceDesk(
      */
     private fun answered(e: VoiceEvent.Heard): Boolean {
         val r = read
-        if (r != null && isVoiceOk(e.text)) {
+        // Only a whole ok with nothing else of the owner's under way: the late final of an "ok" while they already say more is not one.
+        if (r != null && isVoiceOk(e.text) && !talking && open.none { it != e.itemId }) {
             take(e.itemId, e.text); read = null; reading = null
-            held = null // a hand-over waiting for these words is about this ok: it gets the outcome, never "nothing understood"
+            // A hand-over waiting for these words is about this ok: it gets the outcome, never "nothing understood".
+            if (held != null && held == waiting) okCall = waiting
+            held = null
             undoing = r.first; onStep("ok: sends in ${VOICE_UNDO_MS / 1000} s")
-            val job = scope.launch { delay(VOICE_UNDO_MS); work.trySend { if (undoing === r.first && !closed) { undoing = null; send(r.first) } } }
-            undoJob = job
+            undoJob = scope.launch { delay(VOICE_UNDO_MS); work.trySend {
+                if (undoing === r.first && !closed) { if (talking || open.isNotEmpty()) revoke("owner speaking") else { undoing = null; send(r.first) } }
+            } }
             return true
         }
         if (stopped && isVoiceStop(e.text)) {
@@ -223,10 +233,15 @@ class VoiceDesk(
             if (call != null && held == call) { held = null; waiting = null; reply(call, VOICE_STOPPED) } else untold = VOICE_STOPPED
             return true
         }
+        // Any other words of the owner stop a countdown or a send not yet claimed, and go on to the Agent as usual (Codex review P1).
+        revoke("owner said more"); stopSend("owner said more")
         if (r != null || reading != null) { read = null; reading = null }
         stopped = false
         return false
     }
+
+    /** A send not yet claimed ends unsent. True when it did; false when there was none or it is already going out. */
+    private fun stopSend(why: String): Boolean = (sending && gate.compareAndSet(OPEN, STOPPED)).also { if (it) onStep("send stopped: $why") }
 
     /** A countdown in progress ends unsent. Returns what it was. */
     private fun revoke(why: String): Readback? {
@@ -244,18 +259,23 @@ class VoiceDesk(
     /** Runs off the desk's own queue: a slow send never holds up what the owner says meanwhile. Its outcome comes back through it. */
     private fun send(r: Readback) {
         val s = sends ?: return
-        sending = true; onStep("sending")
+        sending = true; gate.set(OPEN); onStep("sending")
         scope.launch {
-            val line = try { s.send(r) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { onStep("send threw ${e.javaClass.simpleName}"); UNSURE }
+            // The claim: from here on nothing stops it. Taken only if nothing stopped it in the meantime.
+            val line = try { s.send(r) { gate.compareAndSet(OPEN, CLAIMED) } } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { onStep("send threw ${e.javaClass.simpleName}"); UNSURE }
             work.trySend {
                 sending = false; onStep("send done")
-                val call = waiting
-                if (call != null && held == null) { waiting = null; reply(call, line) } else untold = line
+                val call = okCall; okCall = null
+                // Stopped before the claim: the stop itself is answered (or the next words are); nothing to add.
+                if (gate.get() != STOPPED) { if (call != null && waiting == call) { waiting = null; reply(call, line) } else untold = line }
+                else if (call != null && waiting == call && untold != null) { waiting = null; reply(call, untold!!); untold = null } // only "Stopped", no second readback
+                look() // a newer request that settled meanwhile is answered now
             }
         }
     }
 
     companion object {
+        private const val OPEN = 0; private const val CLAIMED = 1; private const val STOPPED = 2
         /** A send that threw may still have gone out: never "not sent". */
         const val UNSURE = "I can't tell whether it went. Check the phone before sending it again."
         const val MERGED = "Taken together with the newer request; say nothing about it."

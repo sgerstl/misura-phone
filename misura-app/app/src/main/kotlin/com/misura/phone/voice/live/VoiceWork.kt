@@ -27,7 +27,9 @@ internal class VoiceWork(private val scope: CoroutineScope, private val agent: (
      * ponytail: no "new conversation" command; add one if a carried-on session ever gets in the way. A click while the first hand-over is
      * still opening its session (seconds) starts a new one; hand the pending start over here if that ever shows up (Codex P2, accepted).
      */
-    fun open(reply: (String, String) -> Unit, onStep: (String) -> Unit = {}): VoiceDesk {
+    fun open(reply: (String, String) -> Unit, onStep: (String) -> Unit = {},
+        /** The provider marks the owner's words final only when they are: OpenAI does; Gemini closes them at its own turn ends, so off. */
+        spokenOk: Boolean = true): VoiceDesk {
         val prev = desk; prev?.close()
         // The last conversation was active until its last hand-over, answer or line said on either side: a brainstorm with no hand-over
         // (no session yet) is a conversation too (Codex P2).
@@ -42,7 +44,7 @@ internal class VoiceWork(private val scope: CoroutineScope, private val agent: (
             { id, text, context -> agent().followUp(id, text, deny = DENIED, voice = true, context = context) }, load,
             { com.misura.core.agent.ownerUtterances(turns(it)).lastOrNull() }, reply, onStep = { lastAt = now(); onStep(it) }, resume = resume,
             handedOver = if (resume != null) prev.ownWords else emptyList(), transcript = transcript,
-            waitingForApproval = { agent().awaitingApproval(it) }, sends = sends()).also { desk = it }
+            waitingForApproval = { agent().awaitingApproval(it) }, sends = if (spokenOk) sends() else null).also { desk = it }
     }
 
     /** The Agent's onSettled with the voice joined to it. A throw on one side never keeps the other from hearing. */
