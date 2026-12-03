@@ -40,7 +40,8 @@ private val appMarks = object : LruCache<String, AppMark>(2 * 1024 * 1024) {
 
 /**
  * The real app's own one-colour mark (the themed-icon layer apps ship for Android 13+), drawn like a line icon.
- * Null when the app isn't installed or ships no such layer: callers fall back to [LineIcon] (his call, 12 Nov).
+ * Without that layer, the foreground's shape when it is a small mark ([markOf]). Null when the app isn't installed or has neither:
+ * callers fall back to [LineIcon] (his call, 12 Nov).
  */
 @Composable
 fun rememberAppMark(pkg: String, size: Dp = 16.u): ImageBitmap? {
@@ -74,11 +75,20 @@ internal fun markOf(icon: AdaptiveIconDrawable, layer: Int, px: Int): ImageBitma
         source.mutate().apply { setBounds(0, 0, layer, layer) }.draw(android.graphics.Canvas(full))
         val cut = layer / 6
         if (icon.monochrome == null) {
-            val side = layer - 2 * cut
-            val alpha = IntArray(side * side).also { full.getPixels(it, 0, side, cut, cut, side, side) }
-            val cover = alpha.count { (it ushr 24) >= 128 }.toFloat() / alpha.size
-            // ponytail: one coverage cut-off; a mark drawn as a filled badge with inner detail still reads as a blob. Add a shape test if one shows up.
+            // One rule for measuring and drawing: a pixel is the mark (opaque) or not (clear). Soft shadows and glows would otherwise be counted
+            // out but drawn in, a grey patch once tinted (Codex P2). Edges stay smooth: the 108 dp mask is scaled down to 16-20 dp with filtering.
+            val all = IntArray(layer * layer).also { full.getPixels(it, 0, layer, 0, 0, layer, layer) }
+            var hit = 0
+            for (y in 0 until layer) for (x in 0 until layer) {
+                val i = y * layer + x
+                val on = (all[i] ushr 24) >= SOLID
+                all[i] = if (on) -1 else 0
+                if (on && x in cut until layer - cut && y in cut until layer - cut) hit++
+            }
+            val cover = hit.toFloat() / ((layer - 2 * cut) * (layer - 2 * cut))
+            // ponytail: occupancy only; a filled badge with inner detail still reads as a blob. Add a shape test if one shows up.
             if (cover < MIN_COVER || cover > MAX_COVER) return null
+            full.setPixels(all, 0, layer, 0, 0, layer, layer)
         }
         return Bitmap.createBitmap(px, px, Bitmap.Config.ARGB_8888).also { b ->
             android.graphics.Canvas(b).drawBitmap(full, android.graphics.Rect(cut, cut, layer - cut, layer - cut),
@@ -89,6 +99,7 @@ internal fun markOf(icon: AdaptiveIconDrawable, layer: Int, px: Int): ImageBitma
 
 private const val MAX_COVER = 0.6f
 private const val MIN_COVER = 0.02f // an empty or near-empty foreground is no mark
+private const val SOLID = 128 // alpha from which a foreground pixel is part of the mark
 
 /** Thin single-colour line icons for apps in steps (design-system §3): 16 at mockup scale, 1.4 stroke, text-2. */
 enum class Icon { Pin, Star, Bowl, Chat, Search, Note }

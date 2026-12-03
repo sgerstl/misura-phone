@@ -213,7 +213,9 @@ class ScreenPiecesTest {
 
     @Test fun appMarkComesFromTheInstalledAppOrIsNull() {
         val ctx = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext
-        (appMark(ctx, "com.google.android.apps.maps", 48) != null) shouldBe true // Maps ships a themed-icon layer
+        // Maps ships a themed-icon layer: the mark comes from it, not from the foreground fallback.
+        ((ctx.packageManager.getApplicationIcon("com.google.android.apps.maps") as android.graphics.drawable.AdaptiveIconDrawable).monochrome != null) shouldBe true
+        (appMark(ctx, "com.google.android.apps.maps", 48) != null) shouldBe true
         // The fixture ships no themed-icon layer, only a small white circle on a background (like Urban Sports Club): its shape is the mark.
         val fallback = appMark(ctx, "com.misura.testapp", 48)!!.asAndroidBitmap()
         (fallback.getPixel(24, 24) ushr 24) shouldBe 255 // the circle's middle
@@ -227,6 +229,16 @@ class ScreenPiecesTest {
         markOf(full, 324, 48) shouldBe null
         val empty = android.graphics.drawable.AdaptiveIconDrawable(android.graphics.drawable.ColorDrawable(0xFF0000FF.toInt()), android.graphics.drawable.ColorDrawable(0))
         markOf(empty, 324, 48) shouldBe null
+    }
+
+    @Test fun aSoftShadowAroundTheMarkIsNotDrawn() {
+        // A small opaque circle over a broad translucent shadow: tinted, the shadow would be a grey patch. Only the circle is the mark.
+        val circle = android.graphics.drawable.ShapeDrawable(android.graphics.drawable.shapes.OvalShape()).apply { paint.color = 0xFFFFFFFF.toInt() }
+        val shadow = android.graphics.drawable.ColorDrawable(0x40000000)
+        val fg = android.graphics.drawable.LayerDrawable(arrayOf(shadow, circle)).apply { setLayerInset(1, 130, 130, 130, 130) } // circle 64 px wide of 324
+        val mark = markOf(android.graphics.drawable.AdaptiveIconDrawable(android.graphics.drawable.ColorDrawable(0xFF0000FF.toInt()), fg), 324, 48)!!.asAndroidBitmap()
+        (mark.getPixel(24, 24) ushr 24) shouldBe 255 // the circle
+        (mark.getPixel(3, 3) ushr 24) shouldBe 0 // the shadow is gone
     }
 
     @Test fun carouselCardsAreTheSameHeightWhateverTheirContent() {
