@@ -467,6 +467,7 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
     val atmosphere = atmosphereOf(plainHome, earlier || notesOn, requestKeyboard, listening, homeHasLines, open?.takeIf { it.s.id == openId }, nav, openId != null)
     // Last touch anywhere on Home (seen first, never consumed): the texture moves for a while after it, then rests.
     val touchedAt = remember { androidx.compose.runtime.mutableLongStateOf(0L) }
+    androidx.compose.runtime.CompositionLocalProvider(com.misura.phone.screen.LocalTouchedAt provides { touchedAt.longValue }) {
     MisuraSurface {
         Box(Modifier.fillMaxSize().semantics { this[HomeAtmosphereKind] = atmosphere }.pointerInput(Unit) {
             awaitPointerEventScope { while (true) { awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial); touchedAt.longValue = android.os.SystemClock.uptimeMillis() } }
@@ -726,6 +727,7 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
                 }
             }
         }
+    }
     }
 }
 }

@@ -1,5 +1,7 @@
 package com.misura.phone.screen
 
+import kotlinx.coroutines.flow.first
+
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableStateOf
@@ -180,9 +182,17 @@ private const val QUIET_BARS = 0.22f
 fun YourGo(modifier: Modifier = Modifier, size: androidx.compose.ui.unit.Dp = 14.u) {
     // Steps at the Home texture's 15 fps, not every display frame (3 Dec: at ~90 fps this ring alone added ~30% CPU on an idle Home).
     var beat by remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
+    // Rests with Home's texture: REST_AFTER_MS after the last touch it ends its beat and stays a plain ring until the next touch
+    // (owner, 3 Dec: an idle Home redraws nothing; any beat redrew the whole screen ~12 times a second).
+    val touchedAt = LocalTouchedAt.current
     androidx.compose.runtime.LaunchedEffect(Unit) {
         var start = -1L
         while (true) {
+            if (android.os.SystemClock.uptimeMillis() - touchedAt() > REST_AFTER_MS && beat > .97f) {
+                val seen = touchedAt()
+                androidx.compose.runtime.snapshotFlow { touchedAt() }.first { it != seen }
+                start = -1L
+            }
             androidx.compose.animation.core.withInfiniteAnimationFrameMillis { now -> if (start < 0) start = now; beat = M.ease.transform(((now - start) % 2000) / 2000f) }
             kotlinx.coroutines.delay(TEXTURE_FRAME_MS)
         }
@@ -279,3 +289,6 @@ fun AnswerText(line: String, modifier: Modifier = Modifier, cited: Say.Answer? =
     }
     sheet?.let { SourceDetails(it, sources, onPick = { s -> sheet = SourceSheet.One(s) }, onClose = { sheet = null }) }
 }
+
+/** When Home was last touched (uptime ms); outside Home it is always "now", so nothing there rests. */
+val LocalTouchedAt = androidx.compose.runtime.staticCompositionLocalOf<() -> Long> { { android.os.SystemClock.uptimeMillis() } }
