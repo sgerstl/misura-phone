@@ -262,7 +262,8 @@ class HomeRefreshTest {
     }
 
     @Test fun aRowExpiresOnTheClockWithoutAWriteOrARead() {
-        // A failed lookup stays on Home for an hour after it last moved; this one turns an hour old two seconds from now.
+        // A failed lookup stays on Home for an hour after it last moved; this one turns an hour old two seconds from now. Plain Home's
+        // clock changes on the minute (3 Dec), so it goes at the next minute at the latest.
         runBlocking {
             room.append("f", userTurn("Find the receipt"))
             room.save(Session("f", SessionStatus.FAILED, 1, now() - 3_600_000L + 2_000, say = Say.Problem("Could not find it.")))
@@ -271,7 +272,7 @@ class HomeRefreshTest {
         waitShown("Find the receipt")
         idle(500)
         val reads = store.homeReads.get()
-        rule.waitUntil(10_000) { idle(250); !shown("Find the receipt") }
+        rule.waitUntil(75_000) { idle(250); !shown("Find the receipt") }
         assertEquals("expiry comes from the clock, not from reading again", reads, store.homeReads.get())
     }
 

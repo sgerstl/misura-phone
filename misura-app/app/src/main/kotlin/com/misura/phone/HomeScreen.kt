@@ -342,7 +342,14 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
                     .collect { wake.trySend(if (first) "resume" else if (changes == null) "timer" else "room"); first = false }
             }
             // The clock: once a second, no store reads; it stands still while the sheet moves (its recomposition would land mid-drag).
-            launch { while (true) { delay(1_000); if (!sheet.moving) now = System.currentTimeMillis() } }
+            // Plain Home shows minutes only: there it changes only when the minute does (3 Dec: a change each second redrew an otherwise
+            // resting Home). An open task, Notes or Earlier still gets every second; checking costs nothing when nothing changes.
+            launch { while (true) {
+                delay(1_000)
+                while (sheet.moving) delay(100)
+                val t = System.currentTimeMillis()
+                if (id != null || notesOpen() || earlier || t / 60_000 != now / 60_000) now = t
+            } }
             // Whether a send is still being checked lives in the controller, not the store: a cheap look at it, no store reads.
             if (id != null) launch {
                 while (true) {
