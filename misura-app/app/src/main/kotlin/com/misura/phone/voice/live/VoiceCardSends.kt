@@ -35,12 +35,14 @@ internal class VoiceCardSends(private val agent: () -> Agent, private val contro
         // first go alone (Codex audit P2). Checked again after the session's queue (a tap or a new request on Home may come first), then
         // the claim; the controller checks each digest again under its task lock.
         suspend fun same() = load(r.sessionId)?.let { readback(it) } == r
-        if (!same()) return VOICE_CHANGED
+        // What each message is now: one not approved by this send may have gone out from the phone meanwhile (Codex review P1).
+        suspend fun asNow(went: List<Task?>?) = sentLine(r.items.mapIndexed { n, i -> i.name to (went?.getOrNull(n)?.state ?: task(i.taskId)?.state?.takeIf { it != TaskState.NEEDS_APPROVAL }) })
+        if (!same()) return asNow(null).takeIf { r.items.any { task(it.taskId)?.state.let { s -> s != null && s != TaskState.NEEDS_APPROVAL } } } ?: VOICE_CHANGED
         var stopped = false
+        // Checked once more on the session's queue, and claimed there, in one piece with the approvals.
         val went = sendApproved(agent(), controller(), r.sessionId, r.cardTaskId, r.items.map { it.taskId to it.digest }, ApprovalSource.VOICE) {
             same() && (claim() || false.also { stopped = true })
-        } ?: return if (stopped) VOICE_STOPPED else VOICE_CHANGED
-        // Not approved by this send: what the message is now, not "changed". It may have gone out from the phone meanwhile (Codex review P1).
-        return sentLine(r.items.zip(went) { i, t -> i.name to (t?.state ?: task(i.taskId)?.state?.takeIf { it != TaskState.NEEDS_APPROVAL }) })
+        } ?: return if (stopped) VOICE_STOPPED else asNow(null).takeIf { r.items.any { task(it.taskId)?.state.let { s -> s != null && s != TaskState.NEEDS_APPROVAL } } } ?: VOICE_CHANGED
+        return asNow(went)
     }
 }

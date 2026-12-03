@@ -11,8 +11,9 @@ import com.misura.core.task.Task
  */
 suspend fun sendApproved(agent: Agent, controller: Controller, sessionId: String, cardTaskId: String, seen: List<Pair<String, String>>,
     source: ApprovalSource = ApprovalSource.BUTTON, before: suspend () -> Boolean = { true }): List<Task?>? {
-    agent.resumeDraft(sessionId, cardTaskId).await()
-    // [before]: last check after waiting for the session's queue, right before the first message is approved. False = nothing goes out.
-    if (!before()) return null
-    return seen.map { (id, digest) -> controller.approve(id, digest, source)?.let { controller.execute(id) } }
+    // [before], the card brought back and every approval run on the session's queue in one piece: a correction typed on Home meanwhile
+    // comes before the check (and fails it) or after the approvals (Codex re-check). False = nothing goes out.
+    val approved = agent.resumeDraftThen(sessionId, cardTaskId, before) { seen.map { (id, digest) -> controller.approve(id, digest, source) != null } }.await()
+        ?: return null
+    return seen.mapIndexed { i, (id, _) -> if (approved[i]) controller.execute(id) else null }
 }

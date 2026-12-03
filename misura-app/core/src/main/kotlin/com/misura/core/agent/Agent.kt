@@ -288,10 +288,22 @@ class Agent(
     }
 
     /** A fresh go on a reopened draft lets its list carry on; opening it alone never does. */
-    fun resumeDraft(sessionId: String, taskId: String): Deferred<Unit> = enqueue(sessionId) {
-        val s = store.load(sessionId) ?: return@enqueue
+    fun resumeDraft(sessionId: String, taskId: String): Deferred<Unit> = enqueue(sessionId) { resume(sessionId, taskId) }
+
+    private suspend fun resume(sessionId: String, taskId: String) {
+        val s = store.load(sessionId) ?: return
         if ((s.say as? Say.Approve)?.taskId == taskId && (s.dismissedAt != null || s.status == SessionStatus.FAILED))
             store.save(s.copy(dismissedAt = null, status = if (s.status == SessionStatus.FAILED) SessionStatus.IDLE else s.status))
+    }
+
+    /**
+     * On the session's queue, in one piece: [before] (a last check of what the owner saw or heard), the card brought back, then [approve].
+     * Nothing else of the session (a typed correction, another card action) runs between the check and the approvals. Null = [before] said no.
+     */
+    fun <T> resumeDraftThen(sessionId: String, taskId: String, before: suspend () -> Boolean, approve: suspend () -> T): Deferred<T?> = enqueue(sessionId) {
+        if (!before()) return@enqueue null
+        resume(sessionId, taskId)
+        approve()
     }
 
     /** Read controller state without joining the session queue: a status card alone is not a waiting approval. */

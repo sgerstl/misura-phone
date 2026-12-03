@@ -112,6 +112,22 @@ class VoiceOkTest {
         sent shouldBe emptyList()
     }
 
+    @Test fun anOkWhoseFinalComesDuringALongSecondUtteranceIsNotOne() = rig {
+        drafted(); readOut()
+        desk.on(VoiceEvent.SpeechStarted); desk.on(VoiceEvent.SpeechStopped); desk.on(VoiceEvent.SpeechStarted) // the ok, then talking on
+        scope.advanceTimeBy(31_000); step() // the 30 s cap clears "talking"; the second utterance has not stopped
+        heard("send it", "ok"); call("b"); step()
+        scope.advanceTimeBy(20_000); step()
+        sent shouldBe emptyList()
+    }
+
+    @Test fun closingAfterTheCountdownButBeforeTheClaimSendsNothing() = rig {
+        slow = CompletableDeferred()
+        drafted(); readOut(); ok(); scope.advanceTimeBy(10_100); step()
+        desk.close(); slow!!.complete(Unit); scope.advanceTimeBy(5_000); step()
+        sent shouldBe emptyList()
+    }
+
     @Test fun laterWordsWithoutANewStartStillStopTheCountdown() = rig {
         drafted(); readOut(); ok(); scope.advanceTimeBy(3_000)
         heard("and tell her hi", "late"); call("c"); step()
