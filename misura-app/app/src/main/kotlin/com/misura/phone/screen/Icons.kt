@@ -75,14 +75,14 @@ internal fun markOf(icon: AdaptiveIconDrawable, layer: Int, px: Int): ImageBitma
         source.mutate().apply { setBounds(0, 0, layer, layer) }.draw(android.graphics.Canvas(full))
         val cut = layer / 6
         if (icon.monochrome == null) {
-            // One rule for measuring and drawing: a pixel is the mark (opaque) or not (clear). Soft shadows and glows would otherwise be counted
-            // out but drawn in, a grey patch once tinted (Codex P2). Edges stay smooth: the 108 dp mask is scaled down to 16-20 dp with filtering.
+            // One rule for measuring and drawing: a pixel from alpha SOLID up is the mark and keeps its own alpha (the logo's smooth edge), below
+            // it is clear. Soft shadows and glows would otherwise be counted out but drawn in, a grey patch once tinted (Codex P2).
             val all = IntArray(layer * layer).also { full.getPixels(it, 0, layer, 0, 0, layer, layer) }
             var hit = 0
             for (y in 0 until layer) for (x in 0 until layer) {
                 val i = y * layer + x
-                val on = (all[i] ushr 24) >= SOLID
-                all[i] = if (on) -1 else 0
+                val a = all[i] ushr 24; val on = a >= SOLID
+                all[i] = if (on) (a shl 24) or 0xFFFFFF else 0
                 if (on && x in cut until layer - cut && y in cut until layer - cut) hit++
             }
             val cover = hit.toFloat() / ((layer - 2 * cut) * (layer - 2 * cut))
