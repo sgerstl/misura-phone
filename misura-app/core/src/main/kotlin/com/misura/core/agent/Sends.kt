@@ -62,6 +62,8 @@ const val DRAFT_MESSAGE = "draft_message"
 const val DISCARD_DRAFT = "discard_draft"
 /** What every decline of a message card ends on: Don't, a swipe, a spoken no, discard_draft (owner, 3 Dec). */
 const val LEFT_IT = "Left it."
+/** A tool result key: the card stays, this line goes beside it, and the turn ends (a decline that could not retire every message). */
+const val KEEPS_CARD = "keepsCard"
 /** The app hand's tool name (registered by the phone app); a card tap runs it directly. */
 const val USE_APP = "use_app"
 

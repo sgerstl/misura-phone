@@ -131,7 +131,6 @@ class VoiceDesk(
     private val manualItems = HashSet<String>()
     /** Every owner item id seen so far. */
     private val owners = HashSet<String>()
-    private var unacked = 0
     /** Digests the one re-ask left unclear: not read back again in this conversation until they change. */
     private val spent = HashSet<String>()
     /** Which session state the last answer beside a waiting card was said from (id, revision): each turn's answer is said, even the same words twice. */
@@ -141,7 +140,7 @@ class VoiceDesk(
         if (o.phase != Phase.OFFERED || o.said == null || o.said !in o.played) return
         // Talking over the end: no clean exchange (the readback comes again next time).
         if (talking) return void(o)
-        o.phase = Phase.CLEARING; unacked++; speaker.clearInput(); onStep("readback heard to its end: clearing")
+        o.phase = Phase.CLEARING; speaker.clearInput(); onStep("readback heard to its end: clearing")
         scope.launch { delay(CLEAR_MS); work.trySend { if (offer === o && o.phase == Phase.CLEARING) { onStep("no clear ack"); void(o) } } }
     }
 
@@ -255,8 +254,9 @@ class VoiceDesk(
             is VoiceEvent.PlayedOut -> offer?.takeIf { it.phase == Phase.OFFERED }?.let { it.played += e.itemId; arm(it) }
             // A refused response: nothing in flight can be trusted to have been said or asked; Undo is called off, nothing sent.
             is VoiceEvent.Refused -> offer?.takeIf { it.phase < Phase.RESOLVING }?.let { onStep("response refused"); void(it) }
-            is VoiceEvent.Cleared -> { unacked = (unacked - 1).coerceAtLeast(0)
-                offer?.takeIf { it.phase == Phase.CLEARING && unacked == 0 }?.let { it.before = owners.toSet(); it.phase = Phase.ARMED; onStep("armed") } }
+            // The link reports only the ack of the last clear it sent (it coalesces overlapping cuts).
+            is VoiceEvent.Cleared -> {
+                offer?.takeIf { it.phase == Phase.CLEARING }?.let { it.before = owners.toSet(); it.phase = Phase.ARMED; onStep("armed") } }
             is VoiceEvent.Cancelled -> if (waiting in e.callIds) { waiting = null; held = null }
             else -> Unit
         }

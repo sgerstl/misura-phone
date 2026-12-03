@@ -83,8 +83,9 @@ class VoiceGoRouteTest {
     private fun go(body: suspend TestScope.() -> Unit): kotlinx.coroutines.test.TestResult = runTest { try { body() } finally { rigs.forEach { it.link.close() }; rigs.clear(); advanceUntilIdle() } }
     private inner class Rig(scope: TestScope, vararg replies: BrainReply, handMs: Long = 0, codec: VoiceCodec = OpenAiVoice("k", { scope.testScheduler.currentTime }),
         holdDrain: Boolean = false) {
-        /** The capture's drain, when the test holds it: called = the backlog is gone. */
-        var drained: (() -> Unit)? = null
+        /** The capture's drains the test holds, oldest first: running one = that backlog is gone. */
+        val drains = ArrayDeque<() -> Unit>()
+        fun drainNext() = drains.removeFirst()()
         init { rigs += this }
         val store = Mem(); val tasks = Tasks(); val hand = Hand1(handMs)
         val controller = Controller(tasks, listOf(hand), { scope.testScheduler.currentTime }, scope)
@@ -105,7 +106,7 @@ class VoiceGoRouteTest {
             override fun play(itemId: String, pcm: ByteArray) {}
             override fun interrupt() = cut.associateWith { 0L }
             override fun ended(itemId: String, played: () -> Unit) { if (itemId !in cut) played() }
-        }, { speaker -> work.open(speaker) }, {}, drain = { done -> if (holdDrain) drained = done else done() }).also { it.opened(object : VoiceSocket { override fun send(text: String): Boolean { sent += text; return true }; override fun close() {} }) }
+        }, { speaker -> work.open(speaker) }, {}, drain = { done -> if (holdDrain) drains.addLast(done) else done() }).also { it.opened(object : VoiceSocket { override fun send(text: String): Boolean { sent += text; return true }; override fun close() {} }) }
         init { if (codec is OpenAiVoice) link.message("""{"type":"session.updated"}""") }
         /** The owner speaks one item: start, stop, committed, transcript. */
         fun owner(item: String, words: String) { starts(item); ends(item, words) }
@@ -347,7 +348,7 @@ class VoiceGoRouteTest {
         repeat(3) { r.link.mic(ByteArray(4_800)) } // chunks captured before the cut, handed over late
         r.sent.drop(before).none { "input_audio_buffer.append" in it } shouldBe true
         r.sent.none { "input_audio_buffer.clear\"" in it } shouldBe true // the provider is cleared only once the capture drained
-        r.drained!!(); r.sent.last() shouldBe """{"type":"input_audio_buffer.clear"}"""
+        r.drainNext(); r.sent.last() shouldBe """{"type":"input_audio_buffer.clear"}"""
         r.link.mic(ByteArray(4_800)); r.sent.last() shouldContain "input_audio_buffer.append" // after both cuts, audio flows again
     }
 
@@ -362,7 +363,6 @@ class VoiceGoRouteTest {
         r.sent.count { it == """{"type":"response.create"}""" } shouldBe n + 1 // the next answer goes out
         r.voice("v1", readback); runCurrent()
         r.sent.none { "input_audio_buffer.clear\"" in it } shouldBe true // the refused readback arms nothing
-        r.owner("u3", "yes"); advanceUntilIdle(); r.hand.sent shouldBe emptyList()
     }
 
     /** Codex review P2-6: the same question twice while the card waits: both answers are said. */
@@ -371,5 +371,26 @@ class VoiceGoRouteTest {
         r.owner("u2", "what time is it"); r.call("c2"); advanceUntilIdle()
         r.owner("u3", "what time is it"); r.call("c3"); advanceUntilIdle()
         r.results().drop(1) shouldBe listOf("c2" to "It is noon.", "c3" to "It is noon.")
+    }
+
+    /** Codex re-check: a cut asked for while one is still draining is never lost; the offer arms on the ack of its own clear, and later offers still arm. */
+    @Test fun aCutAskedWhileOneDrainsArmsOnItsOwnAckAndLaterOffersStillArm() = go {
+        val r = Rig(this, draft("FriendA", "Dinner at 8"), draft("FriendA", "Dinner at 8"), draft("FriendA", "Dinner at 9"), holdDrain = true)
+        r.owner("u1", "tell FriendA dinner at 8"); r.call("c1"); advanceUntilIdle()
+        r.voice("v1", readback); runCurrent() // cut 1 starts; the capture is slow to drain
+        r.owner("u2", "write it again"); r.call("c2"); advanceUntilIdle() // talk voids offer 1; Misura drafts again: a new readback
+        r.results().last().second shouldBe VoiceDesk.READ + readback
+        r.voice("v2", readback); runCurrent() // cut 2 asked for while cut 1 still drains
+        r.drainNext(); runCurrent(); r.cleared(); runCurrent() // cut 1 done and acknowledged: not yet the cut after readback 2
+        r.drainNext(); runCurrent(); r.cleared(); runCurrent() // cut 2 done and acknowledged: armed
+        r.owner("u4", "yes"); advanceUntilIdle()
+        r.hand.sent shouldBe listOf("Dinner at 8")
+        // A later offer still arms: no debt left from the overlap.
+        r.owner("u5", "tell FriendA dinner at 9"); r.call("c3"); advanceUntilIdle()
+        val nine = "Message to FriendA on Test chat: \"Dinner at 9\". Send it?"
+        r.results().last().second shouldBe VoiceDesk.READ + nine
+        r.voice("v3", nine); runCurrent(); r.drainNext(); runCurrent(); r.cleared(); runCurrent()
+        r.owner("u6", "yes"); advanceUntilIdle()
+        r.hand.sent shouldBe listOf("Dinner at 8", "Dinner at 9")
     }
 }

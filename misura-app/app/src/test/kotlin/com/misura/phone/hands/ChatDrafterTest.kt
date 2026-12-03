@@ -415,7 +415,8 @@ class ChatDrafterTest {
         val grouped = BrainReply.Calls(buildJsonObject { put("role", "model"); putJsonArray("parts") {
             group.forEach { c -> addJsonObject { putJsonObject("functionCall") { put("name", c.name); put("args", c.args) } } }
         } }, group)
-        val r = Route(this, grouped, discard(), answer("Fixture answer."))
+        // After the tool the model would say something of its own: it must not get the chance to hide the card (Codex re-check #4).
+        val r = Route(this, grouped, discard(), BrainReply.Text(buildJsonObject { put("role", "model"); putJsonArray("parts") { addJsonObject { put("text", "Fixture text.") } } }, "Fixture text."))
         val id = r.agent.start("message both recipients", TurnOrigin.OWNER); advanceUntilIdle()
         val card = r.sessions.load(id)!!.say as Say.Approve
         r.tasks.save(r.tasks.load(card.taskId)!!.copy(state = TaskState.DONE)) // the first already went out
@@ -425,8 +426,11 @@ class ChatDrafterTest {
         val result = r.sessions.turns(id).flatMap { it.content["parts"]!!.jsonArray }.mapNotNull {
             it.jsonObject["functionResponse"]?.jsonObject?.takeIf { f -> f["name"]?.jsonPrimitive?.content == "discard_draft" } }.single()["response"]!!.jsonObject
         result.containsKey("ok") shouldBe false
-        result["outcome"]!!.jsonPrimitive.content.contains("Sent to Recipient.") shouldBe true
-        (r.sessions.load(id)!!.say == Say.Answer(LEFT_IT)) shouldBe false
+        val after = r.sessions.load(id)!!
+        after.say shouldBe card // the card stays, showing what really happened
+        after.approvalAnswer!!.line.contains("Sent to Recipient.") shouldBe true
+        after.approvalAnswer!!.line.contains(LEFT_IT) shouldBe false
+        after.status shouldBe SessionStatus.IDLE
     }
 
     /** Codex review P1-4, Home/voice route: Don't on a group with one member gone out retires the waiting one and keeps the card. */
