@@ -12,8 +12,8 @@ interface Drafter {
     /** An explicit destination must never silently fall back to another app. */
     suspend fun draft(to: String, text: String, app: String?): Draft =
         if (app == null) draft(to, text) else Draft.NoChat(to, emptyList())
-    /** The draft on the card was replaced: retire it if nobody tapped it yet. */
-    suspend fun discard(taskId: String)
+    /** The draft on the card was replaced or declined: retire it if nobody tapped it yet. The task as it ended up (null = unknown): a Send that already claimed it wins. */
+    suspend fun discard(taskId: String): Task?
     /** The controller still awaits a tap on this exact task. Metadata comes from its saved payload, never the model. */
     suspend fun pending(taskId: String): Draft.Ready? = null
     /** One saved group, including sent members for partial-send accounting; empty when no member needs attention. */
@@ -21,7 +21,8 @@ interface Drafter {
 }
 
 sealed interface Draft {
-    data class Ready(val taskId: String, val name: String, val app: String, val pkg: String? = null) : Draft
+    /** [digest] = the saved payload's, when read from the task: what a decline must still match. */
+    data class Ready(val taskId: String, val name: String, val app: String, val pkg: String? = null, val digest: String? = null) : Draft
     /**
      * No usable chat for [to]; [known] are reachable chats, newest first; [apps] are learned (label, package) pairs; [reached] = apps
      * where earlier confirmed sends to [to] went (label, package, how often), most first (foundation step 4: a hint, not an identity).
@@ -34,7 +35,7 @@ sealed interface Draft {
 fun Task.pendingDraft(): Draft.Ready? {
     if (state != TaskState.NEEDS_APPROVAL || kind != "message") return null
     val p = payload ?: return null
-    return Draft.Ready(id, p["name"] ?: return null, p["app"] ?: return null, p["pkg"])
+    return Draft.Ready(id, p["name"] ?: return null, p["app"] ?: return null, p["pkg"], p.digest())
 }
 
 /** Latest draft-producing turn only. New steps also distinguish successive groups within a list's single turn. */
@@ -59,6 +60,8 @@ suspend fun Session.pendingDraft(load: suspend (List<String>) -> List<Draft.Read
 
 const val DRAFT_MESSAGE = "draft_message"
 const val DISCARD_DRAFT = "discard_draft"
+/** What every decline of a message card ends on: Don't, a swipe, a spoken no, discard_draft (owner, 3 Dec). */
+const val LEFT_IT = "Left it."
 /** The app hand's tool name (registered by the phone app); a card tap runs it directly. */
 const val USE_APP = "use_app"
 

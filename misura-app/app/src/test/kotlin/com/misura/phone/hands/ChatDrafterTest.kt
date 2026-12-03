@@ -152,7 +152,7 @@ class ChatDrafterTest {
         val ready = Draft.Ready("task", "Recipient", "Other Chat", "example.chat")
         val drafter = object : Drafter {
             override suspend fun draft(to: String, text: String) = ready
-            override suspend fun discard(taskId: String) = Unit
+            override suspend fun discard(taskId: String) = null
         }
 
         drafter.draft("Recipient", "reply", null) shouldBe ready
@@ -280,7 +280,7 @@ class ChatDrafterTest {
 
     /** Agent -> registered tool -> real ChatDrafter/Controller; saved task must reject even a stale, exact-digest approval. */
     @Test fun ownersDontSendCancelsTheDraftAndClearsApprovalEverywhere() = runTest {
-        val r = Route(this, draft("Test message"), discard(), answer("Not sending it."), answer("A later answer."))
+        val r = Route(this, draft("Test message"), discard(), answer("Left it."), answer("A later answer."))
         val id = r.agent.start("message Recipient", TurnOrigin.OWNER); advanceUntilIdle()
         val card = r.sessions.load(id)!!.say as Say.Approve
         val digest = r.tasks.load(card.taskId)!!.payload!!.digest()
@@ -288,9 +288,9 @@ class ChatDrafterTest {
         r.tasks.load(card.taskId)!!.state shouldBe TaskState.CANCELLED
         r.controller.approve(card.taskId, digest) shouldBe null
         val s = r.sessions.load(id)!!
-        s.say shouldBe Say.Answer("Not sending it.")
+        s.say shouldBe Say.Answer("Left it.")
         s.approvalAnswer shouldBe null; s.approvalAside shouldBe null
-        VoiceDesk.spoken(s) shouldBe "Not sending it."
+        VoiceDesk.spoken(s) shouldBe "Left it."
         homeKind(s, TaskState.CANCELLED) shouldBe HomeKind.DONE
         r.agent.recover(); advanceUntilIdle()
         (r.sessions.load(id)!!.say is Say.Approve) shouldBe false
@@ -304,7 +304,7 @@ class ChatDrafterTest {
         val grouped = BrainReply.Calls(buildJsonObject { put("role", "model"); putJsonArray("parts") {
             group.forEach { c -> addJsonObject { putJsonObject("functionCall") { put("name", c.name); put("args", c.args) } } }
         } }, group)
-        val r = Route(this, grouped, discard(), answer("Not sending it."))
+        val r = Route(this, grouped, discard(), answer("Left it."))
         val id = r.agent.start("message both recipients", TurnOrigin.OWNER); advanceUntilIdle()
         val card = r.sessions.load(id)!!.say as Say.Approve
         card.all.size shouldBe 2
@@ -318,12 +318,12 @@ class ChatDrafterTest {
             r.controller.approve(task, t.payload!!.digest()) shouldBe null
             t.history.last().to shouldBe TaskState.CANCELLED
         }
-        r.sessions.load(id)!!.say shouldBe Say.Answer("Not sending it.")
+        r.sessions.load(id)!!.say shouldBe Say.Answer("Left it.")
     }
 
     @Test fun replayedNonOwnerRequestsCannotDiscardAnExistingDraft() = runTest {
         for (origin in listOf(TurnOrigin.DEBUG, TurnOrigin.ROUTINE, TurnOrigin.SHORTCUT, TurnOrigin.APP)) {
-            val r = Route(this, draft("Test message"), discard(), answer("Not sending it."))
+            val r = Route(this, draft("Test message"), discard(), answer("Left it."))
             val id = r.agent.start("message Recipient", TurnOrigin.OWNER); advanceUntilIdle()
             val card = r.sessions.load(id)!!.say
             // A persisted non-owner turn retried through production retry must keep its origin.
@@ -342,7 +342,7 @@ class ChatDrafterTest {
     }
 
     @Test fun ownerCheckNoPreservesDraftAndIgnoresOutsideInstructions() = runTest {
-        val r = Route(this, draft("Test message"), call("read_fixture", buildJsonObject {}), discard(), answer("Not sending it."))
+        val r = Route(this, draft("Test message"), call("read_fixture", buildJsonObject {}), discard(), answer("Left it."))
         val id = r.agent.start("message Recipient", TurnOrigin.OWNER); advanceUntilIdle()
         val card = r.sessions.load(id)!!.say as Say.Approve
         r.ownerAsked = false
@@ -357,7 +357,7 @@ class ChatDrafterTest {
     }
 
     @Test fun voiceWorkDiscardsWithoutRepeatingWaitingLine() = runTest {
-        val r = Route(this, draft("Test message"), discard(), answer("Not sending it."))
+        val r = Route(this, draft("Test message"), discard(), answer("Left it."))
         val spoken = mutableListOf<String>()
         val work = VoiceWork(this, { r.agent }, r.sessions::load, r.sessions::turns, { 1000 })
         r.settled = work.joined {}
@@ -368,10 +368,45 @@ class ChatDrafterTest {
         val task = (r.sessions.load(id)!!.say as Say.Approve).taskId
         desk.on(VoiceEvent.Heard("i2", "don't send it", true)); desk.on(VoiceEvent.HandOver("c2")); advanceUntilIdle()
         r.tasks.load(task)!!.state shouldBe TaskState.CANCELLED
-        spoken shouldBe listOf(VoiceDesk.NEEDS_OK, "Not sending it.")
+        spoken shouldBe listOf(VoiceDesk.NEEDS_OK, "Left it.")
         r.sessions.turns(id).filter { it.origin == TurnOrigin.OWNER }.all { it.voice } shouldBe true
         ("discard_draft" in VoiceWork.DENIED) shouldBe false
         desk.close(); advanceUntilIdle()
+    }
+
+    /** Home's Don't / swipe / a spoken no: Agent.declineDraft -> ChatDrafter -> Controller, no model turn, the card it saw only. */
+    @Test fun declineRetiresExactlyTheCardSeenWithNoModelTurn() = runTest {
+        val r = Route(this, draft("Test message"))
+        val id = r.agent.start("message Recipient", TurnOrigin.OWNER); advanceUntilIdle()
+        val card = r.sessions.load(id)!!.say as Say.Approve
+        val seen = card.all.map { it to r.tasks.load(it)!!.payload!!.digest() }
+        r.agent.declineDraft(id, seen).await() shouldBe true
+        r.tasks.load(card.taskId)!!.state shouldBe TaskState.CANCELLED
+        r.sessions.load(id)!!.say shouldBe Say.Answer(LEFT_IT)
+    }
+
+    /** Codex audit P2-5: a decline queued behind a redraft must not retire the new card. */
+    @Test fun aStaleDeclineLeavesTheNewCardAlone() = runTest {
+        val r = Route(this, draft("Test message"), draft("Other words"))
+        val id = r.agent.start("message Recipient", TurnOrigin.OWNER); advanceUntilIdle()
+        val old = (r.sessions.load(id)!!.say as Say.Approve).let { a -> a.all.map { it to r.tasks.load(it)!!.payload!!.digest() } }
+        r.agent.followUp(id, "say other words"); advanceUntilIdle()
+        val now = r.sessions.load(id)!!.say as Say.Approve
+        r.agent.declineDraft(id, old).await() shouldBe false
+        r.tasks.load(now.taskId)!!.state shouldBe TaskState.NEEDS_APPROVAL
+        r.sessions.load(id)!!.say shouldBe now
+    }
+
+    /** Codex audit P1-4: Send claimed the message first: the decline says nothing false and the card keeps showing what happened. */
+    @Test fun aDeclineAfterSendWonLeavesTheCard() = runTest {
+        val r = Route(this, draft("Test message"))
+        val id = r.agent.start("message Recipient", TurnOrigin.OWNER); advanceUntilIdle()
+        val card = r.sessions.load(id)!!.say as Say.Approve
+        val seen = card.all.map { it to r.tasks.load(it)!!.payload!!.digest() }
+        r.tasks.save(r.tasks.load(card.taskId)!!.copy(state = TaskState.EXECUTING)) // Home's Send claimed it
+        r.agent.declineDraft(id, seen).await() shouldBe false
+        r.tasks.load(card.taskId)!!.state shouldBe TaskState.EXECUTING
+        r.sessions.load(id)!!.say shouldBe card
     }
 
     /** Production Agent -> registered draft_message -> ChatDrafter -> Controller -> serialized session -> Home classifiers. */

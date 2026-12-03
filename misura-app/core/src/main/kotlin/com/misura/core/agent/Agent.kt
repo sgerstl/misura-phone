@@ -162,25 +162,20 @@ class Agent(
     private val told: MutableSet<String> = ConcurrentHashMap.newKeySet()
     private val toolList = tools + listOfNotNull(drafter?.let { d -> object : Tool {
         override val spec = ToolSpec(DISCARD_DRAFT,
-            "When the owner declines the whole card, call this instead of answering. Discards every pending message on the current card, for all recipients; never sends. If the owner declines only one recipient or part of a group, do not call this: redraft the messages they want to keep instead. After discarding, confirm in one short line: Not sending it.", schema())
+            "When the owner declines the whole card, call this instead of answering. Discards every pending message on the current card, for all recipients; never sends. If the owner declines only one recipient or part of a group, do not call this: redraft the messages they want to keep instead. After discarding, confirm in one short line: $LEFT_IT", schema())
         override val ownerRequest = true
         override val ownerSubject = "the pending message card"
         override fun ownerAction(args: JsonObject) = "discard"
         override val handsOver = true
         override fun label(args: JsonObject) = "Discarding message draft"
         override fun summary(result: JsonObject) = doneLine(result)
-        override fun doneLine(result: JsonObject) = if (result.containsKey("ok")) "Not sending it." else null
+        override fun doneLine(result: JsonObject) = if (result.containsKey("ok")) LEFT_IT else null
         override suspend fun run(args: JsonObject): JsonObject {
             val id = kotlinx.coroutines.currentCoroutineContext()[RunningFor]?.session ?: return error("no current message card")
             val s = store.load(id) ?: return error("no current message card")
             val waiting = s.latestDraftIds().filter { d.pending(it) != null }
             if (waiting.isEmpty()) return error("no pending message draft")
-            // Once admitted, finish the whole group even if new words interrupt the turn. Controller owns task-state locks.
-            withContext(NonCancellable) {
-                waiting.forEach { d.discard(it) }
-                setSay(id, Say.Answer("Not sending it."))
-            }
-            return ok()
+            return if (decline(id, waiting)) ok() else error("not discarded: a send already started; the card shows what happened")
         }
     } })
     private val tools = toolList.associateBy { it.spec.name }
@@ -292,6 +287,27 @@ class Agent(
         val s = store.load(sessionId) ?: return@enqueue
         if ((s.say as? Say.Approve)?.taskId == taskId && (s.dismissedAt != null || s.status == SessionStatus.FAILED))
             store.save(s.copy(dismissedAt = null, status = if (s.status == SessionStatus.FAILED) SessionStatus.IDLE else s.status))
+    }
+
+    /**
+     * Don't, a swipe or a spoken no on the message card: the same decline as discard_draft, with no model turn. [expected] = the card the
+     * owner saw (each task and its digest); a card changed or no longer waiting since then is left alone (as [choose]'s revision check).
+     * True = every message on it was retired and the card says [LEFT_IT]; false = nothing done, or a Send already claimed one (the card
+     * stays and shows what happened).
+     */
+    fun declineDraft(sessionId: String, expected: List<Pair<String, String>>): Deferred<Boolean> = enqueue(sessionId) {
+        val d = drafter ?: return@enqueue false
+        val card = (store.load(sessionId)?.say as? Say.Approve)?.all ?: return@enqueue false
+        if (expected.isEmpty() || card.map { it to d.pending(it)?.digest } != expected) return@enqueue false
+        decline(sessionId, card)
+    }
+
+    /** Retires [ids]; [LEFT_IT] only when every one of them ended cancelled. Once begun it finishes, even if new words stop the turn. */
+    private suspend fun decline(id: String, ids: List<String>): Boolean = withContext(NonCancellable) {
+        val d = drafter ?: return@withContext false
+        val left = ids.map { d.discard(it) }.all { it?.state == com.misura.core.task.TaskState.CANCELLED }
+        if (left) setSay(id, Say.Answer(LEFT_IT))
+        left
     }
 
     /** Read controller state without joining the session queue: a status card alone is not a waiting approval. */

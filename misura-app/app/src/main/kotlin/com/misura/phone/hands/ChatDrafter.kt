@@ -65,7 +65,7 @@ class ChatDrafter(
         return id
     }
 
-    override suspend fun discard(taskId: String) { controller.discard(taskId) }
+    override suspend fun discard(taskId: String): Task? = controller.discard(taskId)
 
     override suspend fun pending(taskId: String): Draft.Ready? {
         return tasks.load(taskId)?.pendingDraft()

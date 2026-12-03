@@ -12,7 +12,7 @@ import org.junit.jupiter.api.Test
 class SettledTest {
     private class Drafts(val chats: Map<String, String>) : Drafter {
         var n = 0
-        override suspend fun discard(taskId: String) {}
+        override suspend fun discard(taskId: String) = null
         override suspend fun draft(to: String, text: String): Draft {
             val name = chats[to.lowercase()] ?: return Draft.NoChat(to, chats.values.toList(), emptyList())
             return Draft.Ready("task-${++n}", name, "Testchat")

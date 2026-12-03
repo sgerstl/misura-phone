@@ -21,7 +21,7 @@ import org.junit.jupiter.api.Test
 class DraftTest {
     private class FakeDrafter(val chats: Map<String, String> = mapOf("frienda" to "FriendA")) : Drafter {
         val drafts = mutableListOf<Pair<String, String>>(); val discarded = mutableListOf<String>()
-        override suspend fun discard(taskId: String) { discarded += taskId }
+        override suspend fun discard(taskId: String): com.misura.core.task.Task? { discarded += taskId; return null }
         override suspend fun draft(to: String, text: String): Draft {
             drafts += to to text
             val name = chats[to.lowercase()] ?: return Draft.NoChat(to, chats.values.toList(), listOf("Learned chat" to "chat.learned"))
@@ -35,7 +35,7 @@ class DraftTest {
     /** A drafter whose tasks all still wait; "prep-…" ones were typed in an app by use_app (foundation step 1). */
     private class Waiting(val prepared: Map<String, Draft.Ready>, val chats: Map<String, String> = mapOf("frienda" to "FriendA")) : Drafter {
         val discarded = mutableListOf<String>(); private val made = mutableMapOf<String, Draft.Ready>()
-        override suspend fun discard(taskId: String) { discarded += taskId }
+        override suspend fun discard(taskId: String): com.misura.core.task.Task? { discarded += taskId; return null }
         override suspend fun draft(to: String, text: String): Draft {
             val name = chats[to.lowercase()] ?: return Draft.NoChat(to, emptyList())
             return Draft.Ready("task-${made.size + 1}", name, "Testchat").also { made[it.taskId] = it }
@@ -90,7 +90,7 @@ class DraftTest {
                 drafted += Triple(to, text, app)
                 return Draft.Ready("bound", to, "Chat", app)
             }
-            override suspend fun discard(taskId: String) {}
+            override suspend fun discard(taskId: String) = null
         }
         var offered: ToolSpec? = null
         val reply = call(DRAFT_MESSAGE, obj("to" to JsonPrimitive("Friend"), "text" to JsonPrimitive("hi"), "app" to JsonPrimitive("chat.expected")))
@@ -116,7 +116,7 @@ class DraftTest {
                     drafted += app
                     return Draft.Ready("unexpected", to, "Chat", app)
                 }
-                override suspend fun discard(taskId: String) {}
+                override suspend fun discard(taskId: String) = null
             }
             val brain = ScriptedBrain(call(DRAFT_MESSAGE, obj("to" to JsonPrimitive("Friend"), "text" to JsonPrimitive("hi"), "app" to app)), text("Which app?"))
             val (store, agent) = agent(brain, drafter)

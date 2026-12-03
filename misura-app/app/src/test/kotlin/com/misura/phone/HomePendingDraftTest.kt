@@ -67,7 +67,7 @@ class HomePendingDraftTest {
         val attempted = java.util.concurrent.atomic.AtomicBoolean(false)
         val drafter = object : Drafter {
             override suspend fun draft(to: String, text: String): Draft = error("no drafting")
-            override suspend fun discard(taskId: String) = Unit
+            override suspend fun discard(taskId: String) = null
             override suspend fun restore(taskIds: List<String>): List<Draft.Ready> {
                 attempted.set(true); throw StorageUnavailableException()
             }
@@ -149,7 +149,7 @@ class HomePendingDraftTest {
                     val name = if (tools.singleOrNull()?.name == OWNER_ASKED_TOOL) OWNER_ASKED_TOOL else if (!discardCalled) "discard_draft" else "answer"
                     val a = buildJsonObject { when (name) {
                         OWNER_ASKED_TOOL -> put("asked", true)
-                        "answer" -> put("line", "Not sending it.")
+                        "answer" -> put("line", "Left it.")
                         else -> discardCalled = true
                     } }
                     return BrainReply.Calls(buildJsonObject { put("role", "model"); putJsonArray("parts") { addJsonObject {
@@ -231,9 +231,9 @@ class HomePendingDraftTest {
                     assertEquals(TaskState.CANCELLED, t.state)
                     assertEquals(null, tasks.approvalFor(t.id))
                     assertEquals(null, controller.approve(t.id, t.payload!!.digest()))
-                    assertEquals(Say.Answer("Not sending it."), sessions.load(task.first)!!.say)
+                    assertEquals(Say.Answer("Left it."), sessions.load(task.first)!!.say)
                     newAgent().recover()
-                    assertEquals(Say.Answer("Not sending it."), sessions.load(task.first)!!.say)
+                    assertEquals(Say.Answer("Left it."), sessions.load(task.first)!!.say)
                 }
                 assertEquals(emptyList<String>(), commits.toList())
                 return
