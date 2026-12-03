@@ -174,16 +174,27 @@ class VoiceService : Service() {
         var ws: WebSocket? = null
         try {
             log("voice $codec")
+            // For the log when the connection drops (2 Dec: one drop, cause unknown): when the last message came in and how long its handling
+            // took. Protocol pongs never reach onMessage, so these show the provider's messages, not the ping exchange.
+            val since = SystemClock.elapsedRealtime()
+            val lastIn = java.util.concurrent.atomic.AtomicLong(0); val inSince = java.util.concurrent.atomic.AtomicLong(0)
+            fun take(text: String) { val t = SystemClock.elapsedRealtime(); lastIn.set(t); inSince.set(t); try { link.message(text) } finally { inSince.set(0) } }
             ws = client.newWebSocket(request, object : WebSocketListener() {
                 override fun onOpen(w: WebSocket, r: Response) = link.opened(object : VoiceSocket {
                     // A socket that cannot keep up (1 MB queued, over 15 s of audio) is a lost connection.
                     override fun send(text: String) = w.queueSize() < 1_000_000 && w.send(text)
                     override fun close() = w.cancel()
                 })
-                override fun onMessage(w: WebSocket, text: String) = link.message(text)
-                override fun onMessage(w: WebSocket, bytes: ByteString) = link.message(bytes.utf8())
-                override fun onFailure(w: WebSocket, t: Throwable, r: Response?) = link.failed("connection failed ${r?.code ?: t.javaClass.simpleName}")
-                override fun onClosing(w: WebSocket, code: Int, reason: String) = link.failed("connection closed $code")
+                override fun onMessage(w: WebSocket, text: String) = take(text)
+                override fun onMessage(w: WebSocket, bytes: ByteString) = take(bytes.utf8())
+                override fun onFailure(w: WebSocket, t: Throwable, r: Response?) {
+                    if (!link.isClosed()) drop("failed ${t.javaClass.simpleName}: ${t.message} (cause ${t.cause?.javaClass?.simpleName}, http ${r?.code})", w, since, lastIn.get(), inSince.get(), t)
+                    link.failed("connection failed ${r?.code ?: t.javaClass.simpleName}")
+                }
+                override fun onClosing(w: WebSocket, code: Int, reason: String) {
+                    if (!link.isClosed()) drop("closed by the provider $code ${reason.take(120)}", w, since, lastIn.get(), inSince.get(), null)
+                    link.failed("connection closed $code")
+                }
             })
             val mic = AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, VOICE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, VOICE_RATE * 2).also { rec = it }
             if (mic.state != AudioRecord.STATE_INITIALIZED) return "microphone unavailable"
@@ -278,6 +289,30 @@ class VoiceService : Service() {
     }
 
     private fun log(s: String) { if (com.misura.phone.BuildConfig.DEBUG) Log.i(TAG, s) }
+
+    /**
+     * One line that tells why a live conversation lost its connection: the error's own message (OkHttp's missed pong and a 10 s write timeout
+     * throw the same exception type), audio still queued, socket age, last provider message, a message still being handled, network, screen.
+     * ponytail: diagnostics only, no behaviour change; decide ping/reconnect from the next drop (Codex audit 3 Dec).
+     */
+    private fun drop(what: String, w: WebSocket, since: Long, lastIn: Long, inSince: Long, t: Throwable?) {
+        val now = SystemClock.elapsedRealtime()
+        val net = runCatching {
+            val cm = getSystemService(android.net.ConnectivityManager::class.java)
+            val c = cm.getNetworkCapabilities(cm.activeNetwork) ?: return@runCatching "none"
+            val kind = when {
+                c.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) -> "wifi"
+                c.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR) -> "mobile"
+                else -> "other"
+            }
+            kind + if (c.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)) " validated" else " not validated"
+        }.getOrElse { "unknown ${it.javaClass.simpleName}" }
+        val screen = if (getSystemService(PowerManager::class.java).isInteractive) "on" else "off"
+        val note = "drop: $what; queued ${w.queueSize()} B; open ${(now - since) / 1000} s; last message " +
+            (if (lastIn == 0L) "never" else "${now - lastIn} ms ago") + (if (inSince != 0L) "; handling one for ${now - inSince} ms" else "") +
+            "; network $net; screen $screen"
+        if (com.misura.phone.BuildConfig.DEBUG) Log.w(TAG, note, t)
+    }
 
     companion object {
         const val TAG = "MisuraVoice"
