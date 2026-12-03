@@ -21,6 +21,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.platform.LocalContext
@@ -42,6 +43,8 @@ enum class Atmosphere(val strength: Float) {
 const val QUIET = .35f
 /** Texture redraw interval: 15 fps. Fades run on their own animation clock and stay smooth. */
 const val TEXTURE_FRAME_MS = 66L
+/** How long Home's texture keeps moving after the last touch before it holds still. */
+const val REST_AFTER_MS = 10_000L
 /** Voice level smoothing: at 15 fps steps (~80 ms) each update moves about 63% of the way, so the grain follows speech without snapping. */
 const val VOICE_SMOOTH_MS = 250f
 /** Work shorter than this never brightens the texture, so it cannot flicker in and out. */
@@ -70,7 +73,7 @@ fun HomeAtmosphere(listening: Boolean, level: () -> Float, quiet: Boolean, modif
 
 /** [target] is read only by the frame loop and the drawing, never by composition. */
 @Composable
-fun HomeAtmosphere(listening: Boolean, level: () -> Float, targetIn: () -> Float, modifier: Modifier = Modifier) {
+fun HomeAtmosphere(listening: Boolean, level: () -> Float, targetIn: () -> Float, modifier: Modifier = Modifier, touchedAt: () -> Long = { 0L }) {
     val context = LocalContext.current
     // Long-lived collectors and the frame loop always read the latest callback.
     val targetNow by rememberUpdatedState(targetIn)
@@ -108,7 +111,17 @@ fun HomeAtmosphere(listening: Boolean, level: () -> Float, targetIn: () -> Float
     LaunchedEffect(lifecycle, motion, screenOn) {
         if (motion && screenOn) lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             var previous = 0L
+            val since = android.os.SystemClock.uptimeMillis()
             while (true) {
+                // At rest (owner, 3 Dec): REST_AFTER_MS after the last touch or coming to the front, while not listening or fading,
+                // the texture holds still and draws nothing until a touch, listening or a new target (idle Home was 37% CPU moving).
+                val quietFor = android.os.SystemClock.uptimeMillis() - maxOf(since, touchedAt())
+                if (!listeningNow && quietFor > REST_AFTER_MS && shown.value == target().coerceAtLeast(0f) && blend.value == 0f) {
+                    val touch = touchedAt(); val goal = target()
+                    snapshotFlow { Triple(touchedAt(), listeningNow, target()) }.first { (t, l, g) -> t != touch || l || g != goal }
+                    previous = 0L
+                    continue
+                }
                 // Settled out of sight (typing, full app list, also while listening there): no frames until it should show again.
                 if (shown.value == 0f && target() <= 0f) {
                     snapshotFlow { target() }.first { it > 0f }
@@ -131,7 +144,8 @@ fun HomeAtmosphere(listening: Boolean, level: () -> Float, targetIn: () -> Float
         typeface = ResourcesCompat.getFont(context, R.font.ibm_plex_mono_medium)
         textAlign = Paint.Align.CENTER
     } }
-    Canvas(modifier.clearAndSetSemantics {}.drawWithCache {
+    // Its own layer: another animation on Home (the your-go ring) re-records only itself, not these glyphs, so a resting texture draws nothing.
+    Canvas(modifier.clearAndSetSemantics {}.graphicsLayer {}.drawWithCache {
         paint.textSize = 9.dp.toPx()
         val cell = 8.dp.toPx()
         val line = 10.dp.toPx()

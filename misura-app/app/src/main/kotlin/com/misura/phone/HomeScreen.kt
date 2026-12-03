@@ -465,11 +465,15 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
     BackHandler(enabled = animateRequest && focused) { requestIme.hide() }
 
     val atmosphere = atmosphereOf(plainHome, earlier || notesOn, requestKeyboard, listening, homeHasLines, open?.takeIf { it.s.id == openId }, nav, openId != null)
+    // Last touch anywhere on Home (seen first, never consumed): the texture moves for a while after it, then rests.
+    val touchedAt = remember { androidx.compose.runtime.mutableLongStateOf(0L) }
     MisuraSurface {
-        Box(Modifier.fillMaxSize().semantics { this[HomeAtmosphereKind] = atmosphere }.pointerInput(requestKeyboard) {
+        Box(Modifier.fillMaxSize().semantics { this[HomeAtmosphereKind] = atmosphere }.pointerInput(Unit) {
+            awaitPointerEventScope { while (true) { awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial); touchedAt.longValue = android.os.SystemClock.uptimeMillis() } }
+        }.pointerInput(requestKeyboard) {
             if (requestKeyboard) detectTapGestures { requestIme.hide() }
         }) {
-        HomeDecoration(sheet, listening && plainHome, { voice?.level ?: 0f }, atmosphere)
+        HomeDecoration(sheet, listening && plainHome, { voice?.level ?: 0f }, atmosphere) { touchedAt.longValue }
         Column(Modifier.fillMaxSize().systemBarsPadding().imePadding()
             .onGloballyPositioned { sheet.gestureOffset = it.positionInWindow() }
             .appSheetGesture(sheet, plainHome).padding(M.m), verticalArrangement = Arrangement.spacedBy(M.p)) {
@@ -771,7 +775,7 @@ private fun atmosphereOf(plainHome: Boolean, earlier: Boolean, requestKeyboard: 
 
 /** Observe only discrete sheet state here, keeping frame progress and eased strength out of HomeScreen composition. */
 @Composable
-private fun HomeDecoration(sheet: AppSheetState, listening: Boolean, level: () -> Float, kind: Atmosphere) {
+private fun HomeDecoration(sheet: AppSheetState, listening: Boolean, level: () -> Float, kind: Atmosphere, touchedAt: () -> Long) {
     val fullSheet by remember(sheet) { androidx.compose.runtime.derivedStateOf { sheet.progress.value >= .999f } }
     val behindSheet by remember(sheet) { androidx.compose.runtime.derivedStateOf { sheet.progress.value > .01f } }
     val home = kind == Atmosphere.HOME || kind == Atmosphere.HOME_QUIET || kind == Atmosphere.LISTENING
@@ -791,7 +795,7 @@ private fun HomeDecoration(sheet: AppSheetState, listening: Boolean, level: () -
         }
         target.floatValue = wanted
     }
-    com.misura.phone.screen.HomeAtmosphere(listening, level, { target.floatValue }, Modifier.fillMaxSize())
+    com.misura.phone.screen.HomeAtmosphere(listening, level, { target.floatValue }, Modifier.fillMaxSize(), touchedAt)
 }
 
 /** Only this input leaf switches field mode and removes the home action, after release. */
