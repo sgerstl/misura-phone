@@ -32,6 +32,35 @@ class DraftTest {
 
     private fun TestScope.agent(brain: Brain, drafter: Drafter?) = InMemorySessionStore().let { it to Agent(it, brain, emptyList(), { testScheduler.currentTime }, this, drafter = drafter) }
 
+    /** A drafter whose tasks all still wait; "prep-…" ones were typed in an app by use_app (foundation step 1). */
+    private class Waiting(val prepared: Map<String, Draft.Ready>, val chats: Map<String, String> = mapOf("frienda" to "FriendA")) : Drafter {
+        val discarded = mutableListOf<String>(); private val made = mutableMapOf<String, Draft.Ready>()
+        override suspend fun discard(taskId: String) { discarded += taskId }
+        override suspend fun draft(to: String, text: String): Draft {
+            val name = chats[to.lowercase()] ?: return Draft.NoChat(to, emptyList())
+            return Draft.Ready("task-${made.size + 1}", name, "Testchat").also { made[it.taskId] = it }
+        }
+        override suspend fun pending(taskId: String) = (made + prepared)[taskId]?.takeIf { taskId !in discarded }
+    }
+    /** Stands in for use_app stopped before Send with the message made a task: only the task id comes back. */
+    private fun preparingApp(taskId: String) = object : Tool {
+        override val spec = ToolSpec("use_app", "test", obj())
+        override suspend fun run(args: kotlinx.serialization.json.JsonObject) = obj("prepared" to obj("taskId" to JsonPrimitive(taskId)), "name" to JsonPrimitive("Not from here"))
+        override fun label(args: kotlinx.serialization.json.JsonObject) = "Working in the app"
+        override fun summary(result: kotlinx.serialization.json.JsonObject): String? = null
+    }
+    private fun moreDraft(to: String, text: String) = call(DRAFT_MESSAGE, obj("to" to JsonPrimitive(to), "text" to JsonPrimitive(text), "more" to JsonPrimitive(true)))
+
+    /** The card comes from the task, never the tool result's words; a quick-reply miss that falls back to the app keeps "more" (Codex P2). */
+    @Test fun aMessagePreparedInAnAppAfterNoQuickReplyKeepsTheRequestGoing() = runTest {
+        val d = Waiting(mapOf("prep-1" to Draft.Ready("prep-1", "Bob", "WhatsApp", "com.whatsapp")))
+        val store = InMemorySessionStore()
+        val agent = Agent(store, ScriptedBrain(moreDraft("Bob", "hi"), call("use_app", obj("app" to JsonPrimitive("com.whatsapp"), "goal" to JsonPrimitive("send hi to Bob")))),
+            listOf(preparingApp("prep-1")), { testScheduler.currentTime }, this, drafter = d)
+        val id = agent.start("tell Bob hi, then find a cafe", TurnOrigin.OWNER); advanceUntilIdle()
+        store.load(id)!!.say shouldBe Say.Approve("prep-1", "Bob", "WhatsApp", more = true)
+    }
+
     @Test fun draftShowsApproveCardWithAWillStep() = runTest {
         val d = FakeDrafter()
         val (store, agent) = agent(ScriptedBrain(draftCall("FriendA", "There in 5")), d)

@@ -28,17 +28,23 @@ fun isSendWord(label: String) = commitWord(label) in SEND_WORDS
  * of a task whose screen is gone fails visibly, nothing is sent, and nothing is typed again.
  */
 class PreparedScreens(private val hidden: ShizukuHiddenScreen, private val log: (String) -> Unit = {}) {
-    class Held(val s: DisplaySession, val pkg: String, val deadline: Long) { @Volatile var invalid = false }
+    class Held(val s: DisplaySession, val pkg: String, val deadline: Long) { @Volatile var invalid = false; @Volatile var taken = false }
     private val held = HashMap<String, Held>() // under this
     @Synchronized fun add(park: String, s: DisplaySession, pkg: String, deadline: Long) { held[park] = Held(s, pkg, deadline) }
     @Synchronized fun holds(s: DisplaySession) = held.values.any { it.s === s }
-    /** Takes the screen for [park] if it is still good for [pkg]; the caller closes it. A stale one is taken out too (closed by [take]'s caller). */
-    @Synchronized fun take(park: String): Held? = held.remove(park)
+    /**
+     * Takes the screen for [park] for a send; the caller closes it ([close] lets it go). It stays listed while taken, so the app being
+     * opened elsewhere still voids it right up to the tap (Codex P1); only its closing is left to the sender.
+     */
+    @Synchronized fun take(park: String): Held? = held[park]?.takeIf { !it.taken }?.also { it.taken = true }
     /** Something else needs [pkg] (another run, open_app, a hidden send, the user): its screens are void now, closed when the lease allows. */
-    fun invalidate(pkg: String): List<Held> = synchronized(this) { held.filterValues { it.pkg == pkg }.onEach { it.value.invalid = true }.also { m -> m.keys.forEach(held::remove) }.values.toList() }
-    /** Screens past their deadline: taken out to be closed. */
-    @Synchronized fun expired(now: Long): List<Held> = held.filterValues { it.deadline <= now }.also { m -> m.keys.forEach(held::remove) }.values.toList()
-    suspend fun close(h: Held, why: String) { log("use_app ${h.pkg}: prepared screen closed why=$why"); withContext(NonCancellable) { runCatching { hidden.close(h.s) } } }
+    fun invalidate(pkg: String): List<Held> = synchronized(this) { held.filterValues { it.pkg == pkg }.onEach { it.value.invalid = true }.filterValues { !it.taken }.also { m -> m.keys.forEach(held::remove) }.values.toList() }
+    /** Screens past their deadline and not being sent from: taken out to be closed. */
+    @Synchronized fun expired(now: Long): List<Held> = held.filterValues { it.deadline <= now && !it.taken }.also { m -> m.keys.forEach(held::remove) }.values.toList()
+    suspend fun close(h: Held, why: String) {
+        synchronized(this) { held.entries.removeAll { it.value === h } }
+        log("use_app ${h.pkg}: prepared screen closed why=$why"); withContext(NonCancellable) { runCatching { hidden.close(h.s) } }
+    }
     internal suspend fun closeAll() = synchronized(this) { held.values.toList().also { held.clear() } }.forEach { close(it, "released") }
 }
 
@@ -88,14 +94,18 @@ class AppSendHand(
                 ?: return HandResult.Failed("the Send button moved; nothing was sent", dispatched = false)
             fun ours(n: com.misura.phone.hidden.UiNode) = !n.editable && n.text == text
             val before = tree.count(::ours)
+            // The read took time: ownership and access are judged again right before the tap (Codex P1).
+            if (h.invalid || ScreenReader.userIsInApp(pkg)) return HandResult.Failed("the app was opened elsewhere; nothing was sent", dispatched = false)
+            com.misura.phone.access.AppAccess.refusal(pkg)?.let { return HandResult.Failed(it, dispatched = false) }
             val b = control.bounds
             when (tap(h.s, (b[0] + b[2]) / 2, (b[1] + b[3]) / 2)) {
                 false -> return HandResult.Failed("the Send tap did not go through; nothing was sent", dispatched = false)
                 null -> return HandResult.Uncertain("the Send tap was not confirmed")
                 true -> Unit
             }
-            // Read only, about 3 s: the text left the field and one more bubble shows it.
-            repeat(30) {
+            // Read only, about 3 s by the clock (a slow read is not cut, but no new one starts after it; Codex P2): the text left the field and one more bubble shows it.
+            val end = now() + LOOK_NS
+            while (now() < end) {
                 ScreenReader.read(h.s)?.let { t ->
                     val field = flatten(t, UseApp.W, UseApp.H, max = Int.MAX_VALUE).filter { it.editable }.map { it.text }
                     if (text !in field && t.count(::ours) > before) {
@@ -111,6 +121,8 @@ class AppSendHand(
     }
 
     /** The screen closed with the tap, so a later check can only repeat what the tap's own look saw. Never presses anything. */
+    private companion object { const val LOOK_NS = 3_000_000_000L }
+
     override suspend fun checkAdmitted(attemptId: String, p: Payload, dispatchedAt: Long): HandResult =
         (evidence?.getString(attemptId, null) ?: seen[attemptId])?.let { HandResult.Ok(it) } ?: HandResult.Uncertain("the app screen closed after the tap; can't look again")
 }
