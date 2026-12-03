@@ -42,7 +42,9 @@ object MisuraGraph {
     var notebook: com.misura.phone.brain.Notebook? = null; private set
     /** The realtime voice's way to the agent (debug builds declare the service). */
     internal val voice = com.misura.phone.voice.live.VoiceWork(scope, { agent }, { sessions.load(it) }, { sessions.turns(it) },
-        about = { voiceAbout() }, index = { references?.indexHead(com.misura.phone.voice.live.VOICE_INDEX_MAX) })
+        about = { voiceAbout() }, index = { references?.indexHead(com.misura.phone.voice.live.VOICE_INDEX_MAX) },
+        // A spoken yes approves and sends through the controller, as Home's Send does (foundation step 3).
+        sends = { if (::controller.isInitialized) com.misura.core.voice.ControllerVoiceSends(tasks, controller) else null })
     /** Who the owner is, short, for the voice's prompt (debug builds; set in init). */
     @Volatile private var voiceAbout: () -> String? = { null }
     /** Kept Home shortcuts: one store, shared by the shortcut tool and Home. */

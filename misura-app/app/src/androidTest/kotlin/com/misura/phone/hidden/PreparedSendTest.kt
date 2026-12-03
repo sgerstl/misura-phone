@@ -250,6 +250,42 @@ class PreparedSendTest {
         link.close()
     }
 
+    /** Pocket mode, step 3: the voice reads the prepared message back, a yes after it played out sends it through AppSendHand. */
+    @Test fun overVoiceAYesAfterTheReadbackSendsThePreparedMessageOnce() {
+        val hand = Hand("back at six")
+        val r = Rig(Script(useAppCall("send back at six to FriendB")), hand)
+        val work = VoiceWork(scope, { r.agent }, r.store::load, r.store::turns, sends = { com.misura.core.voice.ControllerVoiceSends(r.tasks, r.controller) })
+        val sent = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val link = VoiceLink(OpenAiVoice("k"), object : VoiceOut {
+            override fun play(itemId: String, pcm: ByteArray) {}; override fun interrupt() = emptyMap<String, Long>()
+            override fun ended(itemId: String, played: () -> Unit) = played() // the headset played it out
+        }, { speaker -> work.open(speaker) }, {}).also { it.opened(object : VoiceSocket { override fun send(text: String): Boolean { sent += text; return true }; override fun close() {} }) }
+        link.message("""{"type":"session.updated"}""")
+        fun owner(item: String, words: String) {
+            link.message("""{"type":"input_audio_buffer.speech_started"}"""); link.message("""{"type":"input_audio_buffer.speech_stopped"}""")
+            link.message("""{"type":"input_audio_buffer.committed","item_id":"$item"}""")
+            link.message(buildJsonObject { put("type", "conversation.item.input_audio_transcription.completed"); put("item_id", item); put("transcript", words) }.toString())
+        }
+        owner("i1", "tell FriendB back at six")
+        link.message("""{"type":"response.done","response":{"status":"completed","output":[{"type":"function_call","name":"do_work","call_id":"c1","arguments":"{}"}]}}""")
+        var readback: String? = null
+        runBlocking { repeat(400) { if (readback != null) return@repeat; delay(100)
+            readback = sent.firstNotNullOfOrNull { m -> kotlinx.serialization.json.Json.parseToJsonElement(m).let { it as JsonObject }.takeIf { "function_call_output" in m }
+                ?.let { (((it["item"] as JsonObject)["output"]) as JsonPrimitive).content.removePrefix(com.misura.core.voice.VoiceDesk.READ) } } } }
+        readback shouldBe "Message to FriendB on testapp: \"back at six\". Send it?"
+        val handRounds = hand.rounds; val mainCalls = r.main.calls
+        link.message(buildJsonObject { put("type", "response.output_audio_transcript.done"); put("item_id", "v1"); put("transcript", readback!!) }.toString())
+        link.message("""{"type":"response.done","response":{"status":"completed","output":[{"type":"message","id":"v1"}]}}""")
+        owner("i2", "yes")
+        runBlocking { repeat(300) { if (r.message()?.state == TaskState.DONE) return@repeat; delay(100) } }
+        r.message()!!.state shouldBe TaskState.DONE
+        runBlocking { repeat(100) { if (sent.any { "nothing else: Sent." in it }) return@repeat; delay(100) } }
+        sent.count { "nothing else: Sent." in it } shouldBe 1
+        r.main.calls shouldBe mainCalls; hand.rounds shouldBe handRounds
+        chatNow("back at six") shouldBe (1 to "")
+        link.close()
+    }
+
     companion object {
         const val TEST_PKG = "com.misura.testapp"
         const val A11Y = "com.misura.phone/com.misura.phone.hidden.MisuraAccessibility"
