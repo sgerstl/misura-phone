@@ -31,7 +31,9 @@ class ControllerVoiceSends(private val tasks: TaskStore, private val controller:
     override suspend fun outcome(msgs: List<Waiting>): String {
         val end = clock() + settleMs
         var states = msgs.map { tasks.load(it.taskId)?.state }
-        while (states.any { it == TaskState.EXECUTING || it == TaskState.CHECKING } && clock() < end) { delay(250); states = msgs.map { tasks.load(it.taskId)?.state } }
+        // Running sends, and uncertain ones the controller is still checking (Codex P2), are waited for, up to [settleMs].
+        fun busy() = msgs.zip(states).any { (m, s) -> s == TaskState.EXECUTING || s == TaskState.CHECKING || s == TaskState.OUTCOME_UNKNOWN && controller.isChecking(m.taskId) }
+        while (busy() && clock() < end) { delay(250); states = msgs.map { tasks.load(it.taskId)?.state } }
         return outcomeLine(msgs.map { it.name }.zip(states))
     }
 }

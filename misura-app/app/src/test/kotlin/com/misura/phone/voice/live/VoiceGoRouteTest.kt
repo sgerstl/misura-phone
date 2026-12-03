@@ -61,11 +61,11 @@ class VoiceGoRouteTest {
         override suspend fun attemptsFor(taskId: String) = attempts.values.filter { it.taskId == taskId }
     }
     /** The chat app's hand: counts what went out. */
-    private class Hand1 : Hand {
+    private class Hand1(val takesMs: Long = 0) : Hand {
         override val id = "test"; override val channel = "testchat"; override val lock: String? = null
         val sent = mutableListOf<String>()
         override suspend fun prepare(p: Payload) = HandResult.Prepared(p)
-        override suspend fun commit(attemptId: String, p: Payload): HandResult { sent += p["content"]!!; return HandResult.Ok("sent") }
+        override suspend fun commit(attemptId: String, p: Payload): HandResult { kotlinx.coroutines.delay(takesMs); sent += p["content"]!!; return HandResult.Ok("sent") }
         override suspend fun check(attemptId: String, p: Payload, dispatchedAt: Long) = HandResult.Ok("seen")
         override suspend fun cancel(attemptId: String) = HandResult.Unavailable("no")
     }
@@ -76,9 +76,9 @@ class VoiceGoRouteTest {
     private val rigs = mutableListOf<Rig>()
     /** Every test ends its conversations, so no desk loop outlives it. */
     private fun go(body: suspend TestScope.() -> Unit): kotlinx.coroutines.test.TestResult = runTest { try { body() } finally { rigs.forEach { it.link.close() }; rigs.clear(); advanceUntilIdle() } }
-    private inner class Rig(scope: TestScope, vararg replies: BrainReply) {
+    private inner class Rig(scope: TestScope, vararg replies: BrainReply, handMs: Long = 0) {
         init { rigs += this }
-        val store = Mem(); val tasks = Tasks(); val hand = Hand1()
+        val store = Mem(); val tasks = Tasks(); val hand = Hand1(handMs)
         val controller = Controller(tasks, listOf(hand), { scope.testScheduler.currentTime }, scope)
         val drafter = ChatDrafter({ listOf(Chat("k1", "FriendA", "com.misura.testapp", 100)) }, { "Test chat" }, tasks, controller, { scope.testScheduler.currentTime }, { emptyList() })
         private val queue = ArrayDeque(replies.toList()); var brainCalls = 0
@@ -93,12 +93,14 @@ class VoiceGoRouteTest {
             override fun play(itemId: String, pcm: ByteArray) {}
             override fun interrupt() = cut.associateWith { 0L }
             override fun ended(itemId: String, played: () -> Unit) { if (itemId !in cut) played() }
-        }, { speaker -> work.open(speaker) }, {}).also { it.opened(object : VoiceSocket { override fun send(text: String): Boolean { sent += text; return true }; override fun close() {} }) }
+        }, { speaker -> work.open(speaker) }, {}, clock = { scope.testScheduler.currentTime }).also { it.opened(object : VoiceSocket { override fun send(text: String): Boolean { sent += text; return true }; override fun close() {} }) }
         init { link.message("""{"type":"session.updated"}""") }
         /** The owner speaks one item: start, stop, committed, transcript. */
-        fun owner(item: String, words: String) {
-            link.message("""{"type":"input_audio_buffer.speech_started"}"""); link.message("""{"type":"input_audio_buffer.speech_stopped"}""")
-            link.message("""{"type":"input_audio_buffer.committed","item_id":"$item"}""")
+        fun owner(item: String, words: String) { starts(item); ends(item, words) }
+        /** The owner starts an item; [audioMs] = where in the sent audio (null: not said, as the fixtures without audio). */
+        fun starts(item: String, audioMs: Long? = null) = link.message(buildJsonObject { put("type", "input_audio_buffer.speech_started"); put("item_id", item); audioMs?.let { put("audio_start_ms", it) } }.toString())
+        fun ends(item: String, words: String) {
+            link.message("""{"type":"input_audio_buffer.speech_stopped"}"""); link.message("""{"type":"input_audio_buffer.committed","item_id":"$item"}""")
             link.message(buildJsonObject { put("type", "conversation.item.input_audio_transcription.completed"); put("item_id", item); put("transcript", words) }.toString())
         }
         fun call(id: String) = link.message("""{"type":"response.done","response":{"status":"completed","output":[{"type":"function_call","name":"do_work","call_id":"$id","arguments":"{}"}]}}""")
@@ -167,7 +169,7 @@ class VoiceGoRouteTest {
     @Test fun speechDuringUndoCallsTheSendOffUnlessItIsAYes() = go {
         val r = Rig(this, draft("FriendA", "Dinner at 8")); offered(r)
         r.owner("u2", "yes"); advanceTimeBy(1_000)
-        r.link.message("""{"type":"input_audio_buffer.speech_started"}"""); advanceTimeBy(UNDO_MS) // still talking past the window: held
+        r.starts("u3"); advanceTimeBy(UNDO_MS) // still talking past the window: held
         r.hand.sent shouldBe emptyList()
         r.link.message("""{"type":"input_audio_buffer.speech_stopped"}"""); r.link.message("""{"type":"input_audio_buffer.committed","item_id":"u3"}""")
         r.link.message("""{"type":"conversation.item.input_audio_transcription.completed","item_id":"u3","transcript":"wait, make it 9"}"""); advanceUntilIdle()
@@ -195,5 +197,53 @@ class VoiceGoRouteTest {
         val t = r.task(); r.controller.prepare(t.id, Payload(t.payload!!.fields + ("content" to "Dinner at 9"))) // the stored words changed
         r.owner("u2", "yes"); advanceUntilIdle()
         r.hand.sent shouldBe emptyList(); r.announced() shouldBe listOf("Not sent.")
+    }
+
+    /** Codex review P1: a yes begun while the readback still played (its transcript arriving after it ended) is no answer. */
+    @Test fun aYesBegunDuringTheReadbackIsNoAnswerEvenIfItArrivesAfter() = go {
+        val r = Rig(this, draft("FriendA", "Dinner at 8"), BrainReply.Text(buildJsonObject {}, "Okay."))
+        r.link.mic(ByteArray(4_800)) // audio began now (t ≈ 0)
+        r.owner("u1", "tell FriendA dinner at 8"); r.call("c1"); advanceUntilIdle()
+        advanceTimeBy(10_000)
+        r.voice("v1", readback); advanceUntilIdle() // played out at t ≈ 10 s
+        r.starts("u2", audioMs = 9_500); r.ends("u2", "yes"); advanceUntilIdle() // began at t ≈ 9.5 s, inside the readback
+        r.hand.sent shouldBe emptyList(); r.task().state shouldBe TaskState.NEEDS_APPROVAL
+    }
+
+    /** Codex review P1: a correction that began before the yes was understood holds the send, and calls it off. */
+    @Test fun aCorrectionBegunBeforeTheYesWasUnderstoodCallsItOff() = go {
+        val r = Rig(this, draft("FriendA", "Dinner at 8")); offered(r)
+        r.starts("u2"); r.starts("u3") // yes, then at once "wait…", both still being transcribed
+        r.ends("u2", "yes"); advanceTimeBy(UNDO_MS + 1_000)
+        r.hand.sent shouldBe emptyList() // u3 not understood yet: nothing goes
+        r.ends("u3", "wait, make it 9"); advanceUntilIdle()
+        r.hand.sent shouldBe emptyList(); r.announced() shouldBe listOf("Not sent.")
+    }
+
+    /** Codex review P2: a yes again while it is being sent reaches nobody; one message, one "Sent.". */
+    @Test fun aYesAgainWhileSendingIsTakenAsTheSameYes() = go {
+        val r = Rig(this, draft("FriendA", "Dinner at 8"), handMs = 5_000); offered(r)
+        val calls = r.brainCalls
+        r.owner("u2", "yes"); advanceTimeBy(UNDO_MS + 1_000)
+        r.owner("u3", "yes"); advanceUntilIdle()
+        r.hand.sent.size shouldBe 1; r.announced() shouldBe listOf("Sent."); r.brainCalls shouldBe calls
+    }
+
+    /** Codex review P2: the voice opens a call before the yes's transcript arrives: that call gets the outcome, never "nothing understood". */
+    @Test fun aCallOpenedBeforeTheYesTranscriptGetsTheOutcome() = go {
+        val r = Rig(this, draft("FriendA", "Dinner at 8")); offered(r)
+        r.starts("u2"); r.link.message("""{"type":"input_audio_buffer.speech_stopped"}"""); r.link.message("""{"type":"input_audio_buffer.committed","item_id":"u2"}""")
+        r.call("c2"); advanceTimeBy(500)
+        r.link.message("""{"type":"conversation.item.input_audio_transcription.completed","item_id":"u2","transcript":"yes"}"""); advanceUntilIdle()
+        r.results().last() shouldBe ("c2" to "Sent."); r.results().none { it.second == VoiceDesk.NO_WORDS } shouldBe true
+        r.announced() shouldBe emptyList(); r.hand.sent.size shouldBe 1
+    }
+
+    /** Codex review P2: while the message waits, an unrelated question gets its answer, not the readback again. */
+    @Test fun anUnrelatedQuestionWhileTheMessageWaitsGetsItsAnswer() = go {
+        val r = Rig(this, draft("FriendA", "Dinner at 8"), BrainReply.Text(buildJsonObject { put("role", "model"); putJsonArray("parts") { addJsonObject { put("text", "It is noon.") } } }, "It is noon.")); offered(r)
+        r.owner("u2", "what time is it"); r.call("c2"); advanceUntilIdle()
+        r.results().last() shouldBe ("c2" to "It is noon.")
+        r.hand.sent shouldBe emptyList(); r.task().state shouldBe TaskState.NEEDS_APPROVAL
     }
 }

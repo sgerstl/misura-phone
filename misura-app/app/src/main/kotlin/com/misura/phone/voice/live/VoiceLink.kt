@@ -18,7 +18,10 @@ internal class VoiceLink(
     /** Ends the conversation, with a word for the log. Called at most once. */
     private val ended: (String) -> Unit,
     private val onStep: (String) -> Unit = {},
+    private val clock: () -> Long = System::currentTimeMillis,
 ) {
+    /** When the first 100 ms of audio sent began, on the phone's clock: the provider counts speech times from there. */
+    @Volatile private var audioZero: Long? = null
     private val lock = Any()
     private var socket: VoiceSocket? = null
     private var ready = false
@@ -42,6 +45,7 @@ internal class VoiceLink(
     /** 100 ms of headset audio. Held (at most 5 s) until the provider is ready. */
     fun mic(pcm: ByteArray) = synchronized(lock) {
         if (closed) return@synchronized
+        if (audioZero == null) audioZero = clock() - pcm.size * 1000L / (2 * VOICE_RATE) // captured just now: it began one chunk ago
         if (!ready) { early.addLast(pcm); while (early.size > EARLY) early.removeFirst() } else { if (socket?.send(codec.audio(pcm)) == false) end("connection closed"); for (m in codec.due()) socket?.send(m) }
     }
 
@@ -52,6 +56,7 @@ internal class VoiceLink(
             is VoiceEvent.Audio -> { lastActivity = System.currentTimeMillis(); if (!isClosed()) out.play(e.itemId, e.pcm) }
             is VoiceEvent.Interrupted -> { val cut = out.interrupt(); if (cut.isNotEmpty()) { onStep("talked over"); desk.talkedOver(cut.keys); cut.forEach { (id, ms) -> send { codec.interrupted(id, ms) } } } }
             is VoiceEvent.ItemDone -> out.ended(e.itemId) { desk.on(VoiceEvent.PlayedOut(e.itemId)) }
+            is VoiceEvent.SpeechAt -> desk.on(e.copy(at = audioZero?.let { z -> e.audioMs?.let { z + it } }))
             is VoiceEvent.Failed -> { onStep("provider: ${e.code}"); if (FATAL.containsMatchIn(e.code)) synchronized(lock) { end("service ${e.code}") } }
             else -> { if (e !is VoiceEvent.SpeechDone) lastActivity = System.currentTimeMillis(); desk.on(e) }
         }

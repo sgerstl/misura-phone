@@ -61,6 +61,8 @@ internal class HeadsetOut(private val audio: AudioManager, private val linked: (
         .setBufferSizeInBytes(VOICE_RATE / 5 * 2).setTransferMode(AudioTrack.MODE_STREAM).build().also { t ->
             audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS).firstOrNull { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO }?.let { t.preferredDevice = it }
             t.setVolume(0f); muteOffHeadset(t); if (!held()) t.play()
+            // Off the headset, even for a moment: nothing written so far counts as heard (Codex P1: a muted tail must not arm a yes).
+            t.addOnRoutingChangedListener({ r -> if (r.routedDevice?.type != AudioDeviceInfo.TYPE_BLUETOOTH_SCO) synchronized(lock) { muted += spans.keys; muted += ends.keys } }, android.os.Handler(android.os.Looper.getMainLooper()))
         }
 
     private fun run() {

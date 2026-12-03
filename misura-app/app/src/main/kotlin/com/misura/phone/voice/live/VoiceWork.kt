@@ -42,7 +42,7 @@ internal class VoiceWork(private val scope: CoroutineScope, private val agent: (
             { id, text, context -> agent().followUp(id, text, deny = DENIED, voice = true, context = context) }, load,
             { com.misura.core.agent.ownerUtterances(turns(it)).lastOrNull() }, reply, onStep = { lastAt = now(); onStep(it) }, resume = resume,
             handedOver = if (resume != null) prev.ownWords else emptyList(), transcript = transcript,
-            waitingForApproval = { agent().awaitingApproval(it) }, sends = sends()).also { desk = it }
+            waitingForApproval = { agent().awaitingApproval(it) }, sends = sends(), now = now).also { desk = it }
     }
 
     /** The Agent's onSettled with the voice joined to it. A throw on one side never keeps the other from hearing. */

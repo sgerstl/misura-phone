@@ -262,7 +262,7 @@ class PreparedSendTest {
         }, { speaker -> work.open(speaker) }, {}).also { it.opened(object : VoiceSocket { override fun send(text: String): Boolean { sent += text; return true }; override fun close() {} }) }
         link.message("""{"type":"session.updated"}""")
         fun owner(item: String, words: String) {
-            link.message("""{"type":"input_audio_buffer.speech_started"}"""); link.message("""{"type":"input_audio_buffer.speech_stopped"}""")
+            link.message("""{"type":"input_audio_buffer.speech_started","item_id":"$item"}"""); link.message("""{"type":"input_audio_buffer.speech_stopped"}""")
             link.message("""{"type":"input_audio_buffer.committed","item_id":"$item"}""")
             link.message(buildJsonObject { put("type", "conversation.item.input_audio_transcription.completed"); put("item_id", item); put("transcript", words) }.toString())
         }
