@@ -790,6 +790,16 @@ class HomeFlowTest {
         sent.size shouldBe 2
     }
 
+    /** "send 2" may mean only the second message: a go with anything more than punctuation goes to Misura as words, never approves. */
+    @Test fun aSpokenGoWithANumberIsNotAGo() {
+        val sent = mutableListOf<Payload>()
+        twoChats(Script(draftTwo, text("Which one should I send?")), sent, voice = SaysOnRelease("send 2")); ask("tell FriendA and Guest dinner is at 8")
+        waitText("Send 2")
+        sayIt(); waitText("Which one should I send?")
+        rule.onNodeWithText("Undo").assertDoesNotExist()
+        Thread.sleep(UNDO_MS + 500); sent shouldBe emptyList()
+    }
+
     /** Stands in for use_app stopped before a send/delete tap: its result asks the user. [label] set = a message (chat + exact words). */
     private fun stopped(label: String?, line: String, word: String) = object : com.misura.core.agent.Tool {
         override val spec = com.misura.core.agent.ToolSpec("use_app", "test", buildJsonObject {})

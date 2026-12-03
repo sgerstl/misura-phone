@@ -59,11 +59,15 @@ const val DISCARD_DRAFT = "discard_draft"
 const val USE_APP = "use_app"
 
 private val GO = setOf("go", "send", "send it", "send them", "yes", "yes send", "yes send it", "yes send them")
+private val PUNCTUATION = setOf(CharCategory.CONNECTOR_PUNCTUATION, CharCategory.DASH_PUNCTUATION, CharCategory.START_PUNCTUATION,
+    CharCategory.END_PUNCTUATION, CharCategory.INITIAL_QUOTE_PUNCTUATION, CharCategory.FINAL_QUOTE_PUNCTUATION, CharCategory.OTHER_PUNCTUATION)
 /**
  * Whether spoken words are a go for the card in front: the whole utterance, nothing more. "Go ahead and tell her…" or
  * "no" are not. Matched here in code, so the model never decides that the user meant go.
+ * Only punctuation and spacing are dropped: anything else ("send 2", a symbol) qualifies the go, so it is no go.
  */
-fun isGo(said: String): Boolean = said.lowercase().filter { it.isLetter() || it == ' ' }.trim().replace(Regex(" +"), " ") in GO
+fun isGo(said: String): Boolean =
+    said.lowercase().map { if (it.category in PUNCTUATION || it.isWhitespace()) ' ' else it }.joinToString("").trim().replace(Regex(" +"), " ") in GO
 
 /**
  * A send's step as it is now. The task decides, never the saved step: waiting on the card = will, going out = working,

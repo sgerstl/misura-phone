@@ -55,6 +55,12 @@ class NavTest {
         listOf("no", "go ahead and tell her I'm late", "don't send", "", "going", "send it to Guest instead").forEach { isGo(it) shouldBe false }
     }
 
+    /** Only punctuation is dropped before matching: a number, a symbol or any other word qualifies the go, so it is no go. */
+    @Test fun aQualifiedGoIsNoGo() {
+        listOf("send 2", "Send 2.", "send #2", "yes 1", "go 3", "send ²", "send 👍").forEach { isGo(it) shouldBe false }
+        listOf("Yes—send it.", "“Send it!”", "yes-send", "Yes,\tsend them").forEach { isGo(it) shouldBe true }
+    }
+
     @Test fun aCardOfSeveralMessagesHasOneStateForHome() {
         cardState(listOf(T.NEEDS_APPROVAL, T.NEEDS_APPROVAL)) shouldBe T.NEEDS_APPROVAL
         cardState(listOf(T.DONE, T.EXECUTING)) shouldBe T.EXECUTING
