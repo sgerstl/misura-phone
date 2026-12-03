@@ -14,6 +14,10 @@ interface Drafter {
         if (app == null) draft(to, text) else Draft.NoChat(to, emptyList())
     /** The draft on the card was replaced: retire it if nobody tapped it yet. */
     suspend fun discard(taskId: String)
+    /** The controller still awaits a tap on this exact task. Metadata comes from its saved payload, never the model. */
+    suspend fun pending(taskId: String): Draft.Ready? = null
+    /** One saved group, including sent members for partial-send accounting; empty when no member needs attention. */
+    suspend fun restore(taskIds: List<String>): List<Draft.Ready> = taskIds.mapNotNull { pending(it) }
 }
 
 sealed interface Draft {
@@ -22,7 +26,35 @@ sealed interface Draft {
     data class NoChat(val to: String, val known: List<String>, val apps: List<Pair<String, String>> = emptyList()) : Draft
 }
 
+/** Read only the controller's waiting task; recovery never re-resolves a recipient or changes a payload. */
+fun Task.pendingDraft(): Draft.Ready? {
+    if (state != TaskState.NEEDS_APPROVAL || kind != "message") return null
+    val p = payload ?: return null
+    return Draft.Ready(id, p["name"] ?: return null, p["app"] ?: return null, p["pkg"])
+}
+
+/** Latest draft-producing turn only. New steps also distinguish successive groups within a list's single turn. */
+fun Session.latestDraftIds(): List<String> {
+    val drafts = steps.filter { it.taskId != null }
+    val last = drafts.lastOrNull() ?: return (say as? Say.Approve)?.all.orEmpty()
+    val group = drafts.filter { if (last.draftGroup != null) it.draftGroup == last.draftGroup else it.turn == last.turn }
+    // Legacy steps lack group ids. A saved card is a lower bound, even after every task on it was sent.
+    val anchor = group.indexOfFirst { it.taskId == (say as? Say.Approve)?.taskId }
+    return (if (anchor >= 0) group.drop(anchor) else group).mapNotNull { it.taskId }.distinct()
+}
+
+/** Restore only the selected group; never gather pending tasks from unrelated turns. */
+suspend fun Session.pendingDraft(load: suspend (List<String>) -> List<Draft.Ready>): Say.Approve? {
+    val current = say as? Say.Approve
+    val ids = latestDraftIds()
+    val pending = load(ids)
+    val first = pending.firstOrNull() ?: return null
+    if (current != null && current.all == ids) return current
+    return Say.Approve(first.taskId, first.name, first.app, also = pending.drop(1).map { Say.Also(it.taskId, it.name) })
+}
+
 const val DRAFT_MESSAGE = "draft_message"
+const val DISCARD_DRAFT = "discard_draft"
 /** The app hand's tool name (registered by the phone app); a card tap runs it directly. */
 const val USE_APP = "use_app"
 

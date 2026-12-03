@@ -138,7 +138,7 @@ object MisuraGraph {
         // A turn can hold a first call (60 s), a hand run (150 s budget + 30 s grace) and the final call (60 s) = 300 s; the 90 s default cut it off.
         // ponytail: a fixed sum; a real fix would give the hand the time that is left.
         val (alertSettled, allSent) = com.misura.phone.notify.SessionAlerts.hooks(app, sessions, scope) { ids ->
-            ids.all { tasks.load(it)?.state == com.misura.core.task.TaskState.NEEDS_APPROVAL } }
+            ids.any { tasks.load(it)?.state == com.misura.core.task.TaskState.NEEDS_APPROVAL } }
         com.misura.phone.routine.Routines.init(app, start = { text, origin, deny -> agent.start(text, origin, deny) })
         val settled = { s: com.misura.core.agent.Session -> alertSettled(s); com.misura.phone.routine.Routines.settled(s) }
         val routineTool = com.misura.phone.routine.RoutineTool(com.misura.phone.routine.Routines.store, changed = { com.misura.phone.routine.Routines.resync() },

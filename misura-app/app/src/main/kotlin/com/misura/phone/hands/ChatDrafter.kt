@@ -2,6 +2,7 @@ package com.misura.phone.hands
 
 import com.misura.core.agent.Draft
 import com.misura.core.agent.Drafter
+import com.misura.core.agent.pendingDraft
 import com.misura.core.exec.Controller
 import com.misura.core.exec.TaskStore
 import com.misura.core.task.Payload
@@ -42,13 +43,26 @@ class ChatDrafter(
         val destination = identity(c.pkg)
         val channel = if (c.pkg == "com.misura.testapp") "testchat" else "reply"
         val id = UUID.randomUUID().toString()
-        // ponytail: a draft whose turn fails later stays NEEDS_APPROVAL with no card; nothing can tap it. Expire them if they pile up.
+        // Only a published draft step can recover this task; recovery selects the latest group in its session.
         tasks.save(Task(id, "message", TaskState.PLANNING, null, emptyList(), clock(), null))
         controller.prepare(id, Payload(mapOf("channel" to channel, "recipient" to c.key, "name" to c.name, "content" to text, "pkg" to c.pkg, "app" to destination)))
         return Draft.Ready(id, c.name, destination, c.pkg)
     }
 
     override suspend fun discard(taskId: String) { controller.discard(taskId) }
+
+    override suspend fun pending(taskId: String): Draft.Ready? {
+        return tasks.load(taskId)?.pendingDraft()
+    }
+
+    override suspend fun restore(taskIds: List<String>): List<Draft.Ready> {
+        val group = taskIds.mapNotNull { tasks.load(it) }.filter { it.kind == "message" }
+        if (group.none { it.state in setOf(TaskState.NEEDS_APPROVAL, TaskState.EXECUTING, TaskState.CHECKING, TaskState.FAILED) } &&
+            !(group.size > 1 && group.any { it.state in setOf(TaskState.PARTIAL, TaskState.OUTCOME_UNKNOWN) })) return emptyList()
+        return group.mapNotNull { t -> t.payload?.let { p ->
+            Draft.Ready(t.id, p["name"] ?: return@mapNotNull null, p["app"] ?: return@mapNotNull null, p["pkg"])
+        } }
+    }
 }
 
 /**

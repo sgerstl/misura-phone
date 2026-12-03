@@ -163,6 +163,7 @@ private data class Open(
 
 /** What the screen needs to show and send a drafted message. Sends run on [scope] (app lifetime): a send outlives the screen. */
 class Sends(val tasks: TaskStore, val controller: Controller, val scope: CoroutineScope)
+
 /** [line] = the task as the Earlier list shows it; [name] + [kind] = how home shows it while it is open; [fresh] = from the last day. */
 private data class Row(val id: String, val line: String, val kind: com.misura.core.agent.HomeKind = com.misura.core.agent.HomeKind.DONE, val name: String = line, val fresh: Boolean = true)
 private val Row.visibleOnHome get() = fresh && kind != com.misura.core.agent.HomeKind.DONE
@@ -293,6 +294,7 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
     // Every navigation also bumps it synchronously where it happens (taps, back, Home); this catches any other change of what is in front.
     LaunchedEffect(openId, earlier) { navEpoch.incrementAndGet() }
     LaunchedEffect(openId) {
+        openId?.let { id -> launch { runCatching { agent.restoreDraft(id).await() } } }
         var lastPlaces: List<String>? = null
         val continued = mutableSetOf<String>()
         val continuedFromHome = mutableSetOf<String>()
@@ -529,6 +531,11 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
                     }
                     is Say.Problem -> ProblemCard(say) { agent.retry(o.s.id) }
                     is Say.Approve -> {
+                        when (val aside = o.s.approvalAside) {
+                            is Say.Question -> QuestionCard(aside, onChoice = { i -> scope.launch { agent.choose(o.s.id, i, o.s.revision).await() }; Unit })
+                            is Say.Problem -> ProblemCard(aside) { agent.retry(o.s.id) }
+                            else -> {}
+                        }
                         // Every message on the card, each its own send task. The card shows nothing until all of them are loaded.
                         val ts = say.all.mapNotNull { o.tasks[it] }.takeIf { it.size == say.all.size && it.all { t -> t.payload != null } }.orEmpty()
                         val cardApps = ts.map { it.payload!!["app"] ?: say.app }.distinct()
@@ -802,7 +809,10 @@ private fun Drafted(o: Open, say: Say.Approve, steps: List<Step>, now: Long, onO
             AnswerText("Sent.")
             Steps(steps, now, onOpen = onOpen)
         }
-    else Working(o, steps, now, onOpen)
+    else Column(verticalArrangement = Arrangement.spacedBy(16.u)) {
+        Working(o, steps, now, onOpen)
+        o.s.approvalAnswer?.let { AnswerText(it.line, Modifier.padding(horizontal = M.gutter - M.m), it) }
+    }
 }
 
 /** Hold to talk: listens while a finger is down. Same look as a forward button; it prepares, never commits. */

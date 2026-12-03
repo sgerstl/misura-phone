@@ -64,6 +64,33 @@ class VoiceRouteTest {
         r.others.size shouldBe 1 // alerts and routines still hear it
         r.link.close(); advanceUntilIdle()
     }
+    /** The socket must receive headset noise filtering, before any microphone frames. */
+    @Test fun headsetSessionFiltersNoiseWithoutForcingALanguageOrDisablingBargeIn() = runTest {
+        val r = Rig(this)
+        val input = Json.parseToJsonElement(r.sent.single()).jsonObject["session"]!!.jsonObject["audio"]!!.jsonObject["input"]!!.jsonObject
+        input["noise_reduction"]?.jsonObject?.get("type")?.jsonPrimitive?.content shouldBe "near_field"
+        val transcription = input["transcription"]!!.jsonObject
+        transcription["prompt"]?.jsonPrimitive?.content?.isNotBlank() shouldBe true
+        transcription.containsKey("language") shouldBe false
+        transcription.containsKey("languages") shouldBe false
+        input["turn_detection"]!!.jsonObject["interrupt_response"]!!.jsonPrimitive.boolean shouldBe true
+        r.link.close(); advanceUntilIdle()
+    }
+    @Test fun geminiSocketNeedsClearerSpeechToStartAnInterruption() = runTest {
+        val sent = mutableListOf<String>()
+        val link = VoiceLink(GeminiVoice({ "fixture-token" }, "fixture-project"), object : VoiceOut {
+            override fun play(itemId: String, pcm: ByteArray) = Unit
+            override fun interrupt() = emptyMap<String, Long>()
+        }, { reply -> VoiceWork(this, { error("no hand-over") }, { null }, { emptyList() }).open(reply) }, {})
+        link.opened(object : VoiceSocket {
+            override fun send(text: String): Boolean { sent += text; return true }
+            override fun close() = Unit
+        })
+        val setup = Json.parseToJsonElement(sent.single()).jsonObject["setup"]!!.jsonObject
+        setup["realtimeInputConfig"]?.jsonObject?.get("automaticActivityDetection")?.jsonObject
+            ?.get("startOfSpeechSensitivity")?.jsonPrimitive?.content shouldBe "START_SENSITIVITY_LOW"
+        link.close(); advanceUntilIdle()
+    }
     @Test fun deniedToolsAreNeitherOfferedNorRunOnTheFirstOrALaterTurn() = runTest {
         val r = Rig(this, calls("remember"), says("no"), calls("shortcut"), says("no again"))
         r.heard("remember my pin"); r.call("c1"); advanceUntilIdle(); r.offered.none { it in VoiceWork.DENIED } shouldBe true
