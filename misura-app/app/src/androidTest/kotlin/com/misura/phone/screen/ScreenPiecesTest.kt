@@ -1,5 +1,6 @@
 package com.misura.phone.screen
 
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.SemanticsActions
@@ -213,8 +214,19 @@ class ScreenPiecesTest {
     @Test fun appMarkComesFromTheInstalledAppOrIsNull() {
         val ctx = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext
         (appMark(ctx, "com.google.android.apps.maps", 48) != null) shouldBe true // Maps ships a themed-icon layer
-        appMark(ctx, "com.misura.testapp", 48) shouldBe null // no layer: the step keeps its line icon
+        // The fixture ships no themed-icon layer, only a small white circle on a background (like Urban Sports Club): its shape is the mark.
+        val fallback = appMark(ctx, "com.misura.testapp", 48)!!.asAndroidBitmap()
+        (fallback.getPixel(24, 24) ushr 24) shouldBe 255 // the circle's middle
+        (fallback.getPixel(2, 2) ushr 24) shouldBe 0 // the background never shows
         appMark(ctx, "not.installed.app", 48) shouldBe null
+    }
+
+    @Test fun aForegroundThatFillsTheIconIsNoMark() {
+        // A picture filling the icon (here the whole layer) would be a blob: the step keeps its line icon.
+        val full = android.graphics.drawable.AdaptiveIconDrawable(android.graphics.drawable.ColorDrawable(0xFF0000FF.toInt()), android.graphics.drawable.ColorDrawable(0xFFFFFFFF.toInt()))
+        markOf(full, 324, 48) shouldBe null
+        val empty = android.graphics.drawable.AdaptiveIconDrawable(android.graphics.drawable.ColorDrawable(0xFF0000FF.toInt()), android.graphics.drawable.ColorDrawable(0))
+        markOf(empty, 324, 48) shouldBe null
     }
 
     @Test fun carouselCardsAreTheSameHeightWhateverTheirContent() {

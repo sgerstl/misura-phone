@@ -86,7 +86,7 @@ Plain text on `screen`. Tappable only to open or show more (nav line, steps → 
 
 Bars: a smooth 4–6 px bar is allowed for a quantity against a goal (steps of 10,000). Task progress is never a bar or meter; it's steps.
 
-App marks: a step that works through an app shows **that app's own one-colour mark** (the themed-icon layer apps ship for Android 13+, read from the installed app), tinted `text-2`, 16 px. If the app has none, or the step isn't one app, it falls back to a line icon. Line icons: thin single-colour (1.4 stroke, 16 px) in `text-2`: pin (maps), search (web look-up), bookmark (a note kept or forgotten), star (reviews), bowl (restaurant), calendar, chat (messages), heart (health), grid+ (widget), car (rides). No coloured app badges. Misura itself is the orange dot.
+App marks: a step that works through an app shows **that app's own one-colour mark** (the themed-icon layer apps ship for Android 13+, read from the installed app), tinted `text-2`, 16 px. If the app has no such layer, the shape of its icon's foreground is the mark, but only when it is a mark on a background (it covers 2–60% of the 72 dp safe zone), not a picture filling the icon. Otherwise, or when the step isn't one app, it falls back to a line icon. Line icons: thin single-colour (1.4 stroke, 16 px) in `text-2`: pin (maps), search (web look-up), bookmark (a note kept or forgotten), star (reviews), bowl (restaurant), calendar, chat (messages), heart (health), grid+ (widget), car (rides). No coloured app badges. Misura itself is the orange dot.
 
 ## 4. Cards
 
