@@ -22,8 +22,12 @@ interface Drafter {
 
 sealed interface Draft {
     data class Ready(val taskId: String, val name: String, val app: String, val pkg: String? = null) : Draft
-    /** No usable chat for [to]; [known] are reachable chats, newest first; [apps] are learned (label, package) pairs. */
-    data class NoChat(val to: String, val known: List<String>, val apps: List<Pair<String, String>> = emptyList()) : Draft
+    /**
+     * No usable chat for [to]; [known] are reachable chats, newest first; [apps] are learned (label, package) pairs; [reached] = apps
+     * where earlier confirmed sends to [to] went (label, package, how often), most first (foundation step 4: a hint, not an identity).
+     */
+    data class NoChat(val to: String, val known: List<String>, val apps: List<Pair<String, String>> = emptyList(),
+        val reached: List<Triple<String, String, Int>> = emptyList()) : Draft
 }
 
 /** Read only the controller's waiting task; recovery never re-resolves a recipient or changes a payload. */
@@ -108,3 +112,30 @@ fun shownSteps(steps: List<Step>, say: Say?, task: (String) -> Task?, checking: 
     // (Only drafts: a tool's own waiting line, taskId null, always shows; it carries the goal its card is about.)
     return live.filterNot { it.state == StepState.WILL && it.taskId in current }
 }
+
+/** How the Agent tells the model that a person has no quick-reply chat. */
+internal fun quickReplyMissed(to: String) = "\"$to\" can't be reached by a quick reply"
+/** The field of a draft_message result that names who had no quick-reply chat: read as data, never parsed from the words (Codex P2). */
+const val QUICK_REPLY_MISS = "quickReplyMiss"
+
+/**
+ * The person a message prepared in an app was for, when this request first missed them by quick reply: the one such miss between the
+ * owner's last words and the use_app result that made task [taskId] (earlier results of the same turn count; Codex P2). Several misses,
+ * or none: null (nothing is guessed).
+ */
+fun quickReplyMiss(turns: List<Turn>, taskId: String): String? {
+    fun obj(o: kotlinx.serialization.json.JsonObject?, k: String) = o?.get(k) as? kotlinx.serialization.json.JsonObject
+    fun str(o: kotlinx.serialization.json.JsonObject?, k: String) = (o?.get(k) as? kotlinx.serialization.json.JsonPrimitive)?.takeIf { it.isString }?.content
+    fun responses(t: Turn) = (t.content["parts"] as? kotlinx.serialization.json.JsonArray).orEmpty()
+        .mapNotNull { (it as? kotlinx.serialization.json.JsonObject)?.get("functionResponse") as? kotlinx.serialization.json.JsonObject }
+    fun prepares(r: kotlinx.serialization.json.JsonObject) = str(obj(obj(r, "response"), "prepared"), "taskId") == taskId
+    val atTurn = turns.indexOfFirst { t -> responses(t).any(::prepares) }
+    if (atTurn < 0) return null
+    val since = turns.subList(0, atTurn).indexOfLast { it.role == "user" && it.origin == TurnOrigin.OWNER && it.ownerWords() != null }
+    val window = turns.subList(since + 1, atTurn + 1).flatMap(::responses).takeWhile { !prepares(it) }
+    return window.filter { str(it, "name") == DRAFT_MESSAGE }.mapNotNull { str(obj(it, "response"), QUICK_REPLY_MISS) }.distinct().singleOrNull()
+}
+
+/** [alias] appears in [words] as whole words, any case (Unicode lowercasing, so "ÉLODIE" says "élodie"; Codex P3). */
+fun saysName(words: String, alias: String): Boolean = alias.isNotBlank() &&
+    Regex("(^|[^\\p{L}\\p{N}])" + Regex.escape(alias.trim().lowercase()) + "($|[^\\p{L}\\p{N}])").containsMatchIn(words.lowercase())

@@ -39,6 +39,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -125,13 +126,17 @@ class PreparedSendTest {
     }
 
     /** The production wiring of MisuraGraph for this route: UseApp's stopped message → ChatDrafter.prepared → Controller → AppSendHand. */
-    private inner class Rig(val main: Script, val hand: Hand, tap: (suspend (DisplaySession, Int, Int) -> Boolean?)? = null) {
+    private inner class Rig(val main: Script, val hand: Hand, tap: (suspend (DisplaySession, Int, Int) -> Boolean?)? = null, val hints: com.misura.phone.hands.RouteHints? = null) {
         val store = RoomSessionStore(db); val tasks = RoomTaskStore(db)
         val useApp = UseApp(screen, hand, maxActions = 6, scope = scope, log = { android.util.Log.i("MisuraAgent", it) }).also { hands += it }
         val sendHand = if (tap == null) AppSendHand(useApp) else AppSendHand(useApp, tap = tap)
         val controller = Controller(tasks, listOf(sendHand), System::currentTimeMillis, scope, reconcileDelays = listOf(300L, 300L))
-        val drafter = ChatDrafter({ emptyList() }, { "Testchat" }, tasks, controller, System::currentTimeMillis, { emptyList() })
-        init { useApp.prepareSend = drafter::prepared }
+        val drafter = ChatDrafter({ emptyList() }, { "Testchat" }, tasks, controller, System::currentTimeMillis, { emptyList() }, hints = hints)
+        init {
+            useApp.prepareSend = drafter::prepared
+            // As MisuraGraph: a confirmed send teaches the route (step 4).
+            hints?.let { h -> val learning = com.misura.phone.hands.RouteLearning(store::sessionForTask, store::turns, tasks, h); controller.onSent = { t -> scope.launch { learning.sent(t) } } }
+        }
         val agent = Agent(store, main, listOf(useApp), System::currentTimeMillis, scope, turnTimeoutMs = 300_000, drafter = drafter)
         fun home(voice: com.misura.phone.voice.Voice? = null) = rule.setContent { HomeScreen(agent, store, photos = null, openRequest = null, sends = Sends(tasks, controller, scope), voice = voice) }
         /** The message task behind the latest session's card (the card is drawn from it). */
@@ -248,6 +253,25 @@ class PreparedSendTest {
         r.main.calls shouldBe mainCalls; hand.rounds shouldBe handRounds
         chatNow("see you soon") shouldBe (1 to "")
         link.close()
+    }
+
+    /** Step 4 on the real route: a quick-reply miss, the message prepared in the app, a confirmed Send: the app is learned for that name. */
+    @Test fun aConfirmedInAppSendTeachesTheAppForTheNameTheOwnerSaid() {
+        val prefs = ctx.getSharedPreferences("route-hints-test", android.content.Context.MODE_PRIVATE).also { it.edit().clear().commit() }
+        val key = javax.crypto.KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
+        fun hints() = com.misura.phone.hands.RouteHints(prefs, com.misura.phone.store.StorageCipher({ key }, { }))
+        val missFirst: () -> BrainReply = { val a = buildJsonObject { put("to", "FriendB"); put("text", "learned route") }
+            BrainReply.Calls(model { put("functionCall", buildJsonObject { put("name", "draft_message"); put("args", a) }) }, listOf(ToolCall(null, "draft_message", a))) }
+        val hand = Hand("learned route")
+        val r = Rig(Script(missFirst, useAppCall("send learned route to FriendB")), hand, hints = hints())
+        r.home()
+        ask("tell FriendB learned route"); rule.waitUntil(30_000) { r.message()?.state == TaskState.NEEDS_APPROVAL }; waitText("Send")
+        rule.onNodeWithText("Send", substring = true).performClick()
+        rule.waitUntil(15_000) { r.message()?.state == TaskState.DONE }
+        rule.waitUntil(5_000) { hints().of("FriendB").isNotEmpty() } // read back through a new store: what a restart sees
+        hints().of("friendb").map { it.pkg to it.count } shouldBe listOf(TEST_PKG to 1)
+        chatNow("learned route") shouldBe (1 to "")
+        prefs.edit().clear().commit()
     }
 
     companion object {

@@ -100,6 +100,7 @@ object MisuraGraph {
         app.startActivity(i.setPackage(owner))
     }
 
+    private lateinit var routeLearning: com.misura.phone.hands.RouteLearning
     @Synchronized fun init(ctx: Context) {
         if (::controller.isInitialized) return
         val app = ctx.applicationContext
@@ -160,8 +161,11 @@ object MisuraGraph {
         // Debug builds only: the owner's notes and reference files, one shared notebook (its lock must be the only one).
         notebook = references?.let { com.misura.phone.brain.Notebook(brainPrefs, System::currentTimeMillis) }
         val memory = references?.let { refs -> notebook!! to refs }
+        // Apps people were reached in, learned from confirmed sends only (foundation step 4).
+        val routeHints = com.misura.phone.hands.RouteHints(app.getSharedPreferences("route_hints", Context.MODE_PRIVATE))
+        routeLearning = com.misura.phone.hands.RouteLearning(sessions::sessionForTask, sessions::turns, tasks, routeHints)
         val drafter = com.misura.phone.hands.ChatDrafter({ MisuraListener.instance?.chatsAll().orEmpty() },
-            appLabel, tasks, controller, System::currentTimeMillis, { MisuraListener.instance?.chatPackages().orEmpty() }, installedApps = { apps })
+            appLabel, tasks, controller, System::currentTimeMillis, { MisuraListener.instance?.chatPackages().orEmpty() }, installedApps = { apps }, hints = routeHints)
         useApp.prepareSend = drafter::prepared // a message typed in an app and stopped before Send becomes a task like a draft
         agent = Agent(sessions, ConfiguredBrain, listOf(com.misura.phone.notify.ReadNotifications(app), places, lookup, com.misura.phone.brain.Remember(brainPrefs)) + (memory?.let { (notebook, refs) -> listOf(com.misura.phone.brain.NoteTool(notebook), com.misura.phone.brain.RecallTool(notebook, refs)) } ?: emptyList()) + listOf(useApp, com.misura.phone.hands.OpenApp(app, { apps }) { bringParked(it) }, calendar, com.misura.phone.hands.Clock(app, useApp::beforeHiddenOpen), com.misura.phone.hands.Contacts(app), com.misura.core.agent.Directions({ url -> openDirections(app, url) }, guide = com.misura.phone.nav.Guides, times = com.misura.phone.brain.routedTravelTimes(app)), routineTool, shortcutTool), System::currentTimeMillis, scope, turnTimeoutMs = 300_000, callTimeoutMs = 60_000, // the call after a long app run carries its items and was timing out at 30 s on a slow evening
             turnContext = routes::capture,
@@ -177,7 +181,7 @@ object MisuraGraph {
             onProblem = { s, why -> ProblemAlert.showSession(app, s.id, why) }, onStep = { if (BuildConfig.DEBUG || (BuildConfig.DIAGNOSTICS && " failed: " !in it)) android.util.Log.i("MisuraAgent", it) }, // fast builds: counts and timings only (failure lines can carry error text)
             drafter = drafter)
         // A list moves on wherever you are: the next message is drafted while you're on home, and its row says who it's for.
-        controller.onSent = { t -> scope.launch { agent.taskSent(t.id) { id -> tasks.load(id)?.state.let { it == com.misura.core.task.TaskState.DONE || it == com.misura.core.task.TaskState.WAITING } } } }
+        controller.onSent = { t -> scope.launch { runCatching { routeLearning.sent(t) }; agent.taskSent(t.id) { id -> tasks.load(id)?.state.let { it == com.misura.core.task.TaskState.DONE || it == com.misura.core.task.TaskState.WAITING } } } }
         // ponytail: everyone counts as a person and "?" means a question, until the model classifies (Plan 2).
         router = Router(inbox, isPerson = { true }, asksSomething = { '?' in it.text }, maxAgeMs = INBOX_RETENTION_MS)
         MisuraListener.onCaptured = { _, c ->
