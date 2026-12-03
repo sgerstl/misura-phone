@@ -268,7 +268,7 @@ class UseApp(
         val payload = com.misura.core.task.Payload(mapOf("channel" to APP_SEND, "recipient" to "$pkg:${out.who}", "name" to out.who, "content" to out.text,
             "pkg" to pkg, "app" to app, "park" to park, "control" to target.words, "at" to target.bounds.joinToString(","), "whoAt" to out.at.joinToString(",")))
         prepared.add(park, s, pkg, System.nanoTime() + parkMs * 1_000_000)
-        val id = runCatching { make(payload) }.onFailure { log("use_app $pkg: no task for the prepared message (${it.javaClass.simpleName})") }.getOrNull() ?: run { prepared.take(park); return null }
+        val id = runCatching { make(payload) }.onFailure { log("use_app $pkg: no task for the prepared message (${it.javaClass.simpleName})") }.getOrNull() ?: run { prepared.forget(park); return null }
         log("use_app $pkg: prepared a message, the screen waits for its Send")
         scope.launch { delay(parkMs); hiddenOperation.withLock { dropPrepared(null, "expired") } }
         return buildJsonObject {

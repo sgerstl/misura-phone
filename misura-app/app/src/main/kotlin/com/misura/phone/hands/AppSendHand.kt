@@ -37,6 +37,8 @@ class PreparedScreens(private val hidden: ShizukuHiddenScreen, private val log: 
      * opened elsewhere still voids it right up to the tap (Codex P1); only its closing is left to the sender.
      */
     @Synchronized fun take(park: String): Held? = held[park]?.takeIf { !it.taken }?.also { it.taken = true }
+    /** A reservation whose task could not be made: forgotten, the run's own ending closes its screen (Codex re-check P2). */
+    @Synchronized fun forget(park: String) { held.remove(park) }
     /** Something else needs [pkg] (another run, open_app, a hidden send, the user): its screens are void now, closed when the lease allows. */
     fun invalidate(pkg: String): List<Held> = synchronized(this) { held.filterValues { it.pkg == pkg }.onEach { it.value.invalid = true }.filterValues { !it.taken }.also { m -> m.keys.forEach(held::remove) }.values.toList() }
     /** Screens past their deadline and not being sent from: taken out to be closed. */
