@@ -145,8 +145,8 @@ import java.text.DateFormat
 import java.util.Date
 
 const val ASK_FIELD = "What should we do?"
-/** After a spoken "go", how long Undo stays before the messages leave. */
-const val UNDO_MS = 3_000L
+/** After a spoken "go", how long Undo stays before the messages leave. Shared with a spoken yes over the headset. */
+const val UNDO_MS = com.misura.core.voice.UNDO_MS
 /** Places content older than this renders as name + why only (Places terms). */
 const val PLACES_MAX_AGE_MS = 30L * 24 * 3_600_000
 

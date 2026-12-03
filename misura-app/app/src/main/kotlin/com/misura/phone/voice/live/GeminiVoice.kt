@@ -35,7 +35,7 @@ internal class GeminiVoice(private val token: () -> String, private val project:
     private fun closeSpoken(): List<VoiceEvent> = spokenSoFar().also { spoken.setLength(0); turn++ }
     /** The server tells no start or end of the owner's speech: the first transcript piece or an interruption starts it, the voice's own move ends it.
      *  Words not yet transcribed while the voice is silent stay unseen (limit). */
-    private fun started() = if (speaking) emptyList() else { speaking = true; listOf(VoiceEvent.SpeechStarted) }
+    private fun started() = if (speaking) emptyList() else { speaking = true; listOf(VoiceEvent.SpeechStarted()) }
     private fun stopped() = if (!speaking) emptyList() else { speaking = false; listOf(VoiceEvent.SpeechStopped) }
 
     override fun setup() = buildJsonObject {

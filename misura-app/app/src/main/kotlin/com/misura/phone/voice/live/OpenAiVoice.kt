@@ -18,7 +18,12 @@ internal class OpenAiVoice(private val key: String, private val clock: () -> Lon
     override fun headers() = mapOf("Authorization" to "Bearer $key")
     private var responding = false
     private var talking = false
-    private var ask = false
+    /** Responses to ask for once nothing is being said, in order: a plain one for a result, one with exact words per [announce] (none overwrites another). */
+    private val asks = ArrayDeque<String>()
+    private var sentAsk: String? = null
+    /** The provider's own answers to speech are off ([manual]). */
+    private var manualOn = false
+    override val confirmsPlayback get() = true
     /** After the owner's words the server starts its own response: ours waits for that one, but not for ever. */
     private var autoUntil = 0L
     private val due = mutableListOf<String>()
@@ -26,7 +31,7 @@ internal class OpenAiVoice(private val key: String, private val clock: () -> Lon
     override fun setup() = buildJsonObject {
         put("type", "session.update")
         putJsonObject("session") {
-            put("type", "realtime"); put("instructions", instructions())
+            put("type", "realtime"); put("instructions", instructions().replace(WAITS_OK, READ_EXACTLY))
             putJsonArray("output_modalities") { add("audio") }
             putJsonObject("audio") {
                 putJsonObject("input") {
@@ -59,10 +64,21 @@ internal class OpenAiVoice(private val key: String, private val clock: () -> Lon
             put("type", "conversation.item.create")
             putJsonObject("item") { put("type", "function_call_output"); put("call_id", callId); put("output", text) }
         }.toString())
-        ask = true
+        if (PLAIN !in asks) asks.addLast(PLAIN)
         speakIfFree()?.let { add(it) }
     }
-    private fun speakIfFree(): String? = if (!ask || responding || talking || clock() < autoUntil) null else { ask = false; responding = true; """{"type":"response.create"}""" }
+    private fun speakIfFree(): String? = if (asks.isEmpty() || responding || talking || clock() < autoUntil) null else asks.removeFirst().also { responding = true; sentAsk = it }
+
+    override fun announce(text: String) = buildList {
+        asks.addLast(buildJsonObject { put("type", "response.create"); putJsonObject("response") {
+            put("instructions", "Say exactly this, word for word, and nothing else: $text"); put("tool_choice", "none") } }.toString())
+        speakIfFree()?.let { add(it) }
+    }
+    override fun manual(on: Boolean): List<String> { manualOn = on; if (on) autoUntil = 0
+        return listOf(buildJsonObject { put("type", "session.update"); putJsonObject("session") { put("type", "realtime"); putJsonObject("audio") { putJsonObject("input") {
+            putJsonObject("turn_detection") { put("type", "semantic_vad"); put("interrupt_response", true); put("create_response", !on) } } } } }.toString()) }
+    override fun respond() = buildList { if (PLAIN !in asks) asks.addLast(PLAIN); speakIfFree()?.let { add(it) } }
+    override fun clearInput() = listOf("""{"type":"input_audio_buffer.clear"}""")
 
     override fun interrupted(itemId: String, playedMs: Long) = listOf(buildJsonObject {
         put("type", "conversation.item.truncate"); put("item_id", itemId); put("content_index", 0); put("audio_end_ms", playedMs)
@@ -73,9 +89,11 @@ internal class OpenAiVoice(private val key: String, private val clock: () -> Lon
     override fun parse(message: String) = readVoice(message) { m ->
         when (m.str("type")) {
             "session.updated" -> listOf(VoiceEvent.Ready)
-            "input_audio_buffer.speech_started" -> { talking = true; listOf(VoiceEvent.SpeechStarted, VoiceEvent.Interrupted) }
+            // Its item id: the desk takes only the first item begun after a cut as an answer (foundation step 3b).
+            "input_audio_buffer.speech_started" -> { talking = true; listOf(VoiceEvent.SpeechStarted(m.str("item_id")), VoiceEvent.Interrupted) }
+            "input_audio_buffer.cleared" -> listOf(VoiceEvent.Cleared)
             // The server makes its own response to what was just said: a waiting result is spoken after that one.
-            "input_audio_buffer.speech_stopped" -> { talking = false; autoUntil = clock() + AUTO_MS; listOf(VoiceEvent.SpeechStopped) }
+            "input_audio_buffer.speech_stopped" -> { talking = false; if (!manualOn) autoUntil = clock() + AUTO_MS; listOf(VoiceEvent.SpeechStopped) }
             // From here the item exists; its words come later, perhaps after the tool call.
             "input_audio_buffer.committed" -> listOfNotNull(m.str("item_id")?.let { VoiceEvent.Heard(it, "", false) })
             "conversation.item.input_audio_transcription.completed" -> listOfNotNull(m.str("item_id")?.let { VoiceEvent.Heard(it, m.str("transcript").orEmpty(), true) })
@@ -91,10 +109,12 @@ internal class OpenAiVoice(private val key: String, private val clock: () -> Lon
                 val calls = if (!whole) emptyList() else r?.arr("output").orEmpty().mapNotNull { it as? JsonObject }
                     .filter { it.str("type") == "function_call" && it.str("name") == DO_WORK }.mapNotNull { it.str("call_id") }
                 // A response cut short is not an answer to what the owner said last.
-                calls.map { VoiceEvent.HandOver(it) } + listOfNotNull(VoiceEvent.SpeechDone.takeIf { whole })
+                // Its spoken items, only when it completed: the headset can then prove each played to its end.
+                val items = if (!whole) emptyList() else r?.arr("output").orEmpty().mapNotNull { it as? JsonObject }.filter { it.str("type") == "message" }.mapNotNull { it.str("id") }
+                calls.map { VoiceEvent.HandOver(it) } + items.map { VoiceEvent.ItemDone(it) } + listOfNotNull(VoiceEvent.SpeechDone.takeIf { whole })
             }
             "error" -> when (val code = m.obj("error")?.let { it.str("code") ?: it.str("type") }.orEmpty().filter { it.isLetterOrDigit() || it == '_' }.take(60)) {
-                "conversation_already_has_active_response" -> { responding = true; ask = true; emptyList() }
+                "conversation_already_has_active_response" -> { responding = true; asks.addFirst(sentAsk ?: PLAIN); sentAsk = null; emptyList() }
                 else -> listOf(VoiceEvent.Failed(code))
             }
             else -> emptyList()
@@ -102,5 +122,5 @@ internal class OpenAiVoice(private val key: String, private val clock: () -> Lon
     }
 
     override fun toString() = "OpenAiVoice"
-    private companion object { const val MODEL = "gpt-realtime-2.1"; const val AUTO_MS = 4_000L }
+    private companion object { const val MODEL = "gpt-realtime-2.1"; const val AUTO_MS = 4_000L; const val PLAIN = """{"type":"response.create"}""" }
 }

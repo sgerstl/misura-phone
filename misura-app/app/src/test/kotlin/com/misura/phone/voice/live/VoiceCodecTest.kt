@@ -32,7 +32,7 @@ class OpenAiVoiceTest {
     @Test fun audioFrame() { json(c.audio(byteArrayOf(1, 2))).str("audio") shouldBe "AQI=" }
     @Test fun eventsAsSent() {
         c.parse("""{"type":"session.updated","session":{}}""") shouldBe listOf(VoiceEvent.Ready)
-        c.parse("""{"type":"input_audio_buffer.speech_started"}""") shouldBe listOf(VoiceEvent.SpeechStarted, VoiceEvent.Interrupted)
+        c.parse("""{"type":"input_audio_buffer.speech_started"}""") shouldBe listOf(VoiceEvent.SpeechStarted(), VoiceEvent.Interrupted)
         c.parse("""{"type":"input_audio_buffer.speech_stopped"}""") shouldBe listOf(VoiceEvent.SpeechStopped)
         c.parse("""{"type":"input_audio_buffer.committed","item_id":"i1"}""") shouldBe listOf(VoiceEvent.Heard("i1", "", false))
         c.parse("""{"type":"conversation.item.input_audio_transcription.completed","item_id":"i1","transcript":"play jazz"}""") shouldBe listOf(VoiceEvent.Heard("i1", "play jazz", true))
@@ -109,17 +109,17 @@ class GeminiVoiceTest {
     }
     @Test fun wordsCloseBeforeTheCallThatIsAboutThem() {
         c.parse("""{"setupComplete":{}}""") shouldBe listOf(VoiceEvent.Ready)
-        c.parse("""{"serverContent":{"inputTranscription":{"text":"play "}}}""") shouldBe listOf(VoiceEvent.SpeechStarted, VoiceEvent.Heard("g0", "play ", false))
+        c.parse("""{"serverContent":{"inputTranscription":{"text":"play "}}}""") shouldBe listOf(VoiceEvent.SpeechStarted(), VoiceEvent.Heard("g0", "play ", false))
         c.parse("""{"serverContent":{"inputTranscription":{"text":"jazz"}}}""") shouldBe listOf(VoiceEvent.Heard("g0", "jazz", false))
         c.parse("""{"toolCall":{"functionCalls":[{"id":"f1","name":"do_work","args":{"x":"buy"}}]}}""") shouldBe listOf(VoiceEvent.Heard("g0", "play jazz", true), VoiceEvent.SpeechStopped, VoiceEvent.HandOver("f1"))
-        c.parse("""{"serverContent":{"inputTranscription":{"text":"and tea"}}}""") shouldBe listOf(VoiceEvent.SpeechStarted, VoiceEvent.Heard("g1", "and tea", false))
+        c.parse("""{"serverContent":{"inputTranscription":{"text":"and tea"}}}""") shouldBe listOf(VoiceEvent.SpeechStarted(), VoiceEvent.Heard("g1", "and tea", false))
     }
     @Test fun aCallWithoutWordsClosesNothing() { c.parse("""{"toolCall":{"functionCalls":[{"id":"f1","name":"do_work"}]}}""") shouldBe listOf(VoiceEvent.HandOver("f1")) }
     @Test fun otherToolsAreIgnored() { c.parse("""{"toolCall":{"functionCalls":[{"id":"f1","name":"other"}]}}""").shouldBeEmpty() }
     @Test fun audioInterruptionTurnEndAndCancellation() {
         val a = c.parse("""{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"mimeType":"audio/pcm;rate=24000","data":"AQI="}}]}}}""").single() as VoiceEvent.Audio
         a.pcm.toList() shouldBe listOf<Byte>(1, 2)
-        c.parse("""{"serverContent":{"interrupted":true}}""") shouldBe listOf(VoiceEvent.SpeechStarted, VoiceEvent.Interrupted)
+        c.parse("""{"serverContent":{"interrupted":true}}""") shouldBe listOf(VoiceEvent.SpeechStarted(), VoiceEvent.Interrupted)
         c.parse("""{"serverContent":{"turnComplete":true}}""").shouldBeEmpty() // the cut turn's own end: the owner is still talking
         c.parse("""{"serverContent":{"turnComplete":true}}""") shouldBe listOf(VoiceEvent.SpeechStopped, VoiceEvent.SpeechDone)
         c.parse("""{"toolCallCancellation":{"ids":["f1","f2"]}}""") shouldBe listOf(VoiceEvent.Cancelled(listOf("f1", "f2")))
@@ -133,12 +133,12 @@ class GeminiVoiceTest {
         c.parse("""{"serverContent":{"turnComplete":true}}""") shouldBe listOf(VoiceEvent.Said(id, "A rooftop garden."), VoiceEvent.SpeechDone)
         val b = (c.parse("""{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"data":"AQI="}}]},"outputTranscription":{"text":"Second thought"}}}""").single() as VoiceEvent.Audio).itemId
         (b != id) shouldBe true
-        c.parse("""{"serverContent":{"interrupted":true}}""") shouldBe listOf(VoiceEvent.Said(b, "Second thought"), VoiceEvent.SpeechStarted, VoiceEvent.Interrupted)
+        c.parse("""{"serverContent":{"interrupted":true}}""") shouldBe listOf(VoiceEvent.Said(b, "Second thought"), VoiceEvent.SpeechStarted(), VoiceEvent.Interrupted)
     }
     /** Codex P2: a cut turn keeps its id until its own end; words that come late update that same (talked-over) line, not the next turn's. */
     @Test fun geminiLateWordsOfACutTurnStayWithIt() {
         val a = (c.parse("""{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"data":"AQI="}}]},"outputTranscription":{"text":"old "}}}""").single() as VoiceEvent.Audio).itemId
-        c.parse("""{"serverContent":{"interrupted":true}}""") shouldBe listOf(VoiceEvent.Said(a, "old"), VoiceEvent.SpeechStarted, VoiceEvent.Interrupted)
+        c.parse("""{"serverContent":{"interrupted":true}}""") shouldBe listOf(VoiceEvent.Said(a, "old"), VoiceEvent.SpeechStarted(), VoiceEvent.Interrupted)
         c.parse("""{"serverContent":{"outputTranscription":{"text":"ending."}}}""").shouldBeEmpty()
         c.parse("""{"serverContent":{"turnComplete":true}}""") shouldBe listOf(VoiceEvent.Said(a, "old ending."))
         val b = (c.parse("""{"serverContent":{"modelTurn":{"parts":[{"inlineData":{"data":"AQI="}}]},"outputTranscription":{"text":"New reply."}}}""").single() as VoiceEvent.Audio).itemId
