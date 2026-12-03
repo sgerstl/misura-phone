@@ -91,7 +91,7 @@ internal class OpenAiVoice(private val key: String, private val clock: () -> Lon
             "session.updated" -> listOf(VoiceEvent.Ready)
             // Its item id: the desk takes only the first item begun after a cut as an answer (foundation step 3b).
             "input_audio_buffer.speech_started" -> { talking = true; listOf(VoiceEvent.SpeechStarted(m.str("item_id")), VoiceEvent.Interrupted) }
-            "input_audio_buffer.cleared" -> listOf(VoiceEvent.Cleared)
+            "input_audio_buffer.cleared" -> listOf(VoiceEvent.Cleared())
             // The server makes its own response to what was just said: a waiting result is spoken after that one.
             "input_audio_buffer.speech_stopped" -> { talking = false; if (!manualOn) autoUntil = clock() + AUTO_MS; listOf(VoiceEvent.SpeechStopped) }
             // From here the item exists; its words come later, perhaps after the tool call.

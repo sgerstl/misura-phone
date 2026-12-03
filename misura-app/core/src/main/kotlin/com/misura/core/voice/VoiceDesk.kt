@@ -32,8 +32,8 @@ sealed interface VoiceEvent {
     data class ItemDone(val itemId: String) : VoiceEvent
     /** One item of the voice's speech played to its end on the headset, every frame of it there, in a response that completed. */
     data class PlayedOut(val itemId: String) : VoiceEvent
-    /** The provider emptied its input audio as asked ([VoiceSpeaker.clearInput]): what comes after is speech from after the cut. */
-    data object Cleared : VoiceEvent
+    /** The provider emptied its input audio as asked for cut [cut] ([VoiceSpeaker.clearInput]); 0 = not known which (the link fills it in). */
+    data class Cleared(val cut: Int = 0) : VoiceEvent
     /** The provider refused a response the desk asked for: what it was to say (a readback, a line, an answer) was never said. */
     data object Refused : VoiceEvent
 }
@@ -41,14 +41,15 @@ sealed interface VoiceEvent {
 /**
  * How the desk talks back. [reply] answers a call; the rest exist only for a voice that can prove playback ([confirmsPlayback]):
  * [announce] says code's own words with no call open, [manual] turns the provider's own answers to speech off (true) while a yes or
- * no is awaited, [respond] asks for one answer to what was just said while manual, [clearInput] drops the input audio so far.
+ * no is awaited, [respond] asks for one answer to what was just said while manual, [clearInput] drops the input audio so far
+ * (capture first, then the provider) as cut [cut]; its ack comes back as [VoiceEvent.Cleared] with that number.
  */
 fun interface VoiceSpeaker {
     fun reply(callId: String, text: String)
     fun announce(text: String) {}
     fun manual(on: Boolean) {}
     fun respond() {}
-    fun clearInput() {}
+    fun clearInput(cut: Int) {}
     val confirmsPlayback: Boolean get() = false
 }
 
@@ -122,13 +123,15 @@ class VoiceDesk(
         var answer: String? = null
         /** Items started in Undo and not yet understood: nothing is sent while any is (Codex audit P1-3). */
         val unresolved = HashSet<String>()
-        var window = 0; var windowOver = false; var outcome: String? = null
+        var window = 0; var windowOver = false; var outcome: String? = null; var cut = 0
     }
     private var offer: Offer? = null
     /** The provider's own answers to speech are off: a yes or no is awaited. */
     private var manual = false
     /** Items begun while they were off: what is not an answer gets one answer asked for. */
     private val manualItems = HashSet<String>()
+    /** Cuts asked for so far: each offer's own number, so only its own ack arms it. */
+    private var cuts = 0
     /** Every owner item id seen so far. */
     private val owners = HashSet<String>()
     /** Digests the one re-ask left unclear: not read back again in this conversation until they change. */
@@ -140,7 +143,7 @@ class VoiceDesk(
         if (o.phase != Phase.OFFERED || o.said == null || o.said !in o.played) return
         // Talking over the end: no clean exchange (the readback comes again next time).
         if (talking) return void(o)
-        o.phase = Phase.CLEARING; speaker.clearInput(); onStep("readback heard to its end: clearing")
+        o.cut = ++cuts; o.phase = Phase.CLEARING; speaker.clearInput(o.cut); onStep("readback heard to its end: clearing")
         scope.launch { delay(CLEAR_MS); work.trySend { if (offer === o && o.phase == Phase.CLEARING) { onStep("no clear ack"); void(o) } } }
     }
 
@@ -254,9 +257,9 @@ class VoiceDesk(
             is VoiceEvent.PlayedOut -> offer?.takeIf { it.phase == Phase.OFFERED }?.let { it.played += e.itemId; arm(it) }
             // A refused response: nothing in flight can be trusted to have been said or asked; Undo is called off, nothing sent.
             is VoiceEvent.Refused -> offer?.takeIf { it.phase < Phase.RESOLVING }?.let { onStep("response refused"); void(it) }
-            // The link reports only the ack of the last clear it sent (it coalesces overlapping cuts).
+            // Only the ack of this offer's own cut (sent after its drain): an older one never arms a newer offer (Codex re-check 2).
             is VoiceEvent.Cleared -> {
-                offer?.takeIf { it.phase == Phase.CLEARING }?.let { it.before = owners.toSet(); it.phase = Phase.ARMED; onStep("armed") } }
+                offer?.takeIf { it.phase == Phase.CLEARING && it.cut == e.cut }?.let { it.before = owners.toSet(); it.phase = Phase.ARMED; onStep("armed") } }
             is VoiceEvent.Cancelled -> if (waiting in e.callIds) { waiting = null; held = null }
             else -> Unit
         }

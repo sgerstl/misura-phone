@@ -393,4 +393,41 @@ class VoiceGoRouteTest {
         r.owner("u6", "yes"); advanceUntilIdle()
         r.hand.sent shouldBe listOf("Dinner at 8", "Dinner at 9")
     }
+
+    /** Starts a readback with the capture's drain held, drains it and sends the clear: offer 1 waits for its ack. */
+    private fun TestScope.cutSentNoAck(r: Rig) {
+        r.owner("u1", "tell FriendA dinner at 8"); r.call("c1"); advanceUntilIdle()
+        r.voice("v1", readback); runCurrent(); r.drainNext(); runCurrent()
+        r.sent.last() shouldBe """{"type":"input_audio_buffer.clear"}"""
+    }
+
+    /** Codex re-check 2: the ack of cut 1 handled while the second readback's playout is still queued never arms offer 2. */
+    @Test fun anOldAckQueuedBehindTheNextPlayoutArmsNothing() = go {
+        val r = Rig(this, draft("FriendA", "Dinner at 8"), draft("FriendA", "Dinner at 8"), holdDrain = true); cutSentNoAck(r)
+        r.owner("u2", "write it again"); r.call("c2"); advanceUntilIdle() // offer 1 void; a new readback
+        r.voice("v2", readback); r.cleared(); runCurrent() // playout 2 and ack 1 arrive together; drain 2 still held
+        r.owner("u3", "yes"); advanceUntilIdle()
+        r.hand.sent shouldBe emptyList(); r.tasks.tasks.values.none { it.state == TaskState.DONE } shouldBe true
+    }
+
+    /** Codex re-check 2: an ack that comes very late (after the next clear went) is that old clear's, never the new one's. */
+    @Test fun aVeryLateOldAckArmsNothing() = go {
+        val r = Rig(this, draft("FriendA", "Dinner at 8"), draft("FriendA", "Dinner at 8"), holdDrain = true); cutSentNoAck(r)
+        advanceTimeBy(7_000) // no ack: offer 1 is void
+        r.owner("u2", "write it again"); r.call("c2"); advanceUntilIdle()
+        r.voice("v2", readback); runCurrent(); r.drainNext(); runCurrent() // clear 2 sent
+        r.cleared(); runCurrent() // ack 1, late
+        r.owner("u3", "yes"); advanceUntilIdle()
+        r.hand.sent shouldBe emptyList()
+    }
+
+    /** A lost ack leaves the cuts behind for good: later offers never arm (fail safe), nothing is sent. */
+    @Test fun aLostAckMakesLaterOffersFailSafe() = go {
+        val r = Rig(this, draft("FriendA", "Dinner at 8"), draft("FriendA", "Dinner at 8"), holdDrain = true); cutSentNoAck(r)
+        advanceTimeBy(7_000) // ack 1 never comes
+        r.owner("u2", "write it again"); r.call("c2"); advanceUntilIdle()
+        r.voice("v2", readback); runCurrent(); r.drainNext(); runCurrent(); r.cleared(); runCurrent() // one ack: it answers clear 1
+        r.owner("u3", "yes"); advanceUntilIdle()
+        r.hand.sent shouldBe emptyList()
+    }
 }
