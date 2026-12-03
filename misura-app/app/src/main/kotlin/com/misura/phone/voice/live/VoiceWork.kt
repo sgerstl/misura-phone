@@ -11,7 +11,9 @@ import kotlinx.coroutines.CoroutineScope
 internal class VoiceWork(private val scope: CoroutineScope, private val agent: () -> Agent, private val load: suspend (String) -> Session?,
     private val turns: suspend (String) -> List<com.misura.core.agent.Turn>, private val now: () -> Long = System::currentTimeMillis,
     /** Who the owner is (briefing and notes) and the head of their files' index, for the voice's own prompt; null = none. Debug builds only. */
-    private val about: () -> String? = { null }, private val index: () -> String? = { null }) {
+    private val about: () -> String? = { null }, private val index: () -> String? = { null },
+    /** Reads a waiting message out and sends it on a spoken ok; null = it waits for a tap on the phone. */
+    private val sends: () -> com.misura.core.voice.VoiceSends? = { null }) {
     @Volatile private var desk: VoiceDesk? = null
     /** What the voice is told when its socket opens: [VOICE_PROMPT] with who the owner is, made afresh by each [open]. The codec reads it. */
     @Volatile var instructions: String = VOICE_PROMPT; private set
@@ -40,7 +42,7 @@ internal class VoiceWork(private val scope: CoroutineScope, private val agent: (
             { id, text, context -> agent().followUp(id, text, deny = DENIED, voice = true, context = context) }, load,
             { com.misura.core.agent.ownerUtterances(turns(it)).lastOrNull() }, reply, onStep = { lastAt = now(); onStep(it) }, resume = resume,
             handedOver = if (resume != null) prev.ownWords else emptyList(), transcript = transcript,
-            waitingForApproval = { agent().awaitingApproval(it) }).also { desk = it }
+            waitingForApproval = { agent().awaitingApproval(it) }, sends = sends()).also { desk = it }
     }
 
     /** The Agent's onSettled with the voice joined to it. A throw on one side never keeps the other from hearing. */

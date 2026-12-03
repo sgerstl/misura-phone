@@ -5,8 +5,11 @@ import kotlinx.serialization.Serializable
 
 const val APPROVAL_TTL_MS = 10 * 60 * 1000L
 
-/** Only a button tap can approve. Voice prepares, it never commits (spec §4.3, §8). */
-enum class ApprovalSource { BUTTON }
+/**
+ * What approved a send. A tap on the card, or (debug builds, owner decision 2 Dec) the owner's spoken "ok" on a headset conversation after
+ * Misura read the message out in full, matched in code ([com.misura.core.voice.isVoiceOk]) and followed by a 10 s spoken undo.
+ */
+enum class ApprovalSource { BUTTON, VOICE }
 
 /** Permission to commit exactly one payload once. */
 @Serializable

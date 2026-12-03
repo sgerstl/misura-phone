@@ -115,14 +115,14 @@ class Controller(
         t.transition(TaskState.CANCELLED, clock(), "replaced by a new draft").also { store.save(it) }
     }
 
-    /** The tap approves exactly what the card showed. Null when the stored draft changed since: show it again. */
-    suspend fun approve(taskId: String, seenDigest: String): Approval? = withTask(taskId) {
+    /** The tap (or a spoken ok, [source]) approves exactly what the card showed or Misura read out. Null when the stored draft changed since. */
+    suspend fun approve(taskId: String, seenDigest: String, source: ApprovalSource = ApprovalSource.BUTTON): Approval? = withTask(taskId) {
         val t = requireNotNull(store.load(taskId)) { "no task $taskId" }
         if (t.state != TaskState.NEEDS_APPROVAL) return@withTask null
         val digest = requireNotNull(t.payload).digest()
         if (digest != seenDigest) return@withTask null
         val now = clock()
-        Approval(UUID.randomUUID().toString(), taskId, digest, now, now + APPROVAL_TTL_MS, ApprovalSource.BUTTON).also { store.saveApproval(it) }
+        Approval(UUID.randomUUID().toString(), taskId, digest, now, now + APPROVAL_TTL_MS, source).also { store.saveApproval(it) }
     }
 
     suspend fun execute(taskId: String): Task {

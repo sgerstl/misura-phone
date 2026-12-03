@@ -10,6 +10,9 @@ import com.misura.core.exec.TaskStore
 import com.misura.core.task.Task
 import com.misura.phone.notify.Chat
 import io.kotest.matchers.shouldBe
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.advanceTimeBy
+import io.kotest.matchers.string.shouldContain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -178,9 +181,11 @@ class ChatDrafterTest {
         override suspend fun delete(id: String) { saved -= id; history -= id }
         override suspend fun recent(limit: Int) = saved.keys.take(limit).mapNotNull { load(it) }
     }
-    private inner class Route(scope: TestScope, vararg replies: BrainReply) {
-        val sessions = Sessions(); val tasks = DraftTasks()
-        val controller = Controller(tasks, emptyList(), { 1000 }, scope)
+    private inner class Route(scope: TestScope, vararg replies: BrainReply, val tasks: DraftTasks = DraftTasks()) {
+        val sessions = Sessions()
+        /** What actually sends ("reply" channel, the real chat's): empty = nothing can go out. */
+        val hands = mutableListOf<com.misura.core.exec.Hand>()
+        val controller = Controller(tasks, hands, { 1000 }, scope)
         private val queue = ArrayDeque(replies.toList())
         var failure: BrainError? = null
         var ownerAsked = true
@@ -204,6 +209,48 @@ class ChatDrafterTest {
             override fun label(args: JsonObject) = "Reading"
             override fun summary(result: JsonObject): String? = null
         }), { 1000 }, scope, drafter = drafter, onSettled = { settled(it) })
+    }
+
+    /** Owner decision 2 Dec: Misura reads the waiting message out, a spoken ok sends it after 10 s; a stop keeps it. */
+    @Test fun aSpokenOkSendsTheMessageMisuraReadOut() = voiceOk(stop = false)
+    @Test fun aSpokenStopKeepsTheMessageWaiting() = voiceOk(stop = true)
+
+    private fun voiceOk(stop: Boolean) = runTest {
+        val r = Route(this, call(DRAFT_MESSAGE, buildJsonObject { put("to", "Recipient"); put("text", "See you at 7.30") }), tasks = SendTasks())
+        val sentWords = mutableListOf<String>()
+        r.hands += object : com.misura.core.exec.Hand {
+            override val id = "fixture"; override val channel = "reply"; override val lock: String? = null
+            override suspend fun prepare(p: com.misura.core.task.Payload) = com.misura.core.exec.HandResult.Prepared(p)
+            override suspend fun commit(attemptId: String, p: com.misura.core.task.Payload): com.misura.core.exec.HandResult { sentWords += p["content"]!!; return com.misura.core.exec.HandResult.Ok("fixture sent") }
+            override suspend fun check(attemptId: String, p: com.misura.core.task.Payload, dispatchedAt: Long) = com.misura.core.exec.HandResult.Ok("fixture confirmed")
+            override suspend fun cancel(attemptId: String) = com.misura.core.exec.HandResult.Unavailable("fixture")
+        }
+        val work = VoiceWork(this, { r.agent }, r.sessions::load, r.sessions::turns,
+            sends = { com.misura.phone.voice.live.VoiceCardSends({ r.agent }, { r.controller }, r.tasks::load, r.sessions::load) })
+        r.settled = work.joined({})
+        val speech = mutableListOf<String>()
+        val desk = work.open({ _, text -> speech += text })
+        desk.on(VoiceEvent.Heard("ask", "message recipient see you at 7.30", true)); desk.on(VoiceEvent.HandOver("draft")); advanceUntilIdle()
+        val readback = speech.single()
+        readback shouldContain "Message to Recipient on"
+        readback shouldContain "\"See you at 7.30\"."
+        // The voice says it (its own transcript of what it generated), then the owner answers.
+        desk.on(VoiceEvent.Said("v1", readback.removePrefix("Read this out word for word: "))); runCurrent()
+        desk.on(VoiceEvent.SpeechStarted); desk.on(VoiceEvent.Heard("ok", "Send it.", true)); desk.on(VoiceEvent.SpeechStopped); desk.on(VoiceEvent.HandOver("ok")); runCurrent()
+        advanceTimeBy(5_000); runCurrent()
+        if (stop) { desk.on(VoiceEvent.SpeechStarted); desk.on(VoiceEvent.Heard("stop", "Stop!", true)); desk.on(VoiceEvent.HandOver("stop")) }
+        advanceTimeBy(20_000); advanceUntilIdle()
+        val card = r.sessions.load(desk.sessionId!!)!!.say as Say.Approve
+        val task = r.tasks.load(card.taskId)!!
+        if (stop) {
+            sentWords shouldBe emptyList(); task.state shouldBe TaskState.NEEDS_APPROVAL
+            speech.last() shouldBe com.misura.core.voice.VOICE_STOPPED
+        } else {
+            sentWords shouldBe listOf("See you at 7.30"); task.state shouldBe TaskState.DONE
+            r.tasks.approvalFor(card.taskId)?.source shouldBe com.misura.core.approval.ApprovalSource.VOICE
+            speech.last() shouldBe "Sent to Recipient."
+        }
+        desk.close(); advanceUntilIdle()
     }
 
     @Test fun failedSendDoesNotRepinAcrossVoiceAnswers() = nonPendingSendAnswer(TaskState.FAILED)
@@ -557,9 +604,24 @@ class ChatDrafterTest {
         override suspend fun saveApproval(a: Approval): Unit = error("draft must not approve")
         override suspend fun approvalFor(taskId: String): Approval? = error("draft must not approve")
         override suspend fun claimAttempt(taskId: String, attempt: Attempt, now: Long): Attempt? = error("draft must not send")
-        override suspend fun updateAttempt(a: Attempt) = error("draft must not send")
+        override suspend fun updateAttempt(a: Attempt): Unit = error("draft must not send")
         override suspend fun openAttempts() = emptyList<Attempt>()
         override suspend fun attemptsFor(taskId: String) = emptyList<Attempt>()
+    }
+
+    /** Approvals and attempts kept in memory: a send can really run through the controller. */
+    private class SendTasks : DraftTasks() {
+        private val approvals = mutableListOf<Approval>(); private val attempts = mutableMapOf<String, Attempt>()
+        override suspend fun saveApproval(a: Approval) { approvals += a }
+        override suspend fun approvalFor(taskId: String) = approvals.lastOrNull { it.taskId == taskId }
+        override suspend fun claimAttempt(taskId: String, attempt: Attempt, now: Long): Attempt? {
+            val t = load(taskId) ?: return null
+            if (attempts.values.any { it.taskId == taskId } || t.state != TaskState.NEEDS_APPROVAL) return null
+            attempts[attempt.id] = attempt; save(com.misura.core.exec.claimTransition(t, attempt, now)); return attempt
+        }
+        override suspend fun updateAttempt(a: Attempt) { attempts[a.id] = a }
+        override suspend fun openAttempts() = attempts.values.toList()
+        override suspend fun attemptsFor(taskId: String) = attempts.values.filter { it.taskId == taskId }
     }
 
     private class ApprovalTasks : DraftTasks() {

@@ -634,8 +634,8 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
                             // The go approves exactly what this card drew: each message's own digest. One go, one tracked send per message.
                             sends?.scope?.launch {
                                 try {
-                                    agent.resumeDraft(o.s.id, say.taskId).await()
-                                    ts.forEach { t -> sends.controller.approve(t.id, t.payload!!.digest())?.let { sends.controller.execute(t.id) } ?: run { tapped = null } }
+                                    val went = com.misura.core.exec.sendApproved(agent, sends.controller, o.s.id, say.taskId, ts.map { t -> t.id to t.payload!!.digest() })
+                                    if (went.any { it == null }) tapped = null
                                 } catch (_: com.misura.phone.store.StorageUnavailableException) {
                                     withContext(Dispatchers.Main) {
                                         tapped = null

@@ -42,7 +42,8 @@ object MisuraGraph {
     var notebook: com.misura.phone.brain.Notebook? = null; private set
     /** The realtime voice's way to the agent (debug builds declare the service). */
     internal val voice = com.misura.phone.voice.live.VoiceWork(scope, { agent }, { sessions.load(it) }, { sessions.turns(it) },
-        about = { voiceAbout() }, index = { references?.indexHead(com.misura.phone.voice.live.VOICE_INDEX_MAX) })
+        about = { voiceAbout() }, index = { references?.indexHead(com.misura.phone.voice.live.VOICE_INDEX_MAX) },
+        sends = { com.misura.phone.voice.live.VoiceCardSends({ agent }, { controller }, { tasks.load(it) }, { sessions.load(it) }) })
     /** Who the owner is, short, for the voice's prompt (debug builds; set in init). */
     @Volatile private var voiceAbout: () -> String? = { null }
     /** Kept Home shortcuts: one store, shared by the shortcut tool and Home. */
