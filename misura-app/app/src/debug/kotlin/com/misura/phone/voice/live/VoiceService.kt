@@ -180,20 +180,22 @@ class VoiceService : Service() {
             val lastIn = java.util.concurrent.atomic.AtomicLong(0); val inSince = java.util.concurrent.atomic.AtomicLong(0)
             fun take(text: String) { val t = SystemClock.elapsedRealtime(); lastIn.set(t); inSince.set(t); try { link.message(text) } finally { inSince.set(0) } }
             val logged = java.util.concurrent.atomic.AtomicBoolean(false)
+            // A refused send ends the conversation under the link's lock: only the reason is kept there; the socket's failure that follows the close logs it.
+            val sendLost = java.util.concurrent.atomic.AtomicReference<String?>(null)
             // Once per conversation. The snapshot is taken before anything waits on the link's lock; the log line can never stop or delay the end.
-            fun lost(what: String, w: WebSocket, t: Throwable?, sending: Boolean = false, end: () -> Unit) {
-                val li = lastIn.get(); val ins = inSince.get(); val q = w.queueSize()
-                val real = sending || !link.isClosed() // closed already = the conversation ending, not a drop
+            fun lost(what: String, w: WebSocket, t: Throwable?, end: () -> Unit) {
+                val li = lastIn.get(); val ins = inSince.get(); val q = w.queueSize(); val sl = sendLost.get()
+                val real = sl != null || !link.isClosed() // closed already, with no refused send = the conversation ending, not a drop
                 end()
-                if (real && logged.compareAndSet(false, true)) runCatching { drop(what, q, since, li, ins, t) }
+                if (real && logged.compareAndSet(false, true)) runCatching { drop(if (sl != null) "$sl, then $what" else what, q, since, li, ins, t) }
             }
             ws = client.newWebSocket(request, object : WebSocketListener() {
                 override fun onOpen(w: WebSocket, r: Response) = link.opened(object : VoiceSocket {
                     // A socket that cannot keep up (1 MB queued, over 15 s of audio) is a lost connection.
                     override fun send(text: String): Boolean {
-                        if (w.queueSize() < 1_000_000) return w.send(text)
-                        lost("send queue full", w, null, sending = true) {}
-                        return false
+                        val q = w.queueSize()
+                        if (q >= 1_000_000) { sendLost.compareAndSet(null, "send queue full ($q B)"); return false }
+                        return w.send(text).also { if (!it) sendLost.compareAndSet(null, "send refused") }
                     }
                     override fun close() = w.cancel()
                 })
