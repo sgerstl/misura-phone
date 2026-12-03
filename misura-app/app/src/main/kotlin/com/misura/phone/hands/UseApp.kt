@@ -267,7 +267,7 @@ class UseApp(
         val park = java.util.UUID.randomUUID().toString()
         val payload = com.misura.core.task.Payload(mapOf("channel" to APP_SEND, "recipient" to "$pkg:${out.who}", "name" to out.who, "content" to out.text,
             "pkg" to pkg, "app" to app, "park" to park, "control" to target.words, "at" to target.bounds.joinToString(","), "whoAt" to out.at.joinToString(",")))
-        prepared.add(park, s, pkg, System.nanoTime() + parkMs * 1_000_000)
+        prepared.add(park, PreparedScreens.Held(s, pkg, System.nanoTime() + parkMs * 1_000_000, typed = out.text.takeIf { typedHere(s, it, out.who) }, name = out.who, whoAt = out.at))
         val id = runCatching { make(payload) }.onFailure { log("use_app $pkg: no task for the prepared message (${it.javaClass.simpleName})") }.getOrNull() ?: run { prepared.forget(park); return null }
         log("use_app $pkg: prepared a message, the screen waits for its Send")
         scope.launch { delay(parkMs); hiddenOperation.withLock { dropPrepared(null, "expired") } }
@@ -275,6 +275,28 @@ class UseApp(
             put("stopped", "before sending: the message is on the user's card with a Send button. Nothing was sent; it goes out only from that card.")
             put("prepared", buildJsonObject { put("taskId", id) })
         }
+    }
+    /**
+     * The last words Misura typed on each hidden screen and the field they went into: only those, still in that field, are ever taken
+     * back out (a draft already in the app is the owner's, and words typed into a search box don't make a chat's draft ours; Codex P1
+     * and re-check). Kept here, not in [work], which sits at the JVM's 64 KB method limit.
+     */
+    private class Typed(val text: String, val at: List<Int>, val top: Set<String>)
+    private val typedOn = java.util.WeakHashMap<DisplaySession, Typed>() // under itself
+    /** Words in the top tenth of [s] now, where an open chat's title sits (as the commit gate reads the chat's name). */
+    private fun topWords(s: DisplaySession) = ScreenReader.read(s)?.let { flatten(it, W, H, max = Int.MAX_VALUE) }.orEmpty()
+        .filter { !it.editable && it.words.isNotBlank() && (it.bounds[1] + it.bounds[3]) / 2 < H / 10 }.map { it.words }.toSet()
+    /** True when the one filled field on [s] holds [text] and is where Misura last typed exactly [text], with chat [who] open then. */
+    private fun typedHere(s: DisplaySession, text: String, who: String): Boolean {
+        val last = synchronized(typedOn) { typedOn[s] } ?: return false
+        val field = ScreenReader.read(s)?.let { flatten(it, W, H, max = Int.MAX_VALUE) }?.filter { it.editable && it.text.isNotBlank() }?.singleOrNull() ?: return false
+        return last.text == text && field.text == text && field.bounds.toList() == last.at && who in last.top
+    }
+    /** The hand's type step. */
+    private suspend fun typeInto(s: DisplaySession, e: Seen, text: String): String = when {
+        !e.editable -> "${e.line} is not a field"
+        HiddenInput.setTextAt(s, e.bounds, text) -> { val t = Typed(text, e.bounds.toList(), topWords(s)); synchronized(typedOn) { typedOn[s] = t }; "typed \"$text\" into ${e.line}" }
+        else -> "typing into ${e.line} failed"
     }
     /** Your tap on the card. A no also lets the waiting screen go; a yes keeps it for the follow-up run. */
     fun answered(id: String, yes: Boolean) { gate.answered(id, yes); if (!yes) dropParked(asked = true, "no") }
@@ -309,7 +331,8 @@ class UseApp(
     }
     /** Something else opened [pkg] (open_app, a hidden send, the user on the main screen): a screen parked on it is let go, so nothing fights over the app. */
     fun appOpened(pkg: String) {
-        prepared.invalidate(pkg).takeIf { it.isNotEmpty() }?.let { gone -> scope.launch(start = CoroutineStart.UNDISPATCHED) { hiddenOperation.withLock { gone.forEach { prepared.close(it, "app opened elsewhere") } } } }
+        // Voided at once; closed (and its typed words taken out) on the scope's thread, never inline on an accessibility callback (Codex re-check).
+        prepared.invalidate(pkg).takeIf { it.isNotEmpty() }?.let { gone -> scope.launch { hiddenOperation.withLock { gone.forEach { prepared.close(it, "app opened elsewhere") } } } }
         val p = synchronized(lock) { parked?.takeIf { it.pkg == pkg } } ?: return
         scope.launch(start = CoroutineStart.UNDISPATCHED) { hiddenOperation.withLock { releaseIfParked(p, "app opened elsewhere") } }
     }
@@ -896,7 +919,7 @@ class UseApp(
                         val text = c.args.str("text").orEmpty()
                         if (queued != null) typeCheck(s, e, c.args[FOCUSED_SEARCH] != null, ::late) { synchronized(lock) { heard.size } > plannedWith }?.let { why ->
                             if (why == LATE) return gaveUp("took too long"); queue.clear(); return@let why }
-                        when { !e.editable -> "${e.line} is not a field"; HiddenInput.setTextAt(s, e.bounds, text) -> "typed \"$text\" into ${e.line}"; else -> "typing into ${e.line} failed" }
+                        typeInto(s, e, text)
                     } ?: "no such element"
                     "key" -> when (c.args.str("name")) {
                         "back" -> { hidden.key(s, 4); "pressed back" }

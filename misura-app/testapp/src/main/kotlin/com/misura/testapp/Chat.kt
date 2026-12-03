@@ -12,10 +12,10 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.Person
 import androidx.core.app.RemoteInput
 
-/** A fake chat app: conversations live in memory and show as MessagingStyle notifications with a reply action. */
+/** A fake chat app: conversations live in memory (each keeps its unsent draft, as WhatsApp does) and show as MessagingStyle notifications with a reply action. */
 object Chat {
     data class Line(val fromSelf: Boolean, val sender: String, val text: String, val at: Long)
-    class Conv(val key: String, var sender: String, var shortcut: String? = null, var mode: String = "normal", var autoAnswer: Int = 0, val lines: MutableList<Line> = mutableListOf())
+    class Conv(val key: String, var sender: String, var shortcut: String? = null, var mode: String = "normal", var autoAnswer: Int = 0, var draft: String = "", val lines: MutableList<Line> = mutableListOf())
 
     val convs = mutableMapOf<String, Conv>()
     const val CHANNEL = "chat"

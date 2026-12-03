@@ -11,6 +11,7 @@ import com.misura.phone.hidden.ShizukuBridge
 import com.misura.phone.hidden.ShizukuHiddenScreen
 import com.misura.phone.hidden.count
 import com.misura.phone.hidden.hiddenOperation
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -28,9 +29,10 @@ fun isSendWord(label: String) = commitWord(label) in SEND_WORDS
  * of a task whose screen is gone fails visibly, nothing is sent, and nothing is typed again.
  */
 class PreparedScreens(private val hidden: ShizukuHiddenScreen, private val log: (String) -> Unit = {}) {
-    class Held(val s: DisplaySession, val pkg: String, val deadline: Long) { @Volatile var invalid = false; @Volatile var taken = false }
+    /** [typed] = the words the run typed itself (null = it found them there: the owner's, never cleared); [name] at [whoAt] = the chat. */
+    class Held(val s: DisplaySession, val pkg: String, val deadline: Long, val typed: String? = null, val name: String = "", val whoAt: List<Int> = emptyList()) { @Volatile var invalid = false; @Volatile var taken = false }
     private val held = HashMap<String, Held>() // under this
-    @Synchronized fun add(park: String, s: DisplaySession, pkg: String, deadline: Long) { held[park] = Held(s, pkg, deadline) }
+    @Synchronized fun add(park: String, h: Held) { held[park] = h }
     @Synchronized fun holds(s: DisplaySession) = held.values.any { it.s === s }
     /**
      * Takes the screen for [park] for a send; the caller closes it ([close] lets it go). It stays listed while taken, so the app being
@@ -43,9 +45,28 @@ class PreparedScreens(private val hidden: ShizukuHiddenScreen, private val log: 
     fun invalidate(pkg: String): List<Held> = synchronized(this) { held.filterValues { it.pkg == pkg }.onEach { it.value.invalid = true }.filterValues { !it.taken }.also { m -> m.keys.forEach(held::remove) }.values.toList() }
     /** Screens past their deadline and not being sent from: taken out to be closed. */
     @Synchronized fun expired(now: Long): List<Held> = held.filterValues { it.deadline <= now && !it.taken }.also { m -> m.keys.forEach(held::remove) }.values.toList()
-    suspend fun close(h: Held, why: String) {
+    /**
+     * Lets the screen go. Unless the Send was tapped ([sent]), the typed words are taken out of the field first: apps keep a chat's
+     * draft, and words left there could go out by accident later (walk 3 Dec). Only words the run typed itself, in the only field holding
+     * exactly them, on a screen still showing the app and the same chat, are taken out; anything else is left as it is. Off the caller's
+     * thread where the caller is not already on it.
+     */
+    suspend fun close(h: Held, why: String, sent: Boolean = false) {
         synchronized(this) { held.entries.removeAll { it.value === h } }
-        log("use_app ${h.pkg}: prepared screen closed why=$why"); withContext(NonCancellable) { runCatching { hidden.close(h.s) } }
+        withContext(NonCancellable + Dispatchers.Default) {
+            val cleared = !sent && runCatching { clearOurs(h) }.getOrDefault(false)
+            log("use_app ${h.pkg}: prepared screen closed why=$why${if (sent) "" else " cleared=$cleared"}")
+            runCatching { hidden.close(h.s) }
+        }
+    }
+    private suspend fun clearOurs(h: Held): Boolean {
+        val text = h.typed ?: return false
+        if (com.misura.phone.access.AppAccess.refusal(h.pkg) != null) return false // a blocked app is not read or touched (Codex re-check)
+        if (ScreenReader.root(h.s.displayId)?.packageName?.toString() != h.pkg) return false
+        val lines = flatten(ScreenReader.read(h.s) ?: return false, UseApp.W, UseApp.H, max = Int.MAX_VALUE)
+        if (lines.none { !it.editable && it.words == h.name && it.bounds.toList() == h.whoAt }) return false
+        val field = lines.filter { it.editable && it.text.isNotBlank() }.singleOrNull()?.takeIf { it.text == text } ?: return false
+        return HiddenInput.setTextAt(h.s, field.bounds, "")
     }
     internal suspend fun closeAll() = synchronized(this) { held.values.toList().also { held.clear() } }.forEach { close(it, "released") }
 }
@@ -79,6 +100,7 @@ class AppSendHand(
         val text = p["content"] ?: return HandResult.Failed("no text", dispatched = false)
         val screens = useApp.prepared
         val h = screens.take(park) ?: return HandResult.Failed("the app screen with the typed message closed; nothing was sent", dispatched = false)
+        var tapped = false
         try {
             if (h.invalid || h.pkg != pkg) return HandResult.Failed("the app was opened elsewhere; nothing was sent", dispatched = false)
             if (h.deadline <= now()) return HandResult.Failed("the typed message waited too long; nothing was sent", dispatched = false)
@@ -100,8 +122,9 @@ class AppSendHand(
             if (h.invalid || ScreenReader.userIsInApp(pkg)) return HandResult.Failed("the app was opened elsewhere; nothing was sent", dispatched = false)
             com.misura.phone.access.AppAccess.refusal(pkg)?.let { return HandResult.Failed(it, dispatched = false) }
             val b = control.bounds
+            tapped = true // from here the words may be out: they are never taken back
             when (tap(h.s, (b[0] + b[2]) / 2, (b[1] + b[3]) / 2)) {
-                false -> return HandResult.Failed("the Send tap did not go through; nothing was sent", dispatched = false)
+                false -> { tapped = false; return HandResult.Failed("the Send tap did not go through; nothing was sent", dispatched = false) }
                 null -> return HandResult.Uncertain("the Send tap was not confirmed")
                 true -> Unit
             }
@@ -119,7 +142,7 @@ class AppSendHand(
                 delay(100)
             }
             return HandResult.Uncertain("tapped Send; the message was not seen in the chat")
-        } finally { screens.close(h, "sent") }
+        } finally { screens.close(h, if (tapped) "sent" else "not sent", sent = tapped) }
     }
 
     /** The screen closed with the tap, so a later check can only repeat what the tap's own look saw. Never presses anything. */

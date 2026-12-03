@@ -316,7 +316,13 @@ class ChatActivity : Activity() {
         fun fill() { msgs.removeAllViews(); conv.lines.forEach { l -> msgs.addView(TextView(this).apply { id = R.id.message_text; text = l.text; textSize = 16f }) } }
         fill()
         col.addView(ScrollView(this).apply { addView(msgs) }, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
-        val entry = EditText(this).apply { id = R.id.entry; hint = "Message" }
+        // The unsent draft survives leaving the chat, as in WhatsApp: words left in the field are there next time.
+        val entry = EditText(this).apply { id = R.id.entry; hint = "Message"; setText(conv.draft)
+            addTextChangedListener(object : android.text.TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun afterTextChanged(s: android.text.Editable?) { conv.draft = s?.toString().orEmpty() }
+            }) }
         val send = ImageButton(this).apply {
             id = R.id.send; contentDescription = "Send"; setImageResource(android.R.drawable.ic_menu_send)
             setOnClickListener {
