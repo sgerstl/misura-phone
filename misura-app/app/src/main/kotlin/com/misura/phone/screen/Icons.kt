@@ -40,7 +40,8 @@ private val appMarks = object : LruCache<String, AppMark>(2 * 1024 * 1024) {
 
 /**
  * The real app's own one-colour mark (the themed-icon layer apps ship for Android 13+), drawn like a line icon.
- * Null when the app isn't installed or ships no such layer: callers fall back to [LineIcon] (his call, 12 Nov).
+ * Without that layer, the foreground's shape when it is a small mark ([markOf]). Null when the app isn't installed or has neither:
+ * callers fall back to [LineIcon] (his call, 12 Nov).
  */
 @Composable
 fun rememberAppMark(pkg: String, size: Dp = 16.u): ImageBitmap? {
@@ -55,23 +56,52 @@ fun rememberAppMark(pkg: String, size: Dp = 16.u): ImageBitmap? {
 fun appMark(ctx: Context, pkg: String, px: Int): ImageBitmap? {
     val key = "$pkg:$px"
     appMarks.get(key)?.let { return it.bitmap }
-    val mono = (runCatching { ctx.packageManager.getApplicationIcon(pkg) }.getOrNull() as? AdaptiveIconDrawable)?.monochrome
-    // The layer is 108 dp with the mark inside the middle 72. Draw it at its real size, then scale the middle down:
-    // some apps (Drive) wrap the layer in an InsetDrawable with fixed dp insets that swallow a 20 dp canvas entirely.
-    val layer = (108 * ctx.resources.displayMetrics.density).toInt()
-    val mark = mono?.let {
-        val full = Bitmap.createBitmap(layer, layer, Bitmap.Config.ARGB_8888)
-        it.mutate().apply { setBounds(0, 0, layer, layer) }.draw(android.graphics.Canvas(full))
-        val cut = layer / 6
-        Bitmap.createBitmap(px, px, Bitmap.Config.ARGB_8888).also { b ->
-            android.graphics.Canvas(b).drawBitmap(full, android.graphics.Rect(cut, cut, layer - cut, layer - cut),
-                android.graphics.Rect(0, 0, px, px), android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG))
-            full.recycle()
-        }.asImageBitmap()
-    }
+    // An app that declares no icon shows Android's default one (phone check 3 Dec: "Misura settings" got the robot): that is no mark of its own.
+    val icon = runCatching { ctx.packageManager.getApplicationInfo(pkg, android.content.pm.PackageManager.GET_SHARED_LIBRARY_FILES).takeIf { it.icon != 0 }?.let { ctx.packageManager.getApplicationIcon(it) } }
+        .getOrNull() as? AdaptiveIconDrawable
+    val mark = icon?.let { markOf(it, (108 * ctx.resources.displayMetrics.density).toInt(), px) }
     appMarks.put(key, AppMark(mark))
     return mark
 }
+
+/**
+ * The app's themed-icon layer; without one (owner OK 2 Dec: Urban Sports Club ships background + foreground only) the foreground's
+ * shape, when it is a mark on a background and not a picture filling the icon: it covers at most [MAX_COVER] of the 72 dp safe zone.
+ * Callers tint it, so only its alpha counts. [layer] = 108 dp in px: the layer is drawn at its real size and the middle 72 scaled down,
+ * as some apps (Drive) wrap it in an InsetDrawable with fixed dp insets that swallow a 20 dp canvas entirely.
+ */
+internal fun markOf(icon: AdaptiveIconDrawable, layer: Int, px: Int): ImageBitmap? {
+    val source = icon.monochrome ?: icon.foreground ?: return null
+    val full = Bitmap.createBitmap(layer, layer, Bitmap.Config.ARGB_8888)
+    try {
+        source.mutate().apply { setBounds(0, 0, layer, layer) }.draw(android.graphics.Canvas(full))
+        val cut = layer / 6
+        if (icon.monochrome == null) {
+            // One rule for measuring and drawing: a pixel from alpha SOLID up is the mark and keeps its own alpha (the logo's smooth edge), below
+            // it is clear. Soft shadows and glows would otherwise be counted out but drawn in, a grey patch once tinted (Codex P2).
+            val all = IntArray(layer * layer).also { full.getPixels(it, 0, layer, 0, 0, layer, layer) }
+            var hit = 0
+            for (y in 0 until layer) for (x in 0 until layer) {
+                val i = y * layer + x
+                val a = all[i] ushr 24; val on = a >= SOLID
+                all[i] = if (on) (a shl 24) or 0xFFFFFF else 0
+                if (on && x in cut until layer - cut && y in cut until layer - cut) hit++
+            }
+            val cover = hit.toFloat() / ((layer - 2 * cut) * (layer - 2 * cut))
+            // ponytail: occupancy only; a filled badge with inner detail still reads as a blob. Add a shape test if one shows up.
+            if (cover < MIN_COVER || cover > MAX_COVER) return null
+            full.setPixels(all, 0, layer, 0, 0, layer, layer)
+        }
+        return Bitmap.createBitmap(px, px, Bitmap.Config.ARGB_8888).also { b ->
+            android.graphics.Canvas(b).drawBitmap(full, android.graphics.Rect(cut, cut, layer - cut, layer - cut),
+                android.graphics.Rect(0, 0, px, px), android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG))
+        }.asImageBitmap()
+    } finally { full.recycle() }
+}
+
+private const val MAX_COVER = 0.6f
+private const val MIN_COVER = 0.02f // an empty or near-empty foreground is no mark
+private const val SOLID = 128 // alpha from which a foreground pixel is part of the mark
 
 /** Thin single-colour line icons for apps in steps (design-system §3): 16 at mockup scale, 1.4 stroke, text-2. */
 enum class Icon { Pin, Star, Bowl, Chat, Search, Note }
