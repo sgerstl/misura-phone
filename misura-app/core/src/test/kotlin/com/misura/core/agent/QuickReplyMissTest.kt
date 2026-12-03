@@ -37,7 +37,8 @@ class QuickReplyMissTest {
         val none = Draft.NoChat("Bob", emptyList(), listOf("WhatsApp" to "com.whatsapp"))
         val hinted = none.copy(reached = listOf(Triple("Signal", "org.signal", 2)))
         val split = none.copy(reached = listOf(Triple("Signal", "org.signal", 2), Triple("WhatsApp", "com.whatsapp", 1)))
-        missLine(hinted, "hi", "com.whatsapp").let { it.contains("Use use_app with com.whatsapp") shouldBe true; it.contains("org.signal") shouldBe false }
+        // A named or chosen app is never asked about again: a later miss asks only for the chat.
+        missLine(hinted, "hi", "com.whatsapp").let { it.contains("Use use_app with com.whatsapp") shouldBe true; it.contains("org.signal") shouldBe false; it.contains("which app") shouldBe false }
         missLine(hinted, "hi", null).contains("went through Signal = org.signal (2 times). Use use_app with that app, without searching other apps") shouldBe true
         missLine(split, "hi", null).contains("Ask the user which app, once.") shouldBe true
         missLine(none, "hi", null).contains("else ask the user which app, once, before any use_app run") shouldBe true
@@ -45,7 +46,8 @@ class QuickReplyMissTest {
             val m = missLine(d, "hi", app)
             m.startsWith("\"Bob\" can't be reached by a quick reply") shouldBe true
             m.contains("finds the chat, opens it, types the words") shouldBe true
-            m.contains("a longer name that starts with theirs is someone else") shouldBe true
+            m.contains("exactly one candidate that is a person's chat") shouldBe true
+            m.contains("never a longer name, never a group") shouldBe true
             m.contains("read-only") shouldBe false
         }
     }

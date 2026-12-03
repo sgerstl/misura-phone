@@ -313,6 +313,7 @@ class PreparedSendTest {
         miss shouldContain "can't be reached by a quick reply"
         miss shouldContain "send exactly \\\"first words\\\" to FriendB"
         miss shouldContain "finds the chat, opens it, types the words"
+        miss shouldContain "exactly one candidate that is a person's chat" // a decorated title is a candidate, never identity
         miss shouldNotContain "read-only"; system shouldNotContain "read-only"
         r.main.calls shouldBe 2 // draft_message, then one use_app
         val m = r.message()!!
