@@ -701,7 +701,14 @@ class Agent(
                             }
                                 ?.also { if (c.name == FIND_PLACES) facts.putAll(factsFromResult(it)); items.putAll(itemsFromResult(it)) }
                                 // A tool that stopped before something that commits asks through its own card and ends the turn.
-                                ?.also { r -> toolQuestion(r)?.let { q -> pending += { setSay(id, q) }; ended = true; asking = true } } ?: error("unknown tool ${c.name}")
+                                ?.also { r -> toolQuestion(r)?.let { q -> pending += { setSay(id, q) }; ended = true; asking = true } }
+                                // A message the tool typed and stopped before Send is a task of its own (foundation step 1): its card is a
+                                // draft's, drawn from the task, never from the result's words. Nothing later in this reply runs.
+                                ?.also { r -> preparedTask(r)?.let { tid -> drafter?.pending(tid) }?.let { d -> val first = drafts++ == 0
+                                    // More to do: this reply's other calls (they are not run now), or the request's own drafts said so before falling back here (Codex P2).
+                                    val more = unfinishedWork || reply.calls.size > index + 1 || moreAskedThisRequest(store.turns(id))
+                                    pending += { setDraft(id, turnNo, d, more, first) }; ended = true; asking = true } }
+                                ?: error("unknown tool ${c.name}")
                         }
                         tools[c.name]?.takeIf { it.ownerRequest && it.ownerAction(c.args) != null }?.let {
                             unsaved.remove(c.name)
@@ -907,6 +914,18 @@ class Agent(
         putJsonObject("functionResponse") { put("name", c.name); c.id?.let { put("id", it) }; put("response", result) }
     }
 }
+
+/** Since the owner's last words, the model drafted a message with more = true: it has more to do for this request. */
+internal fun moreAskedThisRequest(turns: List<Turn>): Boolean {
+    val since = turns.indexOfLast { t -> t.role == "user" && t.texts().isNotEmpty() && SENT_NOTE !in t.texts() }
+    return turns.drop(since + 1).filter { it.role == "model" }.any { t -> (t.content["parts"] as? JsonArray).orEmpty().any { p ->
+        val f = (p as? JsonObject)?.get("functionCall") as? JsonObject
+        (f?.get("name") as? JsonPrimitive)?.content == DRAFT_MESSAGE && ((f["args"] as? JsonObject)?.get("more") as? JsonPrimitive)?.content == "true"
+    } }
+}
+
+/** A tool result's prepared message: {"prepared": {"taskId": …}}. The task is the truth; the id only finds it. */
+fun preparedTask(result: JsonObject): String? = (result["prepared"] as? JsonObject)?.text("taskId")
 
 /** A tool result's own question for the user: {"askUser": {"id": …, "line": …, "choices": [go ahead, don't]}}. */
 fun toolQuestion(result: JsonObject): Say.Question? {

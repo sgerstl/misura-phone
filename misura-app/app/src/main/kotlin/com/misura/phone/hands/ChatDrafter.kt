@@ -49,6 +49,17 @@ class ChatDrafter(
         return Draft.Ready(id, c.name, destination, c.pkg)
     }
 
+    /**
+     * A message [UseApp] typed in an app and stopped right before Send: a message task waiting on its card, like a draft (one approval
+     * lifecycle for both). The payload was read off the app's screen by code; [AppSendHand] sends it. Returns the task id.
+     */
+    suspend fun prepared(payload: Payload): String {
+        val id = UUID.randomUUID().toString()
+        tasks.save(Task(id, "message", TaskState.PLANNING, null, emptyList(), clock(), null))
+        controller.prepare(id, payload)
+        return id
+    }
+
     override suspend fun discard(taskId: String) { controller.discard(taskId) }
 
     override suspend fun pending(taskId: String): Draft.Ready? {
