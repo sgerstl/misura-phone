@@ -221,6 +221,9 @@ class ScreenPiecesTest {
         (fallback.getPixel(24, 24) ushr 24) shouldBe 255 // the circle's middle
         (fallback.getPixel(2, 2) ushr 24) shouldBe 0 // the background never shows
         appMark(ctx, "not.installed.app", 48) shouldBe null
+        // An app that declares no icon (this one) shows Android's default: no mark of its own, the line icon stays.
+        ctx.applicationInfo.icon shouldBe 0
+        appMark(ctx, ctx.packageName, 48) shouldBe null
     }
 
     @Test fun aForegroundThatFillsTheIconIsNoMark() {

@@ -56,7 +56,9 @@ fun rememberAppMark(pkg: String, size: Dp = 16.u): ImageBitmap? {
 fun appMark(ctx: Context, pkg: String, px: Int): ImageBitmap? {
     val key = "$pkg:$px"
     appMarks.get(key)?.let { return it.bitmap }
-    val icon = runCatching { ctx.packageManager.getApplicationIcon(pkg) }.getOrNull() as? AdaptiveIconDrawable
+    // An app that declares no icon shows Android's default one (phone check 3 Dec: "Misura settings" got the robot): that is no mark of its own.
+    val icon = runCatching { ctx.packageManager.getApplicationInfo(pkg, 0).takeIf { it.icon != 0 }?.let { ctx.packageManager.getApplicationIcon(it) } }
+        .getOrNull() as? AdaptiveIconDrawable
     val mark = icon?.let { markOf(it, (108 * ctx.resources.displayMetrics.density).toInt(), px) }
     appMarks.put(key, AppMark(mark))
     return mark
