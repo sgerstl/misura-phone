@@ -17,6 +17,10 @@ data class Session(
     /** Hidden from home, still kept in Earlier. New words clear this. */
     val dismissedAt: Long? = null,
     val pendingCalls: PendingCalls? = null,
+    /** A later answer alongside a still-pending approval card. The card remains [say]; speech and screen keep this answer too. */
+    val approvalAnswer: Say.Answer? = null,
+    /** Non-gated follow-up question or problem beside a pending message; never another approval. */
+    val approvalAside: Say? = null,
 )
 
 /** Durable evidence until the ordered result turn is appended. Older sessions have no evidence. */
@@ -121,6 +125,8 @@ interface Tool {
     val userOnly: Boolean get() = false
     /** Writes only when the owner, in their own latest words, asked for it ([ownerAction]): code checks with an isolated model call and the turn's origin before [run]. Unlike [userOnly], the text may come from the whole conversation. */
     val ownerRequest: Boolean get() = false
+    /** Object of [ownerAction] in the isolated owner-request check; code-owned, never outside text. */
+    val ownerSubject: String get() = "a note"
     /** With [ownerRequest]: what the owner must have asked for in this call ("add", "edit", "delete"); null = this call needs no ask (a read). */
     fun ownerAction(args: JsonObject): String? = null
     /**

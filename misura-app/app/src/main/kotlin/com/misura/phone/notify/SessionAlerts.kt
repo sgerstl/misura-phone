@@ -39,13 +39,13 @@ sealed interface Alert {
 }
 
 /** [allSent] = every message on a finished card went out. [asked] = the user's latest words (the result's title). Null = say nothing. */
-fun alertFor(s: Session, asked: String?, allSent: Boolean = false): Alert? {
+fun alertFor(s: Session, asked: String?, allSent: Boolean = false, draftWaits: Boolean = false): Alert? {
     val title = asked?.trim()?.takeIf { it.isNotEmpty() } ?: "Misura"
     if (allSent) return Alert.Result(title, "Sent.")
     return when (val say = s.say) {
         // A tool's own stopped tap is an approval: its label ("WhatsApp · FriendA"), never the exact words it would type.
         is Say.Question -> if (say.gate != null) Alert.NeedsOk(say.label ?: "A step is waiting for your OK") else Alert.NeedsInput(say.line)
-        is Say.Approve -> Alert.NeedsOk(if (say.also.isEmpty()) "Message to ${say.name}" else "Messages to ${say.also.size + 1} people")
+        is Say.Approve -> if (draftWaits) Alert.NeedsOk(if (say.also.isEmpty()) "Message to ${say.name}" else "Messages to ${say.also.size + 1} people") else null
         is Say.Problem -> null // the existing Problems alert speaks for failures
         is Say.Answer -> if (say.line == NO_RESULT_LINE) null else Alert.Result(title, say.line)
         null -> s.places?.placeIds?.size?.takeIf { it > 0 }?.let { Alert.Result(title, "Found $it ${if (it == 1) "place" else "places"}") }
@@ -76,7 +76,7 @@ object SessionAlerts {
     /**
      * The Agent's two hooks. Each event is only a nudge: the session is read again here and must still be the one the event
      * saw (same revision and status, not dismissed, not deleted), so a stale event never posts or brings an alert back.
-     * [waiting] = every listed send task still waits for its tap (a draft that went out, failed or expired needs nobody).
+     * [waiting] = at least one listed send task still waits for its tap (a draft that went out, failed or expired needs nobody).
      */
     fun hooks(ctx: Context, store: SessionStore, scope: CoroutineScope, waiting: suspend (List<String>) -> Boolean = { true }): Pair<(Session) -> Unit, (Session) -> Unit> {
         val app = ctx.applicationContext
@@ -91,7 +91,7 @@ object SessionAlerts {
             val alert = when {
                 now.status == SessionStatus.FAILED -> null
                 !allSent && now.say is Say.Approve && !draftWaits -> null // sent, failed or expired since: not "needs your OK"
-                else -> alertFor(now, asked, allSent)
+                else -> alertFor(now, asked, allSent, draftWaits)
             }
             show(app, seen.id, alert)
         }.onFailure { Log.w("Misura", "session alert failed: ${it.javaClass.simpleName}") } } } }

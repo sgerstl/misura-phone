@@ -14,6 +14,8 @@ data class Step(
     val taskId: String? = null,
     /** Package of the app the step works through (its icon); null = line icon only. */
     val app: String? = null,
+    /** First task id of this draft group; legacy steps fall back to their turn and last card. */
+    val draftGroup: String? = null,
 )
 
 /** The place cards on screen: ids into the session's find_places results, in the model's order. */

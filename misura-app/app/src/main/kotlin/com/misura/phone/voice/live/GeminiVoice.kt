@@ -44,6 +44,11 @@ internal class GeminiVoice(private val token: () -> String, private val project:
             putJsonObject("generationConfig") { putJsonArray("responseModalities") { add("AUDIO") } }
             putJsonObject("inputAudioTranscription") {}
             putJsonObject("outputAudioTranscription") {}
+            // Closest documented control to rejecting noise starts. LOW is also the service default;
+            // Vertex Live exposes no OpenAI-style input noise-reduction filter here.
+            putJsonObject("realtimeInputConfig") {
+                putJsonObject("automaticActivityDetection") { put("startOfSpeechSensitivity", "START_SENSITIVITY_LOW") }
+            }
             putJsonObject("systemInstruction") { putJsonArray("parts") { addJsonObject { put("text", instructions()) } } }
             putJsonArray("tools") { addJsonObject { putJsonArray("functionDeclarations") { addJsonObject {
                 put("name", DO_WORK); put("description", DO_WORK_IS); putJsonObject("parameters") { put("type", "OBJECT"); putJsonObject("properties") {} }
