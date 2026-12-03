@@ -60,6 +60,17 @@ data class Seen(
     /** Has input focus (where Enter goes). */ val focused: Boolean = false,
 )
 
+/**
+ * This line is the chat title [name] that stood at [at]: same words, same left and right edges and size, moved up or down by at most its
+ * own height. A title re-centres in its bar when a status line under it comes or goes (walk 3 Dec: 22 px down after "chat changed"). Exact
+ * y never told chats apart: another chat with the same name sits at the very same pixels. The prepared Send's own control stays exact.
+ */
+fun Seen.isTitle(name: String, at: List<Int>): Boolean {
+    if (name.isEmpty() || words != name || at.size != 4) return false
+    val h = at[3] - at[1]
+    return bounds[0] == at[0] && bounds[2] == at[2] && bounds[3] - bounds[1] == h && kotlin.math.abs(bounds[1] - at[1]) <= h
+}
+
 // Whole words only, read from the id's own name (after ":id/"), the class, hint and label: "com.research.chat:id/message" is no search box (Codex review).
 private val SEARCH_WORDS = setOf("search", "query", "suche", "suchen", "url", "omnibox")
 private fun searchy(x: String) = x.substringAfter(":id/").split(Regex("[^\\p{L}]+|(?<=\\p{Ll})(?=\\p{Lu})")).any { it.lowercase() in SEARCH_WORDS }
@@ -753,7 +764,7 @@ class UseApp(
                     // ponytail: an app that names the recipient lower down gets the "name the chat" reply forever; widen per app if one turns up.
                     val who = (c.args["to"] as? JsonPrimitive)?.intOrNull?.let(seen::getOrNull)?.let(::same)
                         ?.takeIf { !it.editable && it.words.isNotBlank() && (it.bounds[1] + it.bounds[3]) / 2 < H / 10 && (target == null || !it.bounds.contentEquals(target.bounds)) }
-                    fun fits(o: CommitGate.Out) = o.text == fields.joinToString("\n") && (o.who.isEmpty() || now.any { it.words == o.who && it.bounds.toList() == o.at })
+                    fun fits(o: CommitGate.Out) = o.text == fields.joinToString("\n") && (o.who.isEmpty() || now.any { it.isTitle(o.who, o.at) })
                     // New words since the model looked can be a "don't": checked before a yes is used up, so a tap you just
                     // called off never goes out on the old yes (Codex P1). ponytail: words landing in the few ms between this
                     // line and the tap are too late, like a "stop" said as a finger comes down.

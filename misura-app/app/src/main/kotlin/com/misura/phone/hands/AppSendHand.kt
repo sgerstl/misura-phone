@@ -64,7 +64,7 @@ class PreparedScreens(private val hidden: ShizukuHiddenScreen, private val log: 
         if (com.misura.phone.access.AppAccess.refusal(h.pkg) != null) return false // a blocked app is not read or touched (Codex re-check)
         if (ScreenReader.root(h.s.displayId)?.packageName?.toString() != h.pkg) return false
         val lines = flatten(ScreenReader.read(h.s) ?: return false, UseApp.W, UseApp.H, max = Int.MAX_VALUE)
-        if (lines.none { !it.editable && it.words == h.name && it.bounds.toList() == h.whoAt }) return false
+        if (lines.none { !it.editable && it.isTitle(h.name, h.whoAt) }) return false
         val field = lines.filter { it.editable && it.text.isNotBlank() }.singleOrNull()?.takeIf { it.text == text } ?: return false
         return HiddenInput.setTextAt(h.s, field.bounds, "")
     }
@@ -73,7 +73,7 @@ class PreparedScreens(private val hidden: ShizukuHiddenScreen, private val log: 
 
 /**
  * Sends a message [UseApp] typed and stopped before Send: presses that same Send control on that same hidden screen, once. No model
- * call, no hand round, nothing typed again. Right before the tap the screen must still show the app, the chat's name where it stood,
+ * call, no hand round, nothing typed again. Right before the tap the screen must still show the app, the chat's name where it stood ([isTitle]),
  * exactly the typed text in its only filled field, and the Send control where it stood; else nothing is pressed. After the tap a short
  * read-only look decides: the text left the field and one more bubble with it showed = sent; anything else = unknown (never pressed
  * again). The screen closes with the tap: the run that typed it is over.
@@ -113,7 +113,7 @@ class AppSendHand(
             fun at(k: String) = p[k].orEmpty().split(',').mapNotNull { it.toIntOrNull() }
             val filled = lines.filter { it.editable && it.text.isNotBlank() }.map { it.text }
             if (filled != listOf(text)) return HandResult.Failed("the typed text changed; nothing was sent", dispatched = false)
-            if (lines.none { !it.editable && it.words == p["name"] && it.bounds.toList() == at("whoAt") }) return HandResult.Failed("the chat changed; nothing was sent", dispatched = false)
+            if (lines.none { !it.editable && it.isTitle(p["name"].orEmpty(), at("whoAt")) }) return HandResult.Failed("the chat changed; nothing was sent", dispatched = false)
             val control = lines.firstOrNull { !it.editable && it.words == p["control"] && it.bounds.toList() == at("at") }
                 ?: return HandResult.Failed("the Send button moved; nothing was sent", dispatched = false)
             fun ours(n: com.misura.phone.hidden.UiNode) = !n.editable && n.text == text
