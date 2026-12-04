@@ -87,6 +87,19 @@ class AgentTest {
         override suspend fun stop(): Boolean { stops++; return true }
     }
 
+    @Test fun showingARouteOpensMapsPreviewAndNeverStartsNavigation() = runTest {
+        // Baseline 4 Dec: "Show me the walking route to Alexanderplatz" started turn-by-turn navigation (3 of 3).
+        val opened = mutableListOf<String>()
+        val guide = FakeGuide()
+        val r = agent(ScriptedBrain(call("find_places"), call("directions", obj("placeId" to JsonPrimitive("A"), "mode" to JsonPrimitive("walking"), "preview" to JsonPrimitive(true))), text("Here's the route.")), places(), Directions({ opened += it }, guide = guide))
+        val id = r.agent.start("show me the walking route", TurnOrigin.OWNER); advanceUntilIdle()
+        guide.started shouldBe emptyList()
+        guide.stops shouldBe 0 // a running walk is not ended by looking at a route
+        opened.single() shouldContain "travelmode=walking"
+        opened.single() shouldNotContain "dir_action=navigate"
+        r.store.turns(id).toString() shouldContain "route preview"
+    }
+
     @Test fun walkingAndCyclingNavigateOnThePhoneItselfAndFallBackToMaps() = runTest {
         val opened = mutableListOf<String>()
         val guide = FakeGuide()
