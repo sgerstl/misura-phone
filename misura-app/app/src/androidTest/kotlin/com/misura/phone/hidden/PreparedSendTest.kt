@@ -11,6 +11,7 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.test.platform.app.InstrumentationRegistry
 import com.misura.core.agent.Agent
+import com.misura.core.agent.TurnOrigin
 import com.misura.core.agent.Brain
 import com.misura.core.agent.BrainReply
 import com.misura.core.agent.Say
@@ -207,6 +208,28 @@ class PreparedSendTest {
         rule.waitUntil(15_000) { r.message()?.state == TaskState.DONE }
         r.main.calls shouldBe mainCalls; hand.rounds shouldBe handRounds
         chatNow("on my way") shouldBe (1 to "")
+    }
+
+    /** The phone, 4 Dec: over the voice the phone went dark while the message waited, and every yes failed "another app is on the screen".
+     *  The yes goes the voice's way (ControllerVoiceSends) with the screen asleep: Send lights the parked screen again and posts once. */
+    @Test fun aVoiceYesAfterTheScreenWentDarkSendsOnce() {
+        val was = ScreenHold.wanted
+        val ui = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().uiAutomation
+        fun shell(c: String) { ui.executeShellCommand(c).close() }
+        try {
+            val r = Rig(Script(useAppCall("send see you soon to FriendB")), Hand("see you soon"))
+            runBlocking { r.agent.start("tell FriendB see you soon", TurnOrigin.OWNER, voice = true) } // as the voice hands it over
+            rule.waitUntil(30_000) { r.message()?.state == TaskState.NEEDS_APPROVAL }
+            ScreenHold.wanted = { true } // a voice conversation is on
+            shell("input keyevent KEYCODE_SLEEP"); Thread.sleep(3_000)
+            val sends = com.misura.core.voice.ControllerVoiceSends(r.tasks, r.controller)
+            runBlocking { val w = sends.waiting(listOf(r.message()!!.id)); w.size shouldBe 1; sends.send(w); sends.outcome(w) shouldBe "Sent." }
+            r.message()!!.state shouldBe TaskState.DONE
+        } finally {
+            ScreenHold.wanted = was
+            shell("input keyevent KEYCODE_WAKEUP"); shell("wm dismiss-keyguard"); Thread.sleep(1_000)
+        }
+        chatNow("see you soon") shouldBe (1 to "")
     }
 
     @Test fun aSendWhoseMessageIsNotSeenIsUnknownAndNeverTriedAgain() {

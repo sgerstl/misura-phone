@@ -79,13 +79,13 @@ fun ProblemCard(p: Say.Problem, action: String = "Try again", onRetry: () -> Uni
 
 /**
  * Drafted messages (design-system §4 approve): where and to whom, the exact text of each, and the one commit.
- * Solid orange Send is the only thing that sends, all of them on one go; Edit = say what to change. People who get the
- * same words share a block. [sending] swaps Send for a meter and blocks taps; [onUndo] (after a spoken "go") offers
- * Undo in Edit's place until the sends start.
+ * Solid orange Send is the only thing that sends, all of them on one go; Don't leaves them unsent (the same decline as a spoken no).
+ * People who get the same words share a block. [sending] swaps Send for a meter and blocks taps; [onUndo] (after a spoken "go")
+ * offers Undo in Don't's place until the sends start. [modifier] goes on the card itself (a swipe's TalkBack action).
  */
 @Composable
-fun ApproveCard(app: String, messages: List<Pair<String, String>>, sending: Boolean, onSend: () -> Unit, onEdit: () -> Unit, onUndo: (() -> Unit)? = null,
-    scroll: ScrollState = rememberScrollState()) = BoxWithConstraints(Modifier.fillMaxWidth()) {
+fun ApproveCard(app: String, messages: List<Pair<String, String>>, sending: Boolean, onSend: () -> Unit, onDont: () -> Unit, onUndo: (() -> Unit)? = null,
+    scroll: ScrollState = rememberScrollState(), modifier: Modifier = Modifier) = BoxWithConstraints(modifier.fillMaxWidth()) {
     val shape = RoundedCornerShape(LocalRadii.current.card)
     LaunchedEffect(scroll, onUndo != null) {
         if (onUndo != null) snapshotFlow { scroll.maxValue }.collect { scroll.scrollTo(it) }
@@ -107,10 +107,10 @@ fun ApproveCard(app: String, messages: List<Pair<String, String>>, sending: Bool
     Row(horizontalArrangement = Arrangement.spacedBy(M.p)) {
         MButton(if (messages.size > 1) "Send ${messages.size}" else "Send", Kind.Commit, Modifier.weight(1.6f), working = sending, onClick = onSend)
         if (onUndo != null) MButton("Undo", Kind.Secondary, Modifier.weight(0.8f), onClick = onUndo)
-        else MButton("Edit", Kind.Secondary, Modifier.weight(0.8f), enabled = !sending, onClick = onEdit)
+        else MButton("Don't", Kind.Secondary, Modifier.weight(0.8f), enabled = !sending, onClick = onDont)
     }
 }
 }
 
 @Composable
-fun ApproveCard(app: String, name: String, text: String, sending: Boolean, onSend: () -> Unit, onEdit: () -> Unit) = ApproveCard(app, listOf(name to text), sending, onSend, onEdit)
+fun ApproveCard(app: String, name: String, text: String, sending: Boolean, onSend: () -> Unit, onDont: () -> Unit) = ApproveCard(app, listOf(name to text), sending, onSend, onDont)

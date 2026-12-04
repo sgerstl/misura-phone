@@ -94,7 +94,7 @@ class DismissTest {
         val discarded = mutableListOf<String>()
         val drafter = object : Drafter {
             override suspend fun draft(to: String, text: String): Draft = error("unused")
-            override suspend fun discard(taskId: String) { discarded += taskId }
+            override suspend fun discard(taskId: String): com.misura.core.task.Task? { discarded += taskId; return null }
         }
         val agent = Agent(store, ScriptedBrain(text("unused")), emptyList(), { 5L }, this, drafter = drafter)
         val s = Session("s", SessionStatus.IDLE, 0, 1, say = Say.Approve("t", "Person", "Chat", also = listOf(Say.Also("t2", "Other"))))

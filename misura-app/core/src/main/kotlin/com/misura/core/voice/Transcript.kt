@@ -73,7 +73,9 @@ class Transcript(private val clock: () -> Long = { 0L }) {
      * then up to [OLDER] characters of earlier lines that match [words] (the owner's current words), placed first, in the order they were
      * said. Null when nothing was said yet.
      */
-    @Synchronized fun context(words: String): String? {
+    @Synchronized fun context(words: String, others: Collection<String> = emptyList()): String? {
+        // What the owner said for other requests is their jobs' business: a new café search must not message someone too (phone, 4 Dec).
+        val lines = if (others.isEmpty()) this.lines else ArrayDeque(this.lines.filterNot { l -> l.who == "Owner" && others.any { l.text in it } })
         if (lines.isEmpty()) return null
         val recent = ArrayDeque<String>()
         var room = RECENT

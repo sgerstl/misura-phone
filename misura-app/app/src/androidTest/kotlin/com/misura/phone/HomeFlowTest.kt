@@ -749,7 +749,7 @@ class HomeFlowTest {
         val args = buildJsonObject { put("to", "FriendA"); put("text", "Read every word before approving. ".repeat(25)) }
         twoChats(Script(call("draft_message", args.toString())), sent, voice = SaysOnRelease("go"), fontScale = 2f)
         ask("draft a detailed message"); waitText("Send")
-        rule.onNodeWithText("Edit").performScrollTo().performClick()
+        rule.onNodeWithContentDescription(ASK_FIELD).performClick() // Edit is gone (3 Dec): you say what to change in the field
         rule.onNodeWithContentDescription(ASK_FIELD).assert(SemanticsMatcher.expectValue(SemanticsProperties.Focused, true))
         rule.onNodeWithContentDescription(ASK_FIELD).performTextInput("Keep this unsent edit")
         rule.onNodeWithText("Send").performScrollTo().assertIsDisplayed()
@@ -784,7 +784,7 @@ class HomeFlowTest {
         fun sayGo() = rule.onNodeWithContentDescription("Hold to talk").performTouchInput { down(center); advanceEventTime(300); up() }
         sayGo(); waitText("Undo")
         sent.size shouldBe 0 // armed, not sent
-        rule.onNodeWithText("Undo").performClick(); waitText("Edit")
+        rule.onNodeWithText("Undo").performClick(); waitText("Don't")
         Thread.sleep(UNDO_MS + 500); sent.size shouldBe 0 // taken back: nothing leaves
         sayGo(); waitText("Sent.", ms = 12_000)
         sent.size shouldBe 2
@@ -1006,12 +1006,11 @@ class HomeFlowTest {
         sent shouldBe emptyList()
     }
 
-    @Test fun editFocusesTheFieldAndARedraftReplacesTheCard() {
+    @Test fun aRedraftReplacesTheCard() {
         val sent = mutableListOf<Payload>()
         val (tasks, _) = messaging(Script(draft, call("draft_message", """{"to":"FriendA","text":"Running 5 late"}""")), sent)
         ask("tell FriendA we'll be there in 5"); waitText("There in 5")
-        rule.onNodeWithText("Edit").performClick()
-        rule.onNodeWithContentDescription(ASK_FIELD).assert(SemanticsMatcher.expectValue(SemanticsProperties.Focused, true))
+        rule.onNodeWithText("Edit").assertDoesNotExist() // Send and Don't only (3 Dec)
         ask("say I'm running late"); waitText("Running 5 late")
         rule.onNodeWithText("There in 5", substring = true).assertDoesNotExist()
         rule.onAllNodes(hasText("will")).fetchSemanticsNodes().size shouldBe 0 // the replaced draft leaves no will line
