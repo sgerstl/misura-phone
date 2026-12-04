@@ -74,8 +74,9 @@ class VoiceDesk(
     private val sends: VoiceSends? = null,
     /** A spoken no: the card's decline (Agent.declineDraft), for exactly the messages read out (task id, digest). */
     private val decline: suspend (sessionId: String, expected: List<Pair<String, String>>) -> Unit = { _, _ -> },
-    /** Sessions whose result the last conversation never said (it closed first): said here once they are done (4 Dec walk). */
-    carried: Collection<String> = emptyList(),
+    /** Sessions whose result the last conversation never said (it closed first), with the words it handed over to each: said here once
+     * they are done and the voice is ready (4 Dec walk). */
+    carried: Map<String, List<String>> = emptyMap(),
 ) {
     private fun reply(call: String, text: String) = speaker.reply(call, text)
     private val approves get() = sends != null && speaker.answers
@@ -93,9 +94,11 @@ class VoiceDesk(
     /** Each session's call still waiting for its result (the latest; an older one for the same session was merged). */
     private val pending = LinkedHashMap<String, String>()
     /** Results the last conversation still owed: no call waits for them here, so they are told. */
-    private val owed = LinkedHashSet(carried)
+    private val owed = LinkedHashSet(carried.keys)
+    /** The provider took the setup: before that, anything told is lost (Codex P2: a result done while the socket still connects). */
+    private var voiceReady = false
     /** What this conversation still owes when it closes, for the next one if it carries on. ponytail: read after [close], no lock. */
-    val unanswered: Set<String> get() = pending.keys + owed
+    val unanswered: Map<String, List<String>> get() = (pending.keys + owed).associateWith { ours[it].orEmpty().toList() }
     @Volatile private var calls = 0
     val busy get() = calls > 0 || held != null
     /** Sessions with a follow-up turn still running, and sessions being opened. */
@@ -108,7 +111,10 @@ class VoiceDesk(
     private var settling = false
     private var speech = 0
     /** What this conversation handed over to each session. */
-    private val ours = HashMap<String, MutableList<String>>().apply { resume?.let { put(it, handedOver.toMutableList()) } }
+    private val ours = HashMap<String, MutableList<String>>().apply {
+        carried.forEach { (id, words) -> put(id, words.toMutableList()) }
+        resume?.let { put(it, handedOver.toMutableList()) }
+    }
     /** What this conversation handed over to [sessionId], for the next one if it carries that session on. */
     val ownWords: List<String> get() = last?.let { ours[it]?.toList() }.orEmpty()
     /** Pieces that went over before their item was complete: what still comes for that item must not go over twice. */
@@ -154,7 +160,7 @@ class VoiceDesk(
     fun settled(s: Session) { work.trySend { if (s.id in pending || s.id in owed || s.id == offer?.session) look() } }
 
     /** The voice is ready to speak: a result owed from the last conversation may already be done. */
-    fun ready() { if (owed.isNotEmpty()) work.trySend { look() } }
+    fun ready() { work.trySend { voiceReady = true; look() } }
 
     fun close() { closed = true; work.close() }
 
@@ -256,10 +262,13 @@ class VoiceDesk(
         if (sending.isNotEmpty()) return
         // Owed from the last conversation: said as it stands, no readback (the card on the phone still has its buttons).
         for (id in owed.toList()) {
-            if (id in running) continue
+            if (!voiceReady || id in running) break
             val s = load(id) ?: run { owed -= id; null } ?: continue
             if (s.status == SessionStatus.THINKING) continue
-            owed -= id; this.last = id
+            owed -= id
+            // The owner went on with it on the phone meanwhile: the answer is theirs there (Codex P2).
+            if (latestWords(id)?.let { !isOurs(id, it.trim()) } == true) { onStep("earlier result taken over on the phone"); continue }
+            this.last = id
             onStep("earlier result to the voice")
             voiceTalking = true
             speaker.tell(EARLIER + spoken(s, (s.say as? Say.Approve)?.let { waitingForApproval(it.all) } == true))

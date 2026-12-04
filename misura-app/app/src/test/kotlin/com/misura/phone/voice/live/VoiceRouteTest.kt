@@ -42,7 +42,7 @@ class VoiceRouteTest {
         private val brain = object : Brain { override suspend fun next(system: String, turns: List<Turn>, tools: List<ToolSpec>): BrainReply { hold?.let { hold = null; it.await() }; offered = tools.map { it.name }; seen = turns; return queue.removeFirst() } }
         private fun tool(n: String) = object : Tool { override val spec = ToolSpec(n, n, JsonObject(emptyMap())); override suspend fun run(args: JsonObject): JsonObject { ran += n; return JsonObject(emptyMap()) }
             override fun label(args: JsonObject) = n; override fun summary(result: JsonObject): String? = null }
-        private lateinit var agent: Agent
+        lateinit var agent: Agent
         var clock = 0L
         val work = VoiceWork(scope, { agent }, store::load, store::turns, { clock })
         init { agent = Agent(store, brain, listOf(tool("look"), tool("remember"), tool("routine"), tool("shortcut")), { 0 }, scope, onSettled = work.joined { others += it.id }) }
@@ -129,8 +129,10 @@ class VoiceRouteTest {
         // runCurrent, not advanceUntilIdle: the held model call must not run into the Agent's time limit.
         r.heard("navigate me to the castle"); r.call("c1"); runCurrent()
         r.link.failed("click or link closed"); r.clock += 4_000
-        r.link = r.connect(); r.link.message("""{"type":"session.updated","session":{}}"""); runCurrent()
-        gate.complete(Unit); advanceUntilIdle()
+        // The walk's order: the turn ended (19:04:06.9) while the new socket still connected; the voice was ready 2 s later (Codex P2).
+        r.link = r.connect(); gate.complete(Unit); advanceUntilIdle()
+        r.sent.none { "\"role\":\"system\"" in it } shouldBe true
+        r.link.message("""{"type":"session.updated","session":{}}"""); advanceUntilIdle()
         val told = r.sent.filter { "\"role\":\"system\"" in it }
         told.size shouldBe 1; told.single() shouldContain "Want me to take you there?"
         r.sent.last() shouldBe """{"type":"response.create"}"""
@@ -146,6 +148,17 @@ class VoiceRouteTest {
         r.sent.none { "Closes at two." in it } shouldBe true // not before the voice is ready
         r.link.message("""{"type":"session.updated","session":{}}"""); advanceUntilIdle()
         r.sent.single { "\"role\":\"system\"" in it } shouldContain "Closes at two."
+        r.link.close(); advanceUntilIdle()
+    }
+    @Test fun anEarlierResultTheOwnerWentOnWithOnThePhoneIsNotSaid() = runTest {
+        val r = Rig(this, says("Five minutes on foot."), says("Typed answer."))
+        val gate = CompletableDeferred<Unit>().also { r.hold = it }
+        r.heard("how far is the castle"); r.call("c1"); runCurrent()
+        r.link.failed("click or link closed")
+        val id = r.store.s.keys.single()
+        r.agent.followUp(id, "never mind, show it on the map"); gate.complete(Unit); advanceUntilIdle()
+        r.clock += 30_000; r.link = r.connect(); r.link.message("""{"type":"session.updated","session":{}}"""); advanceUntilIdle()
+        r.sent.none { "\"role\":\"system\"" in it } shouldBe true
         r.link.close(); advanceUntilIdle()
     }
     /** Task 5: the two-sided transcript is kept with the carried-on session, so "make a note of that idea" after a click still sees the idea. */
