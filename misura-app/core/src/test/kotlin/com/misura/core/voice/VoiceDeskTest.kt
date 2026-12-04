@@ -72,18 +72,18 @@ class VoiceDeskTest {
     }
     /** The voice's own end is not the owner's silence (Codex audit), and the owner's silence is not yet "nothing new was asked" (Codex review). */
     @Test fun aResultWaitsUntilTheOwnersWordsAreDealtWith() = rig {
-        heard("x"); call("a"); step(); desk.on(VoiceEvent.SpeechStarted()); settle("Done."); step(); replies shouldBe emptyList()
+        heard("x"); call("a"); step(); desk.on(VoiceEvent.SpeechStarted); settle("Done."); step(); replies shouldBe emptyList()
         desk.on(VoiceEvent.SpeechDone); step(); replies shouldBe emptyList()
         desk.on(VoiceEvent.SpeechStopped); step(); replies shouldBe emptyList()
         desk.on(VoiceEvent.SpeechDone); step(); replies shouldBe listOf("a" to "Done.")
     }
     @Test fun aResultIsNotHeldForeverByALostEvent() = rig {
-        heard("x"); call("a"); step(); desk.on(VoiceEvent.SpeechStarted()); desk.on(VoiceEvent.SpeechStopped); settle("Done."); go(); replies shouldBe listOf("a" to "Done.")
-        heard("y"); call("b"); step(); desk.on(VoiceEvent.SpeechStarted()); settle("More."); jobs.single().complete(Unit); go(); replies.last() shouldBe ("b" to "More.")
+        heard("x"); call("a"); step(); desk.on(VoiceEvent.SpeechStarted); desk.on(VoiceEvent.SpeechStopped); settle("Done."); go(); replies shouldBe listOf("a" to "Done.")
+        heard("y"); call("b"); step(); desk.on(VoiceEvent.SpeechStarted); settle("More."); jobs.single().complete(Unit); go(); replies.last() shouldBe ("b" to "More.")
     }
     /** Codex review: the work ended while the owner was correcting it. */
     @Test fun aCorrectionSpokenWhileTheResultArrivedReplacesIt() = rig {
-        heard("coffee"); call("a"); step(); desk.on(VoiceEvent.SpeechStarted()); settle("Coffee place"); desk.on(VoiceEvent.SpeechStopped); step()
+        heard("coffee"); call("a"); step(); desk.on(VoiceEvent.SpeechStarted); settle("Coffee place"); desk.on(VoiceEvent.SpeechStopped); step()
         heard("no, tea"); call("b"); desk.on(VoiceEvent.SpeechDone); step(); replies shouldBe listOf("a" to VoiceDesk.MERGED)
         settle("Tea place"); jobs.single().complete(Unit); go(); replies.last() shouldBe ("b" to "Tea place")
     }
@@ -108,7 +108,7 @@ class VoiceDeskTest {
     }
     /** Codex second re-check: Home went on while a finished result waited for the owner's silence; that result is no longer this call's. */
     @Test fun aHeldResultIsCheckedAgainBeforeItIsSpoken() = rig {
-        heard("coffee"); call("a"); step(); desk.on(VoiceEvent.SpeechStarted()); settle("Cafe A"); step()
+        heard("coffee"); call("a"); step(); desk.on(VoiceEvent.SpeechStarted); settle("Cafe A"); step()
         typed = "and Anna's letter"; sessions["s"] = sessions["s"]!!.copy(status = SessionStatus.THINKING)
         desk.on(VoiceEvent.SpeechStopped); step(); desk.on(VoiceEvent.SpeechDone); go(); replies shouldBe emptyList()
         settle("Private answer"); go(); replies shouldBe listOf("a" to VoiceDesk.TAKEN_OVER)
@@ -155,7 +155,7 @@ class VoiceDeskTest {
     }
     /** Held while talking, then a newer request came: the old result is dropped, not spoken for the new call. */
     @Test fun aHeldResultIsDroppedByANewerRequest() = rig {
-        heard("x"); call("a"); step(); desk.on(VoiceEvent.SpeechStarted()); settle("Old"); step()
+        heard("x"); call("a"); step(); desk.on(VoiceEvent.SpeechStarted); settle("Old"); step()
         desk.on(VoiceEvent.SpeechStopped.let { VoiceEvent.Heard("n", "new", true) }); call("b"); step()
         desk.on(VoiceEvent.SpeechStopped); step(); replies shouldBe listOf("a" to VoiceDesk.MERGED)
         settle("New"); jobs.single().complete(Unit); go(); replies.last() shouldBe ("b" to "New")

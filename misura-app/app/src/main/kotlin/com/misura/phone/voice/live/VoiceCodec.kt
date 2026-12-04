@@ -10,10 +10,10 @@ import kotlinx.serialization.json.contentOrNull
 /** Headset audio both ways: 24 kHz, 16 bit, mono. Both providers take it. */
 const val VOICE_RATE = 24_000
 
-/** In [VOICE_PROMPT] for a voice that can't prove playback (Gemini): a waiting message is not done. */
+/** In [VOICE_PROMPT] for a voice without the answer tool (Gemini): a waiting message is not done. */
 internal const val WAITS_OK = "If it says something waits for an OK on the phone, say that it is not done yet. "
-/** In its place for a voice that can (OpenAI, foundation step 3b): code reads the message back and handles the yes or no. */
-internal const val READ_EXACTLY = "When a result asks you to read something out word for word, say exactly those words and nothing before or after them; the owner's yes or no to it is handled for you: never answer it yourself and never call do_work for it. "
+/** In its place for a voice with it (OpenAI): code reads the message back; the owner's answer goes to [ANSWER]. */
+internal const val ANSWERS = "When a result asks you to read a message out, read it word for word and wait. When the owner answers it, call answer_send with send true for a yes (\"yes\", \"send it\", \"go ahead\") or false for a no, never do_work, then say what its result says. Anything else they say is a new request as usual. "
 
 /** The voice's whole job. It has one tool without arguments: the Agent gets the owner's own words, never this model's wording. */
 internal const val VOICE_PROMPT = "You are the voice of Misura, the owner's phone assistant, on their headphones. Speak naturally and briefly: one or two sentences of your own. " +
@@ -36,6 +36,8 @@ internal fun voicePrompt(about: String?, indexHead: String?): String {
 }
 internal const val DO_WORK = "do_work"
 internal const val DO_WORK_IS = "Does the work the owner asked for: looks things up, uses apps, acts. Takes the owner's own words; no arguments."
+internal const val ANSWER = "answer_send"
+internal const val ANSWER_IS = "The owner's answer to the message just read out to them: send true = yes, send it; false = no, don't."
 
 /** One provider's messages. Pure: no socket, no clock. Not thread-safe: one thread parses and writes. */
 internal interface VoiceCodec {
@@ -51,16 +53,8 @@ internal interface VoiceCodec {
     fun parse(message: String): List<VoiceEvent>
     /** Messages that are due now: asked after every [parse] and with every audio frame. */
     fun due(): List<String>
-    /** Whether this provider says when a response completed and acknowledges a cut, so a spoken go can be proven (foundation step 3b). */
-    val confirmsPlayback: Boolean get() = false
-    /** Code's own words, said exactly, with no call open. */
-    fun announce(text: String): List<String> = emptyList()
-    /** The provider's own answers to speech off (true) or on again. */
-    fun manual(on: Boolean): List<String> = emptyList()
-    /** One answer to what was just said, while manual. */
-    fun respond(): List<String> = emptyList()
-    /** Drop the input audio sent so far ([VoiceEvent.Cleared] once done). */
-    fun clearInput(): List<String> = emptyList()
+    /** Has the [ANSWER] tool: a waiting message is read back and the owner's yes or no settles it. */
+    val answers: Boolean get() = false
 }
 
 internal val voiceJson = Json { ignoreUnknownKeys = true }
