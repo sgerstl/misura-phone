@@ -575,7 +575,8 @@ class UseApp(
                 for (tries in 0..2) {
                     val seen = flatten(root, W, H)
                     fun norm(x: String) = x.lowercase().trim().replace(Regex("\\s+"), " ")
-                    val hits = seen.filter { e -> e.words.split(" / ").any { norm(it) == norm(title) } && photoOf(root, e.bounds, W, H) != null }
+                    // Same rule recording uses (onTile): the model may name a long title by its first words; several tiles = left to the model below.
+                    val hits = seen.filter { e -> e.words.split(" / ").any { norm(it).contains(norm(title)) } && photoOf(root, e.bounds, W, H) != null }
                     // ponytail: the match is unique on the current screen only. A second listing with the same title and price scrolling in while the
                     // first scrolls out would lend its photo (same facts, wrong twin's picture). Upgrade: require the tile to have moved by about the swipe distance.
                     val tiles = hits.mapNotNull { photoOf(root, it.bounds, W, H)?.first?.toList() }.distinct()
