@@ -177,6 +177,17 @@ class VoiceGoRouteTest {
         r.hand.sent shouldBe listOf("Dinner at 8")
     }
 
+    /** Codex re-check 4 Dec: after the readback came again, a "Send." handed over still answers it, though small talk came before. */
+    @Test fun aSendHandedOverAfterSmallTalkAndASecondReadbackSends() = go {
+        val r = Rig(this, draft("FriendA", "Dinner at 8")); offered(r)
+        val calls = r.brainCalls
+        r.owner("u2", "what is your favourite colour")
+        r.owner("u3", "yes"); r.answers("a1", true); advanceUntilIdle()
+        r.results().last() shouldBe ("a1" to VoiceDesk.READ + readback)
+        r.owner("u4", "Send."); r.call("c2"); advanceUntilIdle()
+        r.hand.sent shouldBe listOf("Dinner at 8"); r.brainCalls shouldBe calls
+    }
+
     @Test fun aQuestionAfterTheReadbackEndsItAndALaterYesSendsNothing() = go {
         val r = Rig(this, draft("FriendA", "Dinner at 8"), says("It is noon.")); offered(r)
         r.owner("u2", "what time is it"); r.call("c2"); advanceUntilIdle()

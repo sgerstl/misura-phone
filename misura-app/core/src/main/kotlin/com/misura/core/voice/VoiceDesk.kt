@@ -113,6 +113,8 @@ class VoiceDesk(
     /** The owner's [send] to the last readback, from the voice's tool ([call]) or from a whole yes or no handed over. */
     private suspend fun answer(call: String, send: Boolean) {
         val o = offer ?: run { onStep("answer without a readback"); reply(call, NOTHING_ASKED); return }
+        // What was said up to the answer was talk with the voice, not a request: it never goes to Misura later.
+        heard.clear(); open.clear()
         // Not the first thing the owner said after it (small talk came between, or the voice made a yes up): read it back again, send nothing.
         if (o.starts != 1) {
             val still = runCatching { sends!!.waiting(o.msgs.map { it.taskId }) }.getOrDefault(emptyList())
@@ -182,13 +184,14 @@ class VoiceDesk(
 
     private suspend fun handOver(call: String) {
         held = null
-        val text = words()
+        val text = words(); val last = heard.values.lastOrNull()?.toString().orEmpty()
         for (id in open) sent[id] = (sent[id].orEmpty() + heard[id]?.toString().orEmpty()).trim()
         heard.clear(); open.clear()
         if (text.isEmpty()) { onStep("hand-over without words"); if (waiting == call) waiting = null; reply(call, NO_WORDS); return }
         // A whole yes or no to the readback handed over by mistake: it answers the readback, never a new request (the 4 Dec loop).
         // Anything more ("send it to Bob instead") is a request: Misura gets it (Codex review 4 Dec).
-        if (offer != null) yesOrNo(text)?.let { if (waiting == call) waiting = null; answer(call, it); return }
+        // The last thing said decides: small talk the voice answered itself may still sit before it (Codex re-check 4 Dec).
+        if (offer != null) yesOrNo(last).let { if (it != null) { if (waiting == call) waiting = null; answer(call, it); return } }
         onStep("hand-over (${text.length} chars)")
         ours += text
         try {
