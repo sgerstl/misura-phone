@@ -47,7 +47,7 @@ class QuickReplyMissTest {
             m.startsWith("\"Bob\" can't be reached by a quick reply") shouldBe true
             m.contains("finds the chat, opens it, types the words") shouldBe true
             m.contains("exactly one candidate that is a person's chat") shouldBe true
-            m.contains("never a longer name, never a group") shouldBe true
+            m.contains("starting with it as whole words like Fipo for Fipo Wein") shouldBe true; m.contains("never a longer name") shouldBe false; m.contains("never a group") shouldBe true
             m.contains("read-only") shouldBe false
         }
     }
