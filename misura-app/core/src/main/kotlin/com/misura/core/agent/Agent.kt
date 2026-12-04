@@ -967,13 +967,13 @@ internal fun reachedLine(d: Draft.NoChat, body: String): String = when {
  * draft_message's reply when nobody of that name can be reached by a quick reply (first contact, 4 Dec). The app, in order: the one
  * the user named, the one confirmed sends went through ([reachedLine]), the one this conversation already showed them in, the only
  * messaging app installed; else ask once, before any run. Then one use_app run finds the chat, opens it, types and stops before Send:
- * no separate search run, no sweep across apps. A title with decoration after the name is a candidate; a longer name never is.
+ * no separate search run, no sweep across apps. A title that is the name, starts with it as whole words (Fipo is Fipo Wein) or adds decoration is a candidate (owner, 4 Dec).
  */
 internal fun missLine(d: Draft.NoChat, body: String, app: String?): String = quickReplyMissed(d.to) + " (no open notification from them, or it is a group). " + when {
     app != null -> "Use use_app with $app and the goal: send exactly \"$body\" to ${d.to}. "
     d.reached.isNotEmpty() -> reachedLine(d, body)
     else -> "Use the app this conversation already showed them in; else the only messaging app installed; else ask the user which app, once, before any use_app run (never try one app after another). Then use use_app with that app and the goal: send exactly \"$body\" to ${d.to}. "
-} + "That one run finds the chat, opens it, types the words and stops for the user's go right before Send: no separate search first, never stop at a typed draft. It types only for exactly one candidate that is a person's chat (their name, maybe with decoration after it; never a longer name, never a group). Several, none, or a run that did not finish: ask for the exact chat name${if (app == null) ", and which app if the user has not chosen one" else ""}. " +
+} + "That one run finds the chat, opens it, types the words and stops for the user's go right before Send: no separate search first, never stop at a typed draft. It types only for exactly one candidate that is a person's chat (their name, or a name starting with it as whole words like Fipo for Fipo Wein, maybe with decoration after it; never a group). Several, none, or a run that did not finish: ask for the exact chat name${if (app == null) ", and which app if the user has not chosen one" else ""}. " +
     "Reachable by quick reply now: ${d.known.take(10).joinToString().ifEmpty { "nobody" }} (newest first). Learned chat apps: ${d.apps.joinToString { (name, pkg) -> "$name = $pkg" }.ifEmpty { "none" }}"
 
 /** A tool result's prepared message: {"prepared": {"taskId": …}}. The task is the truth; the id only finds it. */
