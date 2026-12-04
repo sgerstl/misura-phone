@@ -485,6 +485,25 @@ class HiddenChatTest {
         }
     }
 
+    /** The model records a cut-off thing by the first words of its title (long shop titles): the repair finds the tile by the same rule recording uses and records it, no extra model call. */
+    @Test fun aCutOffItemNamedByTheStartOfItsTitleIsStillRepaired(): Unit = runBlocking {
+        var calls = 0
+        val brain = object : com.misura.core.agent.Brain {
+            override suspend fun next(system: String, turns: List<com.misura.core.agent.Turn>, tools: List<com.misura.core.agent.ToolSpec>): com.misura.core.agent.BrainReply {
+                val t = turns.last().content.toString()
+                val list = when (calls++) {
+                    0 -> listOf("tap" to args("i" to at(t, "Tall shop")))
+                    1 -> listOf("item" to args("i" to at(t, "Gold lamp"), "title" to "Gold", "price" to "50 €"))
+                    else -> { listOf("done" to args("result" to "model said done")) }
+                }
+                return com.misura.core.agent.BrainReply.Calls(kotlinx.serialization.json.buildJsonObject {}, list.map { (name, a) -> com.misura.core.agent.ToolCall(null, name, a) })
+            }
+        }
+        val r = mk(brain, maxActions = 6, filesDir = ctx.filesDir).run(goal("count" to 1))
+        calls shouldBe 2
+        itemsOf(r).map { prim(it, "price") } shouldBe listOf("50 €")
+    }
+
     /** The title is on two tiles after the scroll would be needed: nothing is scrolled or guessed, the model gets the usual message. */
     @Test fun anAmbiguousCutOffTitleIsLeftToTheModel(): Unit = runBlocking {
         var told = ""; var calls = 0
