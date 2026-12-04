@@ -13,6 +13,7 @@ import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
+import androidx.compose.ui.unit.dp
 import androidx.test.platform.app.InstrumentationRegistry
 import com.misura.core.agent.Agent
 import com.misura.core.agent.Brain
@@ -120,6 +121,19 @@ class AppSheetHomeTest {
     private fun kept(title: String, target: Target, id: String = "id-$title") =
         check(store.keep(Shortcut(id, title, null, null, target, createdAt = 1), null) == KeepResult.Kept)
     private fun fill() { kept("One", Target.AppShortcut("com.x", "1")); kept("Two", Target.AppShortcut("com.y", "2")); kept("Three", Target.AppShortcut("com.z", "3")) }
+
+    // Phone, 4 Dec: short fast flicks fell back closed (80 px in 60 ms: 0 of 4 opened). The platform VelocityTracker reads a
+    // finger as stopped when two samples are over 40 ms apart, so a flick of a few sparse samples measured 0 or even negative.
+    @Test fun aShortFastFlickWithSparseSamplesOpensTheSheet() {
+        show()
+        rule.onRoot().performTouchInput {
+            down(androidx.compose.ui.geometry.Offset(centerX, height * .3f))
+            repeat(3) { moveBy(androidx.compose.ui.geometry.Offset(0f, 20.dp.toPx()), delayMillis = 42) }
+            up()
+        }
+        rule.waitForIdle()
+        rule.onNode(notHomeLine("Other")).assertIsDisplayed()
+    }
 
     @Test fun plusHomeKeepsPublishedShortcut() {
         show(); openMenu()
