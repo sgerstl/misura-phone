@@ -90,6 +90,45 @@ class SheetKeyboardTest {
         owner.hide()
     }
 
+    // A fast flick lifts before the platform hands over the keyboard (phone, 4 Dec: 5 of 6 fast swipes fell back, keyboard
+    // popped ~370 ms after the sheet landed). The handover is kept: the keyboard joins the settle, even one that already ended.
+    @Test fun aFastFlickKeepsTheHandoverAndTheKeyboardJoinsAfterTheSheetLands() = runTest {
+        val platform = Platform()
+        val clock = BroadcastFrameClock()
+        val progress = Animatable(.3f)
+        val owner = SheetKeyboard(platform.view, CoroutineScope(coroutineContext + clock), progress, {}, {})
+        owner.beginOpen(); owner.fieldReady()
+        runCurrent(); clock.sendFrame(1L); runCurrent()
+        owner.release(true)
+        progress.snapTo(1f)
+        owner.settled(true)
+        runCurrent()
+        assertEquals(0, platform.shows)
+        val control = Controlled().apply { insets = Insets.NONE }
+        platform.listener.onReady(control, WindowInsets.Type.ime())
+        repeat(3) { frame -> runCurrent(); clock.sendFrame((frame + 2).toLong()); runCurrent() }
+        assertEquals(300, control.insets.bottom)
+        assertEquals(true, control.finished)
+        assertEquals(0, platform.shows)
+        assertEquals(1, platform.requests)
+    }
+
+    @Test fun aHandoverThatNeverComesFallsBackToThePlainShowOnce() = runTest {
+        val platform = Platform()
+        val clock = BroadcastFrameClock()
+        val owner = SheetKeyboard(platform.view, CoroutineScope(coroutineContext + clock), Animatable(1f), {}, {})
+        owner.beginOpen(); owner.fieldReady()
+        runCurrent(); clock.sendFrame(1L); runCurrent()
+        owner.release(true); owner.settled(true)
+        testScheduler.advanceTimeBy(399); runCurrent()
+        assertEquals(0, platform.shows)
+        testScheduler.advanceTimeBy(2); runCurrent(); clock.sendFrame(2L); runCurrent()
+        assertEquals(1, platform.shows)
+        val late = Controlled()
+        platform.listener.onReady(late, WindowInsets.Type.ime())
+        assertEquals(false, late.finished)
+    }
+
     @Test fun releaseBeforeReadyFallsBackOnceAndLateCallbacksCannotReopenControl() = runTest {
         val platform = Platform()
         val clock = BroadcastFrameClock()
@@ -101,7 +140,9 @@ class SheetKeyboardTest {
         runCurrent(); clock.sendFrame(1L); runCurrent()
         owner.release(true)
         runCurrent(); clock.sendFrame(2L); runCurrent()
+        assertEquals(0, platform.shows) // still waiting for the handover
         platform.listener.onCancelled(null)
+        runCurrent(); clock.sendFrame(3L); runCurrent()
         val late = Controlled()
         platform.listener.onReady(late, WindowInsets.Type.ime())
         owner.fieldReady(); owner.settled(true)
