@@ -25,7 +25,8 @@ class VoiceDeskTest {
             { id, t, c -> asked += "more:$t"; ctx += c; sessions[id] = sessions[id]!!.copy(status = SessionStatus.THINKING); CompletableDeferred<Unit>().also { jobs += it } },
             { sessions[it] }, { typed ?: asked.last().substringAfter(":") }, { c, t -> replies += c to t })
         fun heard(t: String, id: String = t, final: Boolean = true) = desk.on(VoiceEvent.Heard(id, t, final))
-        fun call(id: String) = desk.on(VoiceEvent.HandOver(id))
+        /** Most cases here go on with the same request (corrections); [follow] = false is a new request, its own thread. */
+        fun call(id: String, follow: Boolean = true) = desk.on(VoiceEvent.HandOver(id, follow))
         fun settle(line: String, id: String = "s") { val s = (sessions[id] ?: Session(id, SessionStatus.IDLE, 0, 0)).copy(status = SessionStatus.IDLE, say = Say.Answer(line)); if (id == "s") sessions[id] = s; desk.settled(s) }
         fun go() = scope.advanceUntilIdle()
         fun step() = scope.testScheduler.runCurrent()
@@ -128,7 +129,7 @@ class VoiceDeskTest {
         var s = Session("s", SessionStatus.THINKING, 0, 0)
         val desk = VoiceDesk(this, { _, _ -> error("no new session") }, { _, _, _ -> Job().also { it.complete() } }, { s }, { "quiet open late" }, { c, t -> replies += c to t },
             resume = "s", handedOver = listOf("coffee", "quiet"))
-        desk.on(VoiceEvent.Heard("i", "open late", true)); desk.on(VoiceEvent.HandOver("c")); testScheduler.runCurrent()
+        desk.on(VoiceEvent.Heard("i", "open late", true)); desk.on(VoiceEvent.HandOver("c", true)); testScheduler.runCurrent()
         s = s.copy(status = SessionStatus.IDLE, say = Say.Answer("Place")); desk.settled(s); advanceUntilIdle()
         replies shouldBe listOf("c" to "Place")
         desk.close()
@@ -139,12 +140,12 @@ class VoiceDeskTest {
         var s: Session? = Session("s", SessionStatus.THINKING, 0, 0)
         val turn = Job()
         val desk = VoiceDesk(this, { _, _ -> "s" }, { _, _, _ -> turn }, { s }, { null }, { c, t -> replies += c to t }, resume = "s")
-        desk.on(VoiceEvent.Heard("i", "more", true)); desk.on(VoiceEvent.HandOver("c")); testScheduler.runCurrent()
+        desk.on(VoiceEvent.Heard("i", "more", true)); desk.on(VoiceEvent.HandOver("c", true)); testScheduler.runCurrent()
         s = null; turn.complete(); advanceUntilIdle()
         replies shouldBe listOf("c" to VoiceDesk.FAILED)
         desk.close()
         val failing = VoiceDesk(this, { _, _ -> "s" }, { _, _, _ -> Job() }, { error("store down") }, { null }, { c, t -> replies += c to t }, resume = "s")
-        failing.on(VoiceEvent.Heard("j", "again", true)); failing.on(VoiceEvent.HandOver("d")); advanceUntilIdle()
+        failing.on(VoiceEvent.Heard("j", "again", true)); failing.on(VoiceEvent.HandOver("d", true)); advanceUntilIdle()
         replies.last() shouldBe ("d" to VoiceDesk.FAILED)
         failing.close()
     }

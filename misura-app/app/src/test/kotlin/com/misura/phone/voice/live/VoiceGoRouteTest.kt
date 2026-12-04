@@ -106,7 +106,7 @@ class VoiceGoRouteTest {
             link.message("""{"type":"input_audio_buffer.speech_stopped"}"""); link.message("""{"type":"input_audio_buffer.committed","item_id":"$item"}""")
             link.message(buildJsonObject { put("type", "conversation.item.input_audio_transcription.completed"); put("item_id", item); put("transcript", words) }.toString())
         }
-        fun call(id: String) = link.message("""{"type":"response.done","response":{"status":"completed","output":[{"type":"function_call","name":"do_work","call_id":"$id","arguments":"{}"}]}}""")
+        fun call(id: String, follow: Boolean = false) = link.message("""{"type":"response.done","response":{"status":"completed","output":[{"type":"function_call","name":"do_work","call_id":"$id","arguments":"{\"follow_up\":$follow}"}]}}""")
         /** The voice heard an answer to the readback and called answer_send. */
         fun answers(id: String, send: Boolean) = link.message(buildJsonObject { put("type", "response.done"); putJsonObject("response") { put("status", "completed"); putJsonArray("output") { addJsonObject {
             put("type", "function_call"); put("name", "answer_send"); put("call_id", id); put("arguments", "{\"send\":$send}") } } } }.toString())
@@ -194,6 +194,35 @@ class VoiceGoRouteTest {
         r.results().last() shouldBe ("c2" to "It is noon.")
         r.answers("a1", true); advanceUntilIdle()
         r.hand.sent shouldBe emptyList(); r.task().state shouldBe TaskState.NEEDS_APPROVAL
+    }
+
+    /** The phone, 4 Dec: café search, Spotify and a message in one conversation all went into one thread and cut each other off.
+     *  Each new request is now its own session; every call gets its own result. */
+    @Test fun threeRequestsInOneConversationAreThreeThreadsEachAnswered() = go {
+        val r = Rig(this, says("Found 3 cafés."), says("Playing."), says("It is noon."))
+        r.owner("u1", "find cafés nearby"); r.call("c1")
+        r.owner("u2", "play jazz on spotify"); r.call("c2")
+        r.owner("u3", "what time is it"); r.call("c3"); advanceUntilIdle()
+        r.store.s.size shouldBe 3
+        r.results().toMap() shouldBe mapOf("c1" to "Found 3 cafés.", "c2" to "Playing.", "c3" to "It is noon.")
+    }
+
+    @Test fun aFollowUpGoesOnInTheSameThread() = go {
+        val r = Rig(this, says("Found 3 cafés."), says("The second one is quiet."))
+        r.owner("u1", "find cafés nearby"); r.call("c1"); advanceUntilIdle()
+        r.owner("u2", "which one is quiet"); r.call("c2", follow = true); advanceUntilIdle()
+        r.store.s.size shouldBe 1; r.results().last() shouldBe ("c2" to "The second one is quiet.")
+    }
+
+    /** Codex audit: another thread's result never lands between a readback and its yes, so the yes sends the message read out. */
+    @Test fun aReadbackYesIsNotTakenByAnotherThreadsResult() = go {
+        val r = Rig(this, draft("FriendA", "Dinner at 8"), says("It is noon."))
+        r.owner("u1", "tell FriendA dinner at 8"); r.call("c1")
+        r.owner("u2", "what time is it"); r.call("c2"); advanceUntilIdle()
+        r.results() shouldBe listOf("c1" to VoiceDesk.READ + readback) // the time waits for the answer
+        r.owner("u3", "yes"); r.answers("a1", true); advanceUntilIdle()
+        r.hand.sent shouldBe listOf("Dinner at 8")
+        r.results().map { it.first } shouldBe listOf("c1", "a1", "c2")
     }
 
     /** Gemini has no answer tool: the old way, the message waits for the OK on the phone. */

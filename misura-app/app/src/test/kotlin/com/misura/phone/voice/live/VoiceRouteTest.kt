@@ -49,7 +49,8 @@ class VoiceRouteTest {
         var link = connect()
         fun heard(t: String) { link.message("""{"type":"input_audio_buffer.committed","item_id":"$t"}"""); link.message("""{"type":"conversation.item.input_audio_transcription.completed","item_id":"$t","transcript":"$t"}""") }
         fun said(item: String, t: String) = link.message("""{"type":"response.output_audio_transcript.done","item_id":"$item","transcript":"$t"}""")
-        fun call(id: String) = link.message("""{"type":"response.done","response":{"status":"completed","output":[{"type":"function_call","name":"do_work","call_id":"$id","arguments":"{\"request\":\"buy a car\"}"}]}}""")
+        /** [follow] = the voice marked it a follow-up (same thread). */
+        fun call(id: String, follow: Boolean = false) = link.message("""{"type":"response.done","response":{"status":"completed","output":[{"type":"function_call","name":"do_work","call_id":"$id","arguments":"{\"follow_up\":$follow}"}]}}""")
         fun results() = sent.filter { "function_call_output" in it }.map { Json.parseToJsonElement(it).jsonObject["item"]!!.jsonObject.let { i -> i["call_id"]!!.jsonPrimitive.content to i["output"]!!.jsonPrimitive.content } }
     }
 
@@ -94,7 +95,7 @@ class VoiceRouteTest {
     @Test fun deniedToolsAreNeitherOfferedNorRunOnTheFirstOrALaterTurn() = runTest {
         val r = Rig(this, calls("remember"), says("no"), calls("shortcut"), says("no again"))
         r.heard("remember my pin"); r.call("c1"); advanceUntilIdle(); r.offered.none { it in VoiceWork.DENIED } shouldBe true
-        r.heard("make a shortcut"); r.call("c2"); advanceUntilIdle(); r.offered.none { it in VoiceWork.DENIED } shouldBe true
+        r.heard("make a shortcut"); r.call("c2", follow = true); advanceUntilIdle(); r.offered.none { it in VoiceWork.DENIED } shouldBe true
         r.ran.shouldBeEmpty(); r.store.s.size shouldBe 1 // the same session carries on
         r.link.close(); advanceUntilIdle()
     }
@@ -108,7 +109,7 @@ class VoiceRouteTest {
         val r = Rig(this, calls("look"), says("Navigating."), says("Playing it again."), says("Hello."))
         r.heard("navigate me to the cafe"); r.call("c1"); advanceUntilIdle()
         r.link.failed("audio taken by another app"); r.clock += 2 * 60_000
-        r.link = r.connect(); r.heard("play it again"); r.call("c2"); advanceUntilIdle()
+        r.link = r.connect(); r.heard("play it again"); r.call("c2", follow = true); advanceUntilIdle()
         r.store.s.size shouldBe 1 // the same session
         r.store.t.values.single().toString() shouldContain "navigate me to the cafe"
         r.results().last() shouldBe ("c2" to "Playing it again.")
@@ -123,7 +124,7 @@ class VoiceRouteTest {
         val r = Rig(this, says("Navigating."), says("Noted."), says("Hello."))
         r.said("o1", "A rooftop garden could work."); r.heard("navigate me to the cafe"); r.call("c1"); advanceUntilIdle()
         r.link.failed("audio taken by another app"); r.clock += 2 * 60_000
-        r.link = r.connect(); r.heard("make a note of that idea"); r.call("c2"); advanceUntilIdle()
+        r.link = r.connect(); r.heard("make a note of that idea"); r.call("c2", follow = true); advanceUntilIdle()
         val parts = r.seen.last { it.role == "user" }.content["parts"]!!.jsonArray.map { it.jsonObject["text"]!!.jsonPrimitive.content }
         parts.first() shouldBe "make a note of that idea"
         parts[1] shouldContain "Misura: A rooftop garden could work.\nOwner: navigate me to the cafe"

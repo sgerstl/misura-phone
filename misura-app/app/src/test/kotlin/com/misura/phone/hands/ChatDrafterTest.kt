@@ -229,7 +229,7 @@ class ChatDrafterTest {
         // Controller outcomes are synthetic here; HomePendingDraftTest covers an actual failed execute after Send.
         r.tasks.save(r.tasks.load(card.taskId)!!.copy(state = TaskState.DONE))
         r.tasks.save(r.tasks.load(card.also.single().taskId)!!.copy(state = state))
-        desk.on(VoiceEvent.Heard("answer", "a later question", true)); desk.on(VoiceEvent.HandOver("answer")); advanceUntilIdle()
+        desk.on(VoiceEvent.Heard("answer", "a later question", true)); desk.on(VoiceEvent.HandOver("answer", true)); advanceUntilIdle()
         val s = r.sessions.load(id)!!
         listOf(s.say == Say.Answer("A later answer."), VoiceDesk.NEEDS_OK !in speech.last(),
             alertFor(s, "a later question") == Alert.Result("a later question", "A later answer.")) shouldBe listOf(true, true, true)
@@ -366,7 +366,7 @@ class ChatDrafterTest {
         spoken.single() shouldBe VoiceDesk.NEEDS_OK
         val id = desk.sessionId!!
         val task = (r.sessions.load(id)!!.say as Say.Approve).taskId
-        desk.on(VoiceEvent.Heard("i2", "don't send it", true)); desk.on(VoiceEvent.HandOver("c2")); advanceUntilIdle()
+        desk.on(VoiceEvent.Heard("i2", "don't send it", true)); desk.on(VoiceEvent.HandOver("c2", true)); advanceUntilIdle()
         r.tasks.load(task)!!.state shouldBe TaskState.CANCELLED
         spoken shouldBe listOf(VoiceDesk.NEEDS_OK, "Left it.")
         r.sessions.turns(id).filter { it.origin == TurnOrigin.OWNER }.all { it.voice } shouldBe true

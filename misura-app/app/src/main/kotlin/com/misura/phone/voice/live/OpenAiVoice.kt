@@ -46,7 +46,7 @@ internal class OpenAiVoice(private val key: String, private val clock: () -> Lon
             }
             putJsonArray("tools") { addJsonObject {
                 put("type", "function"); put("name", DO_WORK); put("description", DO_WORK_IS)
-                putJsonObject("parameters") { put("type", "object"); putJsonObject("properties") {} }
+                putJsonObject("parameters") { put("type", "object"); putJsonObject("properties") { putJsonObject(FOLLOW_UP) { put("type", "boolean"); put("description", FOLLOW_UP_IS) } } }
             }; addJsonObject {
                 put("type", "function"); put("name", ANSWER); put("description", ANSWER_IS)
                 putJsonObject("parameters") { put("type", "object"); putJsonObject("properties") { putJsonObject("send") { put("type", "boolean") } }
@@ -96,7 +96,7 @@ internal class OpenAiVoice(private val key: String, private val clock: () -> Lon
                 val calls = if (!whole) emptyList() else r?.arr("output").orEmpty().mapNotNull { it as? JsonObject }.filter { it.str("type") == "function_call" }
                 // A response cut short is not an answer to what the owner said last.
                 calls.mapNotNull { c -> val id = c.str("call_id") ?: return@mapNotNull null
-                    when (c.str("name")) { DO_WORK -> VoiceEvent.HandOver(id); ANSWER -> sendArg(c.str("arguments"))?.let { VoiceEvent.Answer(id, it) }; else -> null }
+                    when (c.str("name")) { DO_WORK -> VoiceEvent.HandOver(id, boolArg(c.str("arguments"), FOLLOW_UP) == true); ANSWER -> sendArg(c.str("arguments"))?.let { VoiceEvent.Answer(id, it) }; else -> null }
                 } + listOfNotNull(VoiceEvent.SpeechDone.takeIf { whole })
             }
             "error" -> when (val code = m.obj("error")?.let { it.str("code") ?: it.str("type") }.orEmpty().filter { it.isLetterOrDigit() || it == '_' }.take(60)) {
@@ -108,7 +108,8 @@ internal class OpenAiVoice(private val key: String, private val clock: () -> Lon
     }
 
     /** {"send": true|false}; anything else is no answer. */
-    private fun sendArg(args: String?): Boolean? = runCatching { ((voiceJson.parseToJsonElement(args!!) as JsonObject)["send"] as JsonPrimitive).takeIf { !it.isString }?.content?.toBooleanStrictOrNull() }.getOrNull()
+    private fun sendArg(args: String?): Boolean? = boolArg(args, "send")
+    private fun boolArg(args: String?, key: String): Boolean? = runCatching { ((voiceJson.parseToJsonElement(args!!) as JsonObject)[key] as JsonPrimitive).takeIf { !it.isString }?.content?.toBooleanStrictOrNull() }.getOrNull()
 
     override fun toString() = "OpenAiVoice"
     private companion object { const val MODEL = "gpt-realtime-2.1"; const val AUTO_MS = 4_000L }

@@ -35,7 +35,10 @@ internal fun voicePrompt(about: String?, indexHead: String?): String {
     return VOICE_PROMPT + "\n\nWho you are talking to:\n" + a + (if (i.isEmpty()) "" else INDEX_HEAD + i)
 }
 internal const val DO_WORK = "do_work"
-internal const val DO_WORK_IS = "Does the work the owner asked for: looks things up, uses apps, acts. Takes the owner's own words; no arguments."
+internal const val DO_WORK_IS = "Does the work the owner asked for: looks things up, uses apps, acts. Takes the owner's own words. Each new request is its own job and runs beside the others: call it once per request, even while others still run."
+/** do_work's one argument: the owner's words go on with what Misura just said or asked (same thread); absent or false = a new request, its own thread. */
+internal const val FOLLOW_UP = "follow_up"
+internal const val FOLLOW_UP_IS = "true only when the owner's words answer or change what you just said or asked for them (a choice, a correction like \"make it 8:30\", \"the second one\"); a new request is false."
 internal const val ANSWER = "answer_send"
 internal const val ANSWER_IS = "The owner's answer to the message just read out to them: send true = yes, send it; false = no, don't."
 
