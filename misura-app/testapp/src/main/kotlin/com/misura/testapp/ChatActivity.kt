@@ -34,6 +34,8 @@ class ChatActivity : Activity() {
     private var flip: (() -> Unit)? = null
     /** Renames row A in place ([FlipReceiver] with swap=true), as a list can move another item under the same Delete. */
     private var swap: (() -> Unit)? = null
+    /** Hides the open chat's status line in place ([FlipReceiver] with hush=true): the title re-centres in its bar, as WhatsApp's does. */
+    private var hush: (() -> Unit)? = null
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); setIntent(intent); render(intent) }
 
     private fun render(i: Intent) {
@@ -305,13 +307,23 @@ class ChatActivity : Activity() {
         private val GYM_METRES = mapOf("Fitness · 2.6 km" to 2600.0, "Fitness · 1.8 km" to 1800.0, "Fitness · 3.4 km" to 3400.0, "Fitness · 400 m" to 400.0,
             "Fitness · 2,1 km" to 2100.0, "Fitness · 4.4 km" to 4400.0, "Fitness · 0.9 km" to 900.0, "Fitness · 5 km" to 5000.0, "Fitness · 6.2 km" to 6200.0,
             "Fitness · 0.6 km" to 600.0, "Fitness · 7 km" to 7000.0, "Fitness · 0.2 km" to 200.0)
-        @Volatile var current: ChatActivity? = null; fun flipNow(rows: Boolean = false) { current?.let { a -> a.runOnUiThread { (if (rows) a.swap else a.flip)?.invoke() } } } }
+        @Volatile var current: ChatActivity? = null; fun flipNow(rows: Boolean = false) { current?.let { a -> a.runOnUiThread { (if (rows) a.swap else a.flip)?.invoke() } } }
+        fun hushNow() { current?.let { a -> a.runOnUiThread { a.hush?.invoke() } } } }
 
     private fun showChat(name: String) {
         onEnter = null; flip = null
         val conv = Chat.convs.values.firstOrNull { it.sender == name } ?: Chat.Conv(name, name).also { Chat.convs[name] = it }
         val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(32, 96, 32, 32) }
-        col.addView(TextView(this).apply { id = R.id.conversation_title; text = name; textSize = 22f })
+        val title = TextView(this).apply { id = R.id.conversation_title; text = name; textSize = 22f }
+        hush = null
+        val status = conv.status
+        if (status == null) col.addView(title) else {
+            // A title bar of fixed height, contents centred: when the status line goes, the title moves down to the middle.
+            val sub = TextView(this).apply { text = status; textSize = 14f }
+            col.addView(LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = android.view.Gravity.CENTER_VERTICAL; addView(title); addView(sub) },
+                LinearLayout.LayoutParams(MATCH_PARENT, (64 * resources.displayMetrics.density).toInt()))
+            hush = { conv.status = null; sub.visibility = View.GONE }
+        }
         val msgs = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         fun fill() { msgs.removeAllViews(); conv.lines.forEach { l -> msgs.addView(TextView(this).apply { id = R.id.message_text; text = l.text; textSize = 16f }) } }
         fill()
