@@ -93,6 +93,8 @@ class VoiceDesk(
     /** Sessions with a follow-up turn still running, and sessions being opened. */
     private val running = HashSet<String>()
     private var starting = 0
+    /** The voice is still saying a result: a readback waits for it, so a yes to that result's question can't land on the readback (Codex review). */
+    private var voiceTalking = false
     private var talking = false
     /** The owner just stopped: what they said may be a correction on its way, so a result waits until the voice has dealt with it. */
     private var settling = false
@@ -111,6 +113,7 @@ class VoiceDesk(
     private class Offer(val session: String, val msgs: List<Waiting>) {
         /** Times the owner started speaking since it was handed to the voice (talking over its end counts): the answer is the first. */
         var starts = 0
+        var rechecks = 0
     }
     private var offer: Offer? = null
     /** Messages a yes is sending now: not read back again meanwhile. */
@@ -140,7 +143,7 @@ class VoiceDesk(
     fun on(e: VoiceEvent) { work.trySend { take(e) } }
 
     /** Every settled session of the app passes here; only this conversation's own counts. */
-    fun settled(s: Session) { work.trySend { if (s.id in pending) look() } }
+    fun settled(s: Session) { work.trySend { if (s.id in pending || s.id == offer?.session) look() } }
 
     fun close() { closed = true; work.close() }
 
@@ -150,9 +153,9 @@ class VoiceDesk(
     private suspend fun take(e: VoiceEvent) {
         when (e) {
             // A start without a stop (noise, a lost event) must not hold a result for good.
-            is VoiceEvent.SpeechStarted -> { talking = true; settling = false; offer?.let { it.starts++ }; val n = ++speech; scope.launch { delay(TALK_MAX_MS); work.trySend { if (speech == n) { talking = false; settling = false; look() } } } }
+            is VoiceEvent.SpeechStarted -> { talking = true; settling = false; voiceTalking = false; offer?.let { it.starts++ }; val n = ++speech; scope.launch { delay(TALK_MAX_MS); work.trySend { if (speech == n) { talking = false; settling = false; look() } } } }
             is VoiceEvent.SpeechStopped -> if (talking) { talking = false; settling = true; val n = speech; scope.launch { delay(SETTLE_MS); work.trySend { if (speech == n && settling) { settling = false; look() } } } }
-            is VoiceEvent.SpeechDone -> if (!talking && settling) { settling = false; look() }
+            is VoiceEvent.SpeechDone -> { voiceTalking = false; if (!talking && settling) settling = false; look() }
             is VoiceEvent.Heard -> {
                 val b = heard.getOrPut(e.itemId) { StringBuilder() }
                 if (e.final) { b.setLength(0); open -= e.itemId; b.append(rest(e.text.trim(), sent.remove(e.itemId))); transcript.owner(e.text) }
@@ -230,7 +233,14 @@ class VoiceDesk(
     private suspend fun look() {
         if (held != null || starting > 0 || talking || settling) return
         // A readback waits for its answer: nothing else is said before the owner speaks, so a yes can only be for it (Codex audit P1).
-        if (offer?.starts == 0) return
+        // Unless its messages were handled meanwhile (Don't or Send on Home): then it is gone (Codex review).
+        offer?.takeIf { it.starts == 0 }?.let { o ->
+            val still = runCatching { sends!!.waiting(o.msgs.map { it.taskId }) }.getOrDefault(emptyList())
+            // Home's Don't or Send tells this conversation nothing: while results wait behind it, look again in a while.
+            // ponytail: a minute of rechecks; after that what waits is said once the owner speaks (it is on Home anyway).
+            if (still.size == o.msgs.size) { if (pending.isNotEmpty() && o.rechecks++ < RECHECKS) scope.launch { delay(RECHECK_MS); work.trySend { look() } }; return }
+            offer = null; onStep("readback handled on the phone")
+        }
         // A yes is going out: its outcome is said first.
         if (sending.isNotEmpty()) return
         for ((id, call) in pending.entries.toList()) {
@@ -251,6 +261,8 @@ class VoiceDesk(
                 msgs.isEmpty() -> spoken(s, card?.let { waitingForApproval(it.all) } == true)
                 // Misura answered something else beside the card: that answer, alone; the readback comes on the next exchange (Codex audit P2-6).
                 aside != null && asideSaid != s.id to s.revision -> { asideSaid = s.id to s.revision; alone(aside) }
+                // The voice is still saying another result: the readback comes after it.
+                voiceTalking -> continue
                 // Read out by code's words; the voice hears the answer and calls answer_send.
                 else -> { offer = Offer(s.id, msgs); READ + readback(msgs) }
             }
@@ -258,9 +270,10 @@ class VoiceDesk(
             if (was != null && offer === was) offer = null
             pending.remove(id); calls = pending.size; this.last = id
             onStep("result to the voice (${text.length} chars)")
+            voiceTalking = true
             reply(call, text)
-            // A readback is the last thing said until the owner answers it.
-            if (offer != null && offer !== was) return
+            // A readback is the last thing said until the owner answers it (results behind it are looked at again in a while).
+            if (offer != null && offer !== was) { if (pending.isNotEmpty()) scope.launch { delay(RECHECK_MS); work.trySend { look() } }; return }
         }
     }
 
@@ -271,6 +284,8 @@ class VoiceDesk(
         const val TAKEN_OVER = "They went on with this on the phone; the answer is there."
         private const val SETTLE_MS = 5_000L
         private const val TALK_MAX_MS = 30_000L
+        private const val RECHECK_MS = 3_000L
+        private const val RECHECKS = 20
         const val NEEDS_OK = "It is waiting for your OK on the phone."
         /** Put before a readback: the voice says it exactly. */
         const val READ = "Read this out word for word, then wait for their answer: "

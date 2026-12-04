@@ -225,6 +225,31 @@ class VoiceGoRouteTest {
         r.results().map { it.first } shouldBe listOf("c1", "a1", "c2")
     }
 
+    /** Codex review: a result ending in a question is still being said when a message's readback is ready: the readback waits for it,
+     *  so a yes to that question never sends the message unheard. */
+    @Test fun aReadbackWaitsUntilTheVoiceHasSaidTheResultBeforeIt() = go {
+        val r = Rig(this, says("Found 3 cafés. Want directions?"), draft("FriendA", "Dinner at 8"))
+        r.owner("u1", "find cafés"); r.call("c1")
+        r.owner("u2", "tell FriendA dinner at 8"); r.call("c2"); advanceUntilIdle()
+        r.results() shouldBe listOf("c1" to "Found 3 cafés. Want directions?") // still being said
+        r.owner("u3", "yes"); r.answers("a1", true); advanceUntilIdle() // to the directions
+        r.hand.sent shouldBe emptyList()
+        r.results().last { it.first == "c2" }.second shouldBe VoiceDesk.READ + readback // read out afterwards
+    }
+
+    /** Codex review: Don't on Home while a readback waits frees the conversation; the next result is said. */
+    @Test fun aReadbackHandledOnHomeNoLongerHoldsOtherResults() = go {
+        val r = Rig(this, draft("FriendA", "Dinner at 8"), says("It is noon."))
+        r.owner("u1", "tell FriendA dinner at 8"); r.call("c1")
+        r.owner("u2", "what time is it"); r.call("c2"); advanceTimeBy(8_000)
+        r.results().map { it.first } shouldBe listOf("c1")
+        val sid = r.store.s.values.first { (it.say as? Say.Approve) != null }.id
+        val w = ControllerVoiceSends(r.tasks, r.controller).waiting(listOf(r.task().id)).single()
+        r.agent.declineDraft(sid, listOf(w.taskId to w.digest)).await() shouldBe true; advanceTimeBy(4_000) // a few seconds later
+        r.results().last() shouldBe ("c2" to "It is noon.")
+        r.hand.sent shouldBe emptyList()
+    }
+
     /** Gemini has no answer tool: the old way, the message waits for the OK on the phone. */
     @Test fun geminiKeepsTheOldWaitingLine() = go {
         val r = Rig(this, draft("FriendA", "Dinner at 8"), codec = GeminiVoice({ "fixture-token" }, "fixture-project"))
