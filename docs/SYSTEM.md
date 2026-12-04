@@ -159,6 +159,9 @@ This is the ordered to-do list for the sprint; it overrides the ordering below w
 
 ### Current shared backlog and ownership — 21 Nov 2026
 
+**Voice (owner, 4 Dec):**
+- [ ] V1. Revisit later: keep the voice conversation open when Misura starts music. Today (owner's choice A, 4 Dec) Spotify taking audio focus ends the conversation, as Siri and Gemini do; work already asked for keeps running to Home. Option B: stay open over the music, ducked while the voice speaks; first test whether the headset mic hears the music as speech.
+
 **App finds near the user (owner, 24 Nov; plan from Codex Sol + Astra on the hand's recorded screens; general only, never per-app code or prompts):**
 - [x] 1. (24 Nov, `hand/oauth-blip`; see the decision log) Sign-in renewal blip: `ServiceAccountToken` marks an `IOException` as auth (`google_oauth_network`, `auth=true`), so the hand never retries it and the token layer refuses for 30 s. Treat transport failures as network, one bounded retry, keep the cached token; never replay app actions.
 - [x] 2. (24 Nov night, `hand/app-words`; see the decision log; one category pass for the kind of thing, eligibility marked unverified; collection/ordering stays item 3) Keep the whole request and use the app's own words: the main prompt stops stripping conditions; the hand checks the app's categories/filters before a keyword search, maps the user's words to labels it sees, confirms the filter took, and leaves eligibility it can't see as unverified. Replace the "record now" nudges.
