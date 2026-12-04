@@ -113,6 +113,7 @@ fun AppSheet(state: AppSheetState, rows: SheetRows, openApp: (String) -> Unit, m
     val config = LocalViewConfiguration.current
     val holdConfig = remember(config) { object : ViewConfiguration by config { override val longPressTimeoutMillis = 450L } }
     val statusBars = WindowInsets.statusBars
+    val density = LocalDensity.current
     val windowTop = remember { object { var y = 0f } }
     BackHandler(state.engaged || state.searching) { state.close() }
     LaunchedEffect(state.typed, state.searching) { holdCount.n++; held = null; state.menuOpen = false }
@@ -130,12 +131,13 @@ fun AppSheet(state: AppSheetState, rows: SheetRows, openApp: (String) -> Unit, m
     } else Modifier.clearAndSetSemantics { hideFromAccessibility() }
     // Fixed window-space mask outside the moving layer: rows never cross into the clock.
     Box(modifier.fillMaxSize().then(interaction)
-        .onGloballyPositioned { windowTop.y = it.positionInWindow().y }
+        .onGloballyPositioned { windowTop.y = it.positionInWindow().y + with(density) { state.slide(this) } }
         .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
         .drawWithCache {
             val fade = Brush.verticalGradient(listOf(Color.Transparent, Color.Black), 0f, 24.dp.toPx())
             onDrawWithContent {
-                val top = (statusBars.getTop(this) - windowTop.y).coerceIn(0f, size.height)
+                // While the sheet moves the Home column slides up by the keyboard: the mask stays at the status bar.
+                val top = (statusBars.getTop(this) - windowTop.y + state.slide(this)).coerceIn(0f, size.height)
                 clipRect(top = top) {
                     this@onDrawWithContent.drawContent()
                     translate(top = top) {
@@ -156,7 +158,7 @@ fun AppSheet(state: AppSheetState, rows: SheetRows, openApp: (String) -> Unit, m
         }) {
             CompositionLocalProvider(LocalViewConfiguration provides holdConfig) {
                 LazyColumn(state = state.list, reverseLayout = true, userScrollEnabled = state.searching, modifier = Modifier.fillMaxSize()
-                    .onGloballyPositioned { state.listBounds = it.boundsInWindow() }.nestedScroll(keyboardScroll)) {
+                    .onGloballyPositioned { state.listBounds = it.boundsInWindow().translate(0f, with(density) { state.slide(this) }) }.nestedScroll(keyboardScroll)) {
                     fun androidx.compose.foundation.lazy.LazyListScope.appRows(entries: List<SheetEntry>) {
                         items(entries, key = { it.key }) { entry ->
                             Box {
@@ -216,10 +218,11 @@ private fun SectionLabel(label: String, state: AppSheetState) {
 @Composable
 private fun sheetLight(state: AppSheetState): Modifier {
     val position = remember { object { var top = 0f; var translation = 0f } }
+    val density = LocalDensity.current
     val travelPx = with(LocalDensity.current) { 200.dp.toPx() }
     val edgePx = with(LocalDensity.current) { 120.dp.toPx() }
     return Modifier.onGloballyPositioned {
-        position.top = it.positionInWindow().y
+        position.top = it.positionInWindow().y + with(density) { state.slide(this) }
         position.translation = -(1f - state.progress.value) * travelPx
     }.graphicsLayer {
         val p = state.progress.value

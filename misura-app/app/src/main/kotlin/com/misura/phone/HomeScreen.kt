@@ -45,7 +45,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
+import com.misura.phone.screen.sheetImePadding
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.systemBarsPadding
@@ -81,6 +81,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.geometry.Offset
 import com.misura.core.agent.Step
 import com.misura.core.agent.shownSteps
 import com.misura.core.exec.Controller
@@ -485,8 +486,8 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
             if (requestKeyboard) detectTapGestures { requestIme.hide() }
         }) {
         HomeDecoration(sheet, listening && plainHome, { voice?.level ?: 0f }, atmosphere) { touchedAt.longValue }
-        Column(Modifier.fillMaxSize().systemBarsPadding().imePadding()
-            .onGloballyPositioned { sheet.gestureOffset = it.positionInWindow() }
+        Column(Modifier.fillMaxSize().systemBarsPadding().sheetImePadding(sheet)
+            .onGloballyPositioned { sheet.gestureOffset = it.positionInWindow() + Offset(0f, with(density) { sheet.slide(this) }) }
             .appSheetGesture(sheet, plainHome).padding(M.m), verticalArrangement = Arrangement.spacedBy(M.p)) {
             // Set again further down only while a waiting card of messages is on screen: on home, on another screen or while
             // Misura works there is nothing a go could mean.

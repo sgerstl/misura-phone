@@ -24,6 +24,9 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalView
@@ -37,6 +40,30 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.coroutineScope
 import kotlin.math.abs
+
+/** Keyboard height above the navigation bar: what keyboard padding takes off the Home column. */
+internal fun androidx.compose.ui.unit.Density.imeShift(ime: androidx.compose.foundation.layout.WindowInsets, nav: androidx.compose.foundation.layout.WindowInsets) =
+    (ime.getBottom(this) - nav.getBottom(this)).coerceAtLeast(0)
+
+/**
+ * Keyboard padding for the Home column, except while the app sheet moves: then the column keeps its height and slides up by
+ * the keyboard as a layer. Padding re-measured all of Home on every keyboard frame (phone trace 4 Dec: 11-25 ms per frame,
+ * opening at 35-50 fps). At rest both give the same pixels: the field and the reverse list are anchored to the bottom.
+ */
+@Composable
+fun Modifier.sheetImePadding(state: AppSheetState): Modifier {
+    val ime = androidx.compose.foundation.layout.WindowInsets.ime
+    val nav = androidx.compose.foundation.layout.WindowInsets.navigationBars
+    androidx.compose.runtime.SideEffect { state.slide = { if (state.moving) imeShift(ime, nav).toFloat() else 0f } }
+    return layout { measurable, constraints ->
+        val pad = if (state.moving) 0 else imeShift(ime, nav)
+        val placeable = measurable.measure(constraints.copy(minHeight = (constraints.minHeight - pad).coerceAtLeast(0),
+            maxHeight = if (constraints.hasBoundedHeight) (constraints.maxHeight - pad).coerceAtLeast(0) else constraints.maxHeight))
+        layout(placeable.width, placeable.height + pad) {
+            placeable.placeWithLayer(0, 0) { translationY = -state.slide(this) }
+        }
+    }
+}
 
 internal fun sheetRowAlpha(progress: Float, thumbY: Float, centerY: Float, edgePx: Float, lit: Float): Float {
     val sheet = ((progress - .12f) / (.55f - .12f)).coerceIn(0f, 1f)
@@ -55,7 +82,11 @@ class AppSheetState internal constructor(context: Context, private val scope: Co
     val store = Pins(context)
     var searching by mutableStateOf(false); private set
     var closing = false; private set
-    var moving = false; private set
+    // State: the Home column switches between keyboard padding and a keyboard slide on it (layout phase only, no recomposition).
+    var moving by mutableStateOf(false); private set
+    /** How far the Home column is slid up right now. Window positions read while it slides include it; take it out so every
+     *  position the sheet keeps (mask, list bounds, thumb, row light) is in the same unslid frame. */
+    internal var slide: androidx.compose.ui.unit.Density.() -> Float = { 0f }
     var typed by mutableStateOf("")
     var pins by mutableStateOf<List<SheetEntry>>(emptyList()); private set
     var counts by mutableStateOf<Map<String, Int>>(emptyMap()); private set
