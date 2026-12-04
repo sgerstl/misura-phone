@@ -12,10 +12,10 @@ import kotlinx.serialization.json.putJsonObject
  * the phone is now, but only once the phone is unlocked (1 Dec log: locked, Maps stays on the route); a preview without an origin could start at an old place
  * (owner 1 Dec: route from home while away). Without a place id keep the original Maps link.
  */
-fun directionsUrl(place: PlaceFact, mode: String? = null): String? {
+fun directionsUrl(place: PlaceFact, mode: String? = null, navigate: Boolean = true): String? {
     if (place.id.isBlank()) return place.mapsUri
     fun encode(value: String) = URLEncoder.encode(value, "UTF-8").replace("+", "%20")
-    val go = mode?.let { "&travelmode=${encode(it)}&dir_action=navigate" }.orEmpty()
+    val go = mode?.let { "&travelmode=${encode(it)}" + if (navigate) "&dir_action=navigate" else "" }.orEmpty()
     return "https://www.google.com/maps/dir/?api=1&destination=${encode(place.label)}&destination_place_id=${encode(place.id)}$go"
 }
 private val MODES = listOf("walking", "driving", "bicycling", "transit")
@@ -51,18 +51,21 @@ class Directions(
 ) : Tool {
     override val spec = ToolSpec("directions", "Navigate to a place from this session's find_places results. placeId = its returned id. " +
         "mode = walking, driving, bicycling or transit, from what the user said or what you know about them; without mode it returns the travel time for each way instead, so the user can choose. " +
+        "preview = true only shows the route in Maps (the user asked to see or look at it), never starts navigation; " +
         "stop = true (no place) ends navigation; status = true (no place) says where a running navigation stands.",
-        schema("placeId" to "string", "mode" to "string", "stop" to "boolean", "status" to "boolean"))
+        schema("placeId" to "string", "mode" to "string", "preview" to "boolean", "stop" to "boolean", "status" to "boolean"))
     internal fun withPlaces(facts: Map<String, PlaceFact>) = Directions(open, facts, guide, times)
     private fun place(args: JsonObject) = (args["placeId"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.let { places[it] }
     private fun mode(args: JsonObject) = (args["mode"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.lowercase()?.takeIf { it in MODES }
     private fun stop(args: JsonObject) = (args["stop"] as? JsonPrimitive)?.content == "true"
     private fun status(args: JsonObject) = (args["status"] as? JsonPrimitive)?.content == "true"
+    private fun preview(args: JsonObject) = (args["preview"] as? JsonPrimitive)?.content == "true"
     // The label is written before the outcome is known; the summary says what happened (Codex: never "Navigating" when Maps got it).
     override fun label(args: JsonObject) = if (stop(args)) "Stopping navigation" else if (status(args)) "Checking navigation" else "Directions: ${mode(args) ?: "directions"} to ${place(args)?.label ?: "place"}"
     override fun summary(result: JsonObject): String? = when {
         result.containsKey("navigating") -> "Navigating"
         result.containsKey("sent") -> "Sent to Maps"
+        result.containsKey("shown") -> "Route shown in Maps"
         else -> null
     }
     override suspend fun run(args: JsonObject): JsonObject {
@@ -72,6 +75,12 @@ class Directions(
         val place = place(args)
         val url = place?.let { directionsUrl(it, mode) }
         if (place == null || url == null) return buildJsonObject { put("error", "placeId must come from this session's find_places results") }
+        // Seeing a route is not going there (baseline 4 Dec: "show me the walking route" started navigation 3 of 3).
+        if (preview(args)) return buildJsonObject {
+            runCatching { open(directionsUrl(place, mode, navigate = false)!!) }.exceptionOrNull()
+                ?.let { put("error", (it as? SecurityException)?.message ?: "Maps could not be opened") }
+                ?: put("shown", "Maps shows the route preview; navigation did not start")
+        }
         if (mode == null) {
             // Nobody can choose between walking and the tram without knowing how long each takes (owner, 1 Dec): the times, not an error.
             val t = times?.invoke(place)?.takeIf { it.isNotEmpty() }
