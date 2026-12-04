@@ -13,7 +13,7 @@ const val VOICE_RATE = 24_000
 /** In [VOICE_PROMPT] for a voice without the answer tool (Gemini): a waiting message is not done. */
 internal const val WAITS_OK = "If it says something waits for an OK on the phone, say that it is not done yet. "
 /** In its place for a voice with it (OpenAI): code reads the message back; the owner's answer goes to [ANSWER]. */
-internal const val ANSWERS = "When a result asks you to read a message out, read it word for word and wait. When the owner answers it, call answer_send with send true for a yes (\"yes\", \"send it\", \"go ahead\") or false for a no, never do_work, then say what its result says. Anything else they say is a new request as usual. "
+internal const val ANSWERS = "When a result asks you to read a message out, read it word for word and wait. When the owner answers it, say nothing first and call answer_send at once with send true for a yes (\"yes\", \"send it\", \"go ahead\") or false for a no, never do_work, then say what its result says. Anything else they say is a new request as usual. "
 
 /** The voice's whole job. It has one tool without arguments: the Agent gets the owner's own words, never this model's wording. */
 internal const val VOICE_PROMPT = "You are the voice of Misura, the owner's phone assistant, on their headphones. Speak naturally and briefly: one or two sentences of your own. " +
