@@ -51,7 +51,7 @@ internal class GeminiVoice(private val token: () -> String, private val project:
             }
             putJsonObject("systemInstruction") { putJsonArray("parts") { addJsonObject { put("text", instructions()) } } }
             putJsonArray("tools") { addJsonObject { putJsonArray("functionDeclarations") { addJsonObject {
-                put("name", DO_WORK); put("description", DO_WORK_IS); putJsonObject("parameters") { put("type", "OBJECT"); putJsonObject("properties") {} }
+                put("name", DO_WORK); put("description", DO_WORK_IS); putJsonObject("parameters") { put("type", "OBJECT"); putJsonObject("properties") { putJsonObject(FOLLOW_UP) { put("type", "BOOLEAN"); put("description", FOLLOW_UP_IS) } } }
             } } } }
         }
     }.toString()
@@ -88,10 +88,11 @@ internal class GeminiVoice(private val token: () -> String, private val project:
             // The end of a turn that was cut short is not an answer to the words that cut it.
             if (s.flag("turnComplete")) { if (cut) { cut = false; addAll(closeSpoken()) } else { addAll(closeSpoken()); addAll(closeWords()); addAll(stopped()); add(VoiceEvent.SpeechDone) } }
         }
-        m.obj("toolCall")?.arr("functionCalls")?.mapNotNull { it as? JsonObject }?.filter { it.str("name") == DO_WORK }?.mapNotNull { it.str("id") }?.takeIf { it.isNotEmpty() }?.let { ids ->
+        m.obj("toolCall")?.arr("functionCalls")?.mapNotNull { it as? JsonObject }?.filter { it.str("name") == DO_WORK }
+            ?.mapNotNull { c -> c.str("id")?.let { it to ((c.obj("args")?.get(FOLLOW_UP) as? kotlinx.serialization.json.JsonPrimitive)?.content == "true") } }?.takeIf { it.isNotEmpty() }?.let { ids ->
             if (cut) addAll(closeSpoken())
             cut = false
-            addAll(closeWords()); addAll(stopped()); ids.forEach { add(VoiceEvent.HandOver(it)) }
+            addAll(closeWords()); addAll(stopped()); ids.forEach { (id, follow) -> add(VoiceEvent.HandOver(id, follow)) }
         }
         m.obj("toolCallCancellation")?.arr("ids")?.let { ids -> add(VoiceEvent.Cancelled(ids.mapNotNull { (it as? kotlinx.serialization.json.JsonPrimitive)?.content })) }
     } }

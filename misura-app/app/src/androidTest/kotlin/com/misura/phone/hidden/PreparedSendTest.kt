@@ -11,6 +11,7 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.test.platform.app.InstrumentationRegistry
 import com.misura.core.agent.Agent
+import com.misura.core.agent.TurnOrigin
 import com.misura.core.agent.Brain
 import com.misura.core.agent.BrainReply
 import com.misura.core.agent.Say
@@ -35,6 +36,8 @@ import com.misura.phone.voice.live.VoiceOut
 import com.misura.phone.voice.live.VoiceSocket
 import com.misura.phone.voice.live.VoiceWork
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldContain
+import io.kotest.matchers.string.shouldNotContain
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -106,10 +109,12 @@ class PreparedSendTest {
     private fun says(t: String): () -> BrainReply = { BrainReply.Text(model { put("text", t) }, t) }
     private class Script(vararg replies: () -> BrainReply) : Brain {
         private val q = ArrayDeque(replies.toList()); var calls = 0
-        override suspend fun next(system: String, turns: List<Turn>, tools: List<ToolSpec>): BrainReply { calls++; return q.removeFirst()() }
+        /** Per call: the system prompt and the newest turn as the model got them (the tool result it answers). */
+        val saw = mutableListOf<Pair<String, String>>()
+        override suspend fun next(system: String, turns: List<Turn>, tools: List<ToolSpec>): BrainReply { calls++; saw += system to turns.last().content.toString(); return q.removeFirst()() }
     }
     /** The hand model: open FriendB's chat, type the words, tap Send naming the chat. Counts its rounds. */
-    private inner class Hand(val text: String, val types: Boolean = true) : Brain {
+    private inner class Hand(val text: String, val types: Boolean = true, val title: String = "FriendB") : Brain {
         var rounds = 0
         /** On the screen shown last (the turn can also carry earlier screens). */
         private fun at(t: String, words: String) = Regex("""\[(\d+)] \w+ \\"${Regex.escape(words)}\\"""").findAll(t).last().groupValues[1].toInt()
@@ -117,9 +122,9 @@ class PreparedSendTest {
             val t = turns.last().content.toString()
             // Without typing, the Send tap comes straight after opening the chat.
             val (name, args) = when (rounds++.let { if (!types && it >= 1) it + 1 else it }) {
-                0 -> "tap" to buildJsonObject { put("i", at(t, "FriendB")) }
+                0 -> "tap" to buildJsonObject { put("i", at(t, title)) }
                 1 -> "type" to buildJsonObject { put("i", Regex("""\[(\d+)] field""").find(t)!!.groupValues[1].toInt()); put("text", text) }
-                2 -> "tap" to buildJsonObject { put("i", at(t, "Send")); put("to", at(t, "FriendB")) }
+                2 -> "tap" to buildJsonObject { put("i", at(t, "Send")); put("to", at(t, title)) }
                 else -> "done" to buildJsonObject { put("result", "ok") }
             }
             return BrainReply.Calls(buildJsonObject {}, listOf(ToolCall(null, name, args)))
@@ -156,10 +161,10 @@ class PreparedSendTest {
     }
 
     /** Opens the chat on a fresh hidden screen and counts our bubbles with exactly [text], and what the field holds. */
-    private fun chatNow(text: String): Pair<Int, String?> = runBlocking {
+    private fun chatNow(text: String, who: String = "FriendB"): Pair<Int, String?> = runBlocking {
         val s = screen.open(720, 1600, 320)
         try {
-            check(TestChatScript(screen, ScreenReader).openChat(s, "FriendB"))
+            check(TestChatScript(screen, ScreenReader).openChat(s, who))
             var tree = ScreenReader.read(s); repeat(20) { if (tree != null) return@repeat; delay(100); tree = ScreenReader.read(s) }
             val t = tree!!
             // The field as the hand reads it: a hint alone ("Message") is no text.
@@ -209,6 +214,28 @@ class PreparedSendTest {
         chatNow("on my way") shouldBe (1 to "")
     }
 
+    /** The phone, 4 Dec: over the voice the phone went dark while the message waited, and every yes failed "another app is on the screen".
+     *  The yes goes the voice's way (ControllerVoiceSends) with the screen asleep: Send lights the parked screen again and posts once. */
+    @Test fun aVoiceYesAfterTheScreenWentDarkSendsOnce() {
+        val was = ScreenHold.wanted
+        val ui = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().uiAutomation
+        fun shell(c: String) { ui.executeShellCommand(c).close() }
+        try {
+            val r = Rig(Script(useAppCall("send see you soon to FriendB")), Hand("see you soon"))
+            runBlocking { r.agent.start("tell FriendB see you soon", TurnOrigin.OWNER, voice = true) } // as the voice hands it over
+            rule.waitUntil(30_000) { r.message()?.state == TaskState.NEEDS_APPROVAL }
+            ScreenHold.wanted = { true } // a voice conversation is on
+            shell("input keyevent KEYCODE_SLEEP"); Thread.sleep(3_000)
+            val sends = com.misura.core.voice.ControllerVoiceSends(r.tasks, r.controller)
+            runBlocking { val w = sends.waiting(listOf(r.message()!!.id)); w.size shouldBe 1; sends.send(w); sends.outcome(w) shouldBe "Sent." }
+            r.message()!!.state shouldBe TaskState.DONE
+        } finally {
+            ScreenHold.wanted = was
+            shell("input keyevent KEYCODE_WAKEUP"); shell("wm dismiss-keyguard"); Thread.sleep(1_000)
+        }
+        chatNow("see you soon") shouldBe (1 to "")
+    }
+
     @Test fun aSendWhoseMessageIsNotSeenIsUnknownAndNeverTriedAgain() {
         var taps = 0
         val r = Rig(Script(useAppCall("send quiet words to FriendB")), Hand("quiet words"), tap = { _, _, _ -> taps++; true }) // "tapped", nothing posted
@@ -256,6 +283,43 @@ class PreparedSendTest {
         link.close()
     }
 
+    /**
+     * Walk 3 Dec (night): the status line under the chat's name went away after the message was prepared, the title re-centred in its
+     * bar (moved down, same left and right), and Send refused with "the chat changed". Same chat, same name: the message goes, once.
+     */
+    @Test fun aChatTitleThatReCentresAfterPreparationStillSendsOnce() {
+        val r = Rig(Script(useAppCall("send title moved to FriendB")), Hand("title moved"))
+        prepareThenMoveTitle(r, "title moved")
+        rule.onNodeWithText("Send", substring = true).performClick()
+        rule.waitUntil(15_000) { r.message()?.state.let { it == TaskState.DONE || it == TaskState.FAILED } }
+        r.message()!!.let { t -> io.kotest.assertions.withClue(t.history.joinToString()) { t.state shouldBe TaskState.DONE } }
+        chatNow("title moved") shouldBe (1 to "")
+    }
+
+    /** The same moved title when the message runs out instead: the words Misura typed are still taken out of the field. */
+    @Test fun aMessageWhoseChatTitleReCentredAndThatRunsOutLeavesNothingTyped() {
+        val r = Rig(Script(useAppCall("send moved left to FriendB")), Hand("moved left"), parkMs = 6_000)
+        prepareThenMoveTitle(r, "moved left")
+        Thread.sleep(8_000) // the screen ran out and closed
+        chatNow("moved left") shouldBe (0 to "")
+    }
+
+    /** A status line under FriendB's name, the message prepared, then the line goes: waits until the title really stood lower on the waiting screen. */
+    private fun prepareThenMoveTitle(r: Rig, text: String) {
+        shell("am broadcast --include-stopped-packages -a com.misura.testapp.POST -p $TEST_PKG --es conv FriendB --es sender FriendB --es text hi --es status online")
+        r.home()
+        ask("tell FriendB $text"); rule.waitUntil(30_000) { r.message()?.state == TaskState.NEEDS_APPROVAL }; waitText("Send")
+        val s = r.useApp.prepared.screenOf(r.message()!!.payload!!["park"]!!)!!
+        fun title() = ScreenReader.read(s)?.let { com.misura.phone.hands.flatten(it, UseApp.W, UseApp.H, max = Int.MAX_VALUE) }
+            ?.firstOrNull { !it.editable && it.words == "FriendB" }?.bounds?.toList()
+        val before = title()!!
+        before.joinToString(",") shouldBe r.message()!!.payload!!["whoAt"] // prepared where it stands now
+        shell("am broadcast -a com.misura.testapp.FLIP -p $TEST_PKG --ez hush true")
+        rule.waitUntil(5_000) { title()?.let { it[1] > before[1] } == true }
+        val after = title()!!
+        listOf(after[0], after[2], after[3] - after[1]) shouldBe listOf(before[0], before[2], before[3] - before[1]) // moved down only
+    }
+
     /** Walk 3 Dec: a prepared message that ran out left its words typed in the app's field (the app keeps drafts), ready to go out by accident. */
     @Test fun aPreparedMessageThatRunsOutLeavesNothingTypedInTheApp() {
         val r = Rig(Script(useAppCall("send left words to FriendB")), Hand("left words"), parkMs = 4_000)
@@ -288,6 +352,39 @@ class PreparedSendTest {
         chatNow("my own words") shouldBe (0 to "my own words")
     }
 
+    /**
+     * First contact (TRIAGE 3 Dec): nobody of that name is reachable by quick reply, no hint, no notification chat; the chat's title
+     * carries an emoji after the name. The miss reply must send the model straight to one use_app run that finds, opens, types and stops
+     * before Send (main sent it to a read-only "find the chat" run first, then a second run to type). One run, the card shows the title
+     * as the app shows it, nothing goes out before the go, one message after it, no model call after it.
+     */
+    @Test fun aFirstMessageToAChatWithADecoratedTitleIsPreparedInOneRun() {
+        ctx.sendBroadcast(android.content.Intent("com.misura.testapp.POST").setPackage(TEST_PKG).addFlags(android.content.Intent.FLAG_INCLUDE_STOPPED_PACKAGES)
+            .putExtra("conv", "FriendB").putExtra("sender", TITLE).putExtra("text", "hi"))
+        Thread.sleep(1_500)
+        val draft: () -> BrainReply = { val a = buildJsonObject { put("to", "FriendB"); put("text", "first words") }
+            BrainReply.Calls(model { put("functionCall", buildJsonObject { put("name", "draft_message"); put("args", a) }) }, listOf(ToolCall(null, "draft_message", a))) }
+        val hand = Hand("first words", title = TITLE)
+        val r = Rig(Script(draft, useAppCall("send exactly \"first words\" to FriendB")), hand) // no notification chats, no hints
+        r.home()
+        ask("tell FriendB first words"); rule.waitUntil(30_000) { r.message()?.state == TaskState.NEEDS_APPROVAL }; waitText("Send")
+        // What the model was told before it called use_app: one combined run, no read-only discovery first.
+        val (system, miss) = r.main.saw[1]
+        miss shouldContain "can't be reached by a quick reply"
+        miss shouldContain "send exactly \\\"first words\\\" to FriendB"
+        miss shouldContain "finds the chat, opens it, types the words"
+        miss shouldContain "exactly one candidate that is a person's chat" // a decorated title is a candidate, never identity
+        miss shouldNotContain "read-only"; system shouldNotContain "read-only"
+        r.main.calls shouldBe 2 // draft_message, then one use_app
+        val m = r.message()!!
+        m.payload!!["name"] shouldBe TITLE; m.payload!!["pkg"] shouldBe TEST_PKG; m.payload!!["content"] shouldBe "first words"
+        val handRounds = hand.rounds
+        rule.onNodeWithText("Send", substring = true).performClick()
+        rule.waitUntil(15_000) { r.message()?.state == TaskState.DONE }
+        r.main.calls shouldBe 2; hand.rounds shouldBe handRounds
+        chatNow("first words", TITLE) shouldBe (1 to "")
+    }
+
     /** Step 4 on the real route: a quick-reply miss, the message prepared in the app, a confirmed Send: the app is learned for that name. */
     @Test fun aConfirmedInAppSendTeachesTheAppForTheNameTheOwnerSaid() {
         val prefs = ctx.getSharedPreferences("route-hints-test", android.content.Context.MODE_PRIVATE).also { it.edit().clear().commit() }
@@ -311,5 +408,7 @@ class PreparedSendTest {
         const val TEST_PKG = "com.misura.testapp"
         const val A11Y = "com.misura.phone/com.misura.phone.hidden.MisuraAccessibility"
         const val ENTRY = "$TEST_PKG:id/entry"
+        /** A chat title with decoration after the name, as people name chats. */
+        const val TITLE = "FriendB \uD83D\uDC31"
     }
 }

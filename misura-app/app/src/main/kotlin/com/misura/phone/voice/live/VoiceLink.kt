@@ -2,6 +2,7 @@ package com.misura.phone.voice.live
 
 import com.misura.core.voice.VoiceDesk
 import com.misura.core.voice.VoiceEvent
+import com.misura.core.voice.VoiceSpeaker
 
 internal interface VoiceSocket { fun send(text: String): Boolean; fun close() }
 /** The owner's ears. [interrupt] drops what is queued and tells how much of each item was heard, in ms. */
@@ -10,7 +11,7 @@ internal interface VoiceOut { fun play(itemId: String, pcm: ByteArray); fun inte
 /** One conversation: the provider's socket on one side, the desk and the headset on the other. Safe from any thread. */
 internal class VoiceLink(
     private val codec: VoiceCodec, private val out: VoiceOut,
-    deskFor: ((callId: String, text: String) -> Unit) -> VoiceDesk,
+    deskFor: (VoiceSpeaker) -> VoiceDesk,
     /** Ends the conversation, with a word for the log. Called at most once. */
     private val ended: (String) -> Unit,
     private val onStep: (String) -> Unit = {},
@@ -20,7 +21,10 @@ internal class VoiceLink(
     private var ready = false
     private var closed = false
     private val early = ArrayDeque<ByteArray>()
-    private val desk = deskFor { call, text -> send { codec.result(call, text) } }
+    private val desk = deskFor(object : VoiceSpeaker {
+        override fun reply(callId: String, text: String) = send { codec.result(callId, text) }
+        override val answers get() = codec.answers
+    })
     /** When either side last spoke or the voice last handed over. */
     @Volatile var lastActivity = System.currentTimeMillis(); private set
 

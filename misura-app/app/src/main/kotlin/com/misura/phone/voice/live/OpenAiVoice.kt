@@ -14,6 +14,7 @@ import kotlinx.serialization.json.putJsonObject
 internal class OpenAiVoice(private val key: String, private val clock: () -> Long = System::currentTimeMillis,
     /** Read when the socket opens: the prompt with who the owner is ([voicePrompt]). */
     private val instructions: () -> String = { VOICE_PROMPT }) : VoiceCodec {
+    override val answers get() = true
     override val url = "wss://api.openai.com/v1/realtime?model=$MODEL"
     override fun headers() = mapOf("Authorization" to "Bearer $key")
     private var responding = false
@@ -26,7 +27,7 @@ internal class OpenAiVoice(private val key: String, private val clock: () -> Lon
     override fun setup() = buildJsonObject {
         put("type", "session.update")
         putJsonObject("session") {
-            put("type", "realtime"); put("instructions", instructions())
+            put("type", "realtime"); put("instructions", instructions().replace(WAITS_OK, ANSWERS))
             putJsonArray("output_modalities") { add("audio") }
             putJsonObject("audio") {
                 putJsonObject("input") {
@@ -45,7 +46,11 @@ internal class OpenAiVoice(private val key: String, private val clock: () -> Lon
             }
             putJsonArray("tools") { addJsonObject {
                 put("type", "function"); put("name", DO_WORK); put("description", DO_WORK_IS)
-                putJsonObject("parameters") { put("type", "object"); putJsonObject("properties") {} }
+                putJsonObject("parameters") { put("type", "object"); putJsonObject("properties") { putJsonObject(FOLLOW_UP) { put("type", "boolean"); put("description", FOLLOW_UP_IS) } } }
+            }; addJsonObject {
+                put("type", "function"); put("name", ANSWER); put("description", ANSWER_IS)
+                putJsonObject("parameters") { put("type", "object"); putJsonObject("properties") { putJsonObject("send") { put("type", "boolean") } }
+                    putJsonArray("required") { add("send") } }
             } }
             put("tool_choice", "auto")
         }
@@ -88,10 +93,11 @@ internal class OpenAiVoice(private val key: String, private val clock: () -> Lon
                 responding = false
                 val r = m.obj("response")
                 val whole = r?.str("status") == "completed"
-                val calls = if (!whole) emptyList() else r?.arr("output").orEmpty().mapNotNull { it as? JsonObject }
-                    .filter { it.str("type") == "function_call" && it.str("name") == DO_WORK }.mapNotNull { it.str("call_id") }
+                val calls = if (!whole) emptyList() else r?.arr("output").orEmpty().mapNotNull { it as? JsonObject }.filter { it.str("type") == "function_call" }
                 // A response cut short is not an answer to what the owner said last.
-                calls.map { VoiceEvent.HandOver(it) } + listOfNotNull(VoiceEvent.SpeechDone.takeIf { whole })
+                calls.mapNotNull { c -> val id = c.str("call_id") ?: return@mapNotNull null
+                    when (c.str("name")) { DO_WORK -> VoiceEvent.HandOver(id, boolArg(c.str("arguments"), FOLLOW_UP) == true); ANSWER -> sendArg(c.str("arguments"))?.let { VoiceEvent.Answer(id, it) }; else -> null }
+                } + listOfNotNull(VoiceEvent.SpeechDone.takeIf { whole })
             }
             "error" -> when (val code = m.obj("error")?.let { it.str("code") ?: it.str("type") }.orEmpty().filter { it.isLetterOrDigit() || it == '_' }.take(60)) {
                 "conversation_already_has_active_response" -> { responding = true; ask = true; emptyList() }
@@ -100,6 +106,10 @@ internal class OpenAiVoice(private val key: String, private val clock: () -> Lon
             else -> emptyList()
         }
     }
+
+    /** {"send": true|false}; anything else is no answer. */
+    private fun sendArg(args: String?): Boolean? = boolArg(args, "send")
+    private fun boolArg(args: String?, key: String): Boolean? = runCatching { ((voiceJson.parseToJsonElement(args!!) as JsonObject)[key] as JsonPrimitive).takeIf { !it.isString }?.content?.toBooleanStrictOrNull() }.getOrNull()
 
     override fun toString() = "OpenAiVoice"
     private companion object { const val MODEL = "gpt-realtime-2.1"; const val AUTO_MS = 4_000L }

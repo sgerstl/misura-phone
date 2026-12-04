@@ -53,3 +53,28 @@ class FlattenTest {
         assertEquals(listOf(false, false, true, true, false, true), seen.map { it.search })
     }
 }
+
+/** The chat title check shared by the commit gate, the prepared Send and the clear of unsent words ([isTitle]). */
+class ChatTitleTest {
+    private val at = listOf(263, 18, 425, 80) // walk 3 Dec: prepared here, seen 22 px lower at the Send
+    private fun title(words: String, vararg b: Int) = Seen(0, words, b, editable = false, words = words)
+
+    @Test fun aTitleMovedUpOrDownWithinItsHeightIsTheSameTitle() {
+        assertEquals(true, title("FriendB", 263, 40, 425, 102).isTitle("FriendB", at))
+        assertEquals(true, title("FriendB", 263, 18, 425, 80).isTitle("FriendB", at))
+        assertEquals(true, title("FriendB", 263, -44, 425, 18).isTitle("FriendB", at)) // up by exactly its height
+        assertEquals(true, title("FriendB", 263, 80, 425, 142).isTitle("FriendB", at)) // down by exactly its height
+    }
+
+    @Test fun beyondItsHeightOrSidewaysOrResizedOrRenamedIsNot() {
+        assertEquals(false, title("FriendB", 263, 81, 425, 143).isTitle("FriendB", at)) // one pixel past its height
+        assertEquals(false, title("FriendB", 263, -45, 425, 17).isTitle("FriendB", at))
+        assertEquals(false, title("FriendB", 264, 18, 426, 80).isTitle("FriendB", at)) // left and right moved
+        assertEquals(false, title("FriendB", 263, 18, 430, 80).isTitle("FriendB", at)) // right edge moved
+        assertEquals(false, title("FriendB", 263, 30, 425, 102).isTitle("FriendB", at)) // not the same size
+        assertEquals(false, title("FriendC", 263, 18, 425, 80).isTitle("FriendB", at)) // other words
+        assertEquals(false, title("FriendB online", 263, 18, 425, 80).isTitle("FriendB", at))
+        assertEquals(false, title("", 263, 18, 425, 80).isTitle("", at)) // no name is never a title
+        assertEquals(false, title("FriendB", 263, 18, 425, 80).isTitle("FriendB", emptyList()))
+    }
+}

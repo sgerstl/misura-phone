@@ -82,7 +82,7 @@ class CompoundRequestTest {
             override suspend fun draft(to: String, text: String): Draft {
                 drafted += to; return Draft.Ready(to, to, "Testchat")
             }
-            override suspend fun discard(taskId: String) = Unit
+            override suspend fun discard(taskId: String) = null
         }
         fun draft(to: String) = Triple(DRAFT_MESSAGE, obj("to" to JsonPrimitive(to), "text" to JsonPrimitive("Meet at Test Café")), null)
         val brain = ScriptedBrain(Calls(listOf(draft("FriendA"), draft("FriendB"))), Calls(listOf(draft("FriendB"))))
@@ -100,7 +100,7 @@ class CompoundRequestTest {
     @Test fun showingCafeCannotEndRequestWhenAllMessageRecipientsAreUnresolved() = runTest {
         val drafter = object : Drafter {
             override suspend fun draft(to: String, text: String): Draft = Draft.NoChat(to, emptyList())
-            override suspend fun discard(taskId: String) = Unit
+            override suspend fun discard(taskId: String) = null
         }
         val brain = ScriptedBrain(call("find_places"), Calls(listOf(
             Triple("show_places", show, null),
@@ -124,7 +124,7 @@ class CompoundRequestTest {
                 drafted += to
                 return Draft.Ready(to, to, "Testchat")
             }
-            override suspend fun discard(taskId: String) = Unit
+            override suspend fun discard(taskId: String) = null
         }
         fun draft(to: String) = Triple(DRAFT_MESSAGE, obj("to" to JsonPrimitive(to), "text" to JsonPrimitive("Meet at Test Café"), "more" to JsonPrimitive(true)), null)
         val brain = ScriptedBrain(call("find_places"), Calls(listOf(draft("FriendA"), draft("FriendB"))), call("show_places", show))
@@ -152,7 +152,7 @@ class CompoundRequestTest {
                 drafted += to
                 return if (to == "FriendB" && !foundApp) Draft.NoChat(to, emptyList()) else Draft.Ready(to, to, "Testchat")
             }
-            override suspend fun discard(taskId: String) = Unit
+            override suspend fun discard(taskId: String) = null
         }
         fun draft(to: String) = Triple(DRAFT_MESSAGE, obj("to" to JsonPrimitive(to), "text" to JsonPrimitive("Meet at Test Café")), null)
         val discovery = FakeTool(ToolSpec("use_app", "Find existing chats", obj())) {
