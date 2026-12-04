@@ -87,8 +87,10 @@ class VoiceGoRouteTest {
         private val queue = ArrayDeque(replies.toList()); var brainCalls = 0
         /** What the Agent was told, owner words only. */
         val told = mutableListOf<String>()
+        /** Each model call's last turn as sent (the owner's words with the call's background). */
+        val asks = mutableListOf<String>()
         private val brain = object : Brain { override suspend fun next(system: String, turns: List<Turn>, tools: List<ToolSpec>): BrainReply {
-            brainCalls++; told += ownerUtterances(turns).lastOrNull().orEmpty(); return queue.removeFirst() } }
+            brainCalls++; told += ownerUtterances(turns).lastOrNull().orEmpty(); asks += turns.last().content.toString(); return queue.removeFirst() } }
         lateinit var agent: Agent
         val work = VoiceWork(scope, { agent }, store::load, store::turns, { scope.testScheduler.currentTime },
             sends = { ControllerVoiceSends(tasks, controller, { scope.testScheduler.currentTime }) })
@@ -248,6 +250,16 @@ class VoiceGoRouteTest {
         r.agent.declineDraft(sid, listOf(w.taskId to w.digest)).await() shouldBe true; advanceTimeBy(4_000) // a few seconds later
         r.results().last() shouldBe ("c2" to "It is noon.")
         r.hand.sent shouldBe emptyList()
+    }
+
+    /** The phone, 4 Dec: "message Instinct" then "find cafés": the café thread drafted the message too and asked "which app?" again.
+     *  A new thread's background leaves out what was said for other requests. */
+    @Test fun aNewThreadDoesNotSeeAnotherRequestsWords() = go {
+        val r = Rig(this, draft("FriendA", "Dinner at 8"), says("Found 3 cafés."))
+        r.owner("u1", "tell FriendA dinner at 8"); r.call("c1"); advanceUntilIdle()
+        r.owner("u2", "find cafés nearby"); r.call("c2"); advanceUntilIdle()
+        val cafe = r.asks.single { "find cafés nearby" in it }
+        ("FriendA" in cafe) shouldBe false
     }
 
     /** Gemini has no answer tool: the old way, the message waits for the OK on the phone. */
