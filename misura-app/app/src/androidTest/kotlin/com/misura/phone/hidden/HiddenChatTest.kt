@@ -1261,6 +1261,16 @@ class HiddenChatTest {
         wordless.stopped(); gone() shouldBe true
     }
 
+    /** Spotify 4 Dec: its play button's node lies outside its parent's box; every tap was refused as "the screen changed". */
+    @Test fun aControlOutsideItsParentsBoxIsTapped(): Unit = runBlocking {
+        val hand = parkHand(page("Header page"), { t -> "tap" to args("i" to at(t, "Shuffle")) }, finish)
+        hand.run(parkGoal("shuffle"))
+        // What the hand saw after its tap: the press landed, no "screen changed" refusal.
+        ("Status: shuffled" in shown.last()) shouldBe true
+        ("screen changed" in shown.last()) shouldBe false
+        hand.stopped(); gone() shouldBe true
+    }
+
     /** Deleting stays on the phone: it needs no card (owner, 1 Dec 2026). Red before: the Delete tap stopped for a yes and nothing was deleted. */
     @Test fun aDeleteGoesThroughWithoutACard(): Unit = runBlocking {
         val hand = parkHand(page("Gate page"), { t -> "tap" to args("i" to nth(t, "Delete", 0)) }, { _ -> "done" to args("result" to "ok") })

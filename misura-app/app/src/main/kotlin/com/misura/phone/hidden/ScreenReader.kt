@@ -100,7 +100,8 @@ object ScreenReader {
 
     /**
      * Only the nodes whose box holds ([x], [y]), in tree order (parents first, what is drawn on top last), each without children:
-     * a fresh look at what a tap there would hit, for a few IPCs instead of the whole tree (a full read took 1.7 s on Amazon). Null = no window.
+     * a fresh look at what a tap there would hit. Every branch is walked, since a box can lie outside its parent's (4 Dec); only nodes
+     * at the point are snapshotted. Null = no window.
      */
     fun under(s: DisplaySession, x: Int, y: Int): List<UiNode>? {
         require(s.displayId != 0) { "display 0 is the main screen" }
@@ -109,12 +110,14 @@ object ScreenReader {
         val out = mutableListOf<UiNode>()
         fun walk(n: AccessibilityNodeInfo, depth: Int) {
             val r = Rect().also { n.getBoundsInScreen(it) }
-            if (!r.contains(x, y)) return
-            // Past the depth limit snapshot reads no children: just this node, password rules included. A wordless clickable keeps its
-            // first few levels, so a button made of an icon and a "Send" text beside its centre is still read as Send.
-            val wordless = n.isClickable && n.text.isNullOrBlank() && n.contentDescription.isNullOrBlank()
-            val leaf = snapshot(n, depth = if (wordless) 38 else Int.MAX_VALUE)
-            out += leaf
+            // A child's box need not lie inside its parent's (Compose: Spotify's play button under a 211 px top bar, 4 Dec), so every
+            // branch is walked; only nodes at the point are kept. ponytail: whole tree per tap (~0.1-0.3 s; big pages more, see snapshot).
+            if (r.contains(x, y)) {
+                // Past the depth limit snapshot reads no children: just this node, password rules included. A wordless clickable keeps its
+                // first few levels, so a button made of an icon and a "Send" text beside its centre is still read as Send.
+                val wordless = n.isClickable && n.text.isNullOrBlank() && n.contentDescription.isNullOrBlank()
+                out += snapshot(n, depth = if (wordless) 38 else Int.MAX_VALUE)
+            }
             if (depth <= 40 && !n.isPassword) (0 until n.childCount).mapNotNull { n.getChild(it) }.forEach { walk(it, depth + 1) }
         }
         walk(root, 0)
