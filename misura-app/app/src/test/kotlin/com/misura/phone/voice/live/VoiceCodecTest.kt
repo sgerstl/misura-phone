@@ -22,10 +22,11 @@ class OpenAiVoiceTest {
         c.url shouldBe "wss://api.openai.com/v1/realtime?model=gpt-realtime-2.1"
         (c.url + c.setup() + c.toString()) shouldNotContain "fixture-key"
     }
-    @Test fun setupHasOneToolWithoutArguments() {
+    @Test fun setupHasDoWorkWithoutArgumentsAndTheAnswerTool() {
         val s = json(c.setup()).obj("session")!!
-        val tool = s.arr("tools")!!.single().jsonObject
-        tool.str("name") shouldBe "do_work"; tool.obj("parameters")!!.obj("properties")!!.size shouldBe 0
+        val (tool, answer) = s.arr("tools")!!.map { it.jsonObject }
+        tool.str("name") shouldBe "do_work"; tool.obj("parameters")!!.obj("properties")!!.keys shouldBe setOf("follow_up")
+        answer.str("name") shouldBe "answer_send"; answer.obj("parameters")!!.obj("properties")!!.keys shouldBe setOf("send")
         s.obj("audio")!!.obj("input")!!.obj("turn_detection")!!.str("type") shouldBe "semantic_vad"
         s.str("instructions")!! shouldContain "Never say or imply"
     }
@@ -105,7 +106,7 @@ class GeminiVoiceTest {
         val s = json(c.setup()).obj("setup")!!
         s.str("model") shouldBe "projects/proj-1/locations/eu/publishers/google/models/gemini-3.8-live"
         ("inputAudioTranscription" in s) shouldBe true
-        s.arr("tools")!!.single().jsonObject.arr("functionDeclarations")!!.jsonArray.single().jsonObject.obj("parameters")!!.obj("properties")!!.size shouldBe 0
+        s.arr("tools")!!.single().jsonObject.arr("functionDeclarations")!!.jsonArray.single().jsonObject.obj("parameters")!!.obj("properties")!!.keys shouldBe setOf("follow_up")
     }
     @Test fun wordsCloseBeforeTheCallThatIsAboutThem() {
         c.parse("""{"setupComplete":{}}""") shouldBe listOf(VoiceEvent.Ready)

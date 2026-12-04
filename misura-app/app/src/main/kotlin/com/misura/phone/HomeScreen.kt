@@ -145,8 +145,8 @@ import java.text.DateFormat
 import java.util.Date
 
 const val ASK_FIELD = "What should we do?"
-/** After a spoken "go", how long Undo stays before the messages leave. */
-const val UNDO_MS = 3_000L
+/** After a spoken "go", how long Undo stays before the messages leave. Shared with a spoken yes over the headset. */
+const val UNDO_MS = com.misura.core.voice.UNDO_MS
 /** Places content older than this renders as name + why only (Places terms). */
 const val PLACES_MAX_AGE_MS = 30L * 24 * 3_600_000
 
@@ -647,20 +647,25 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
                         }
                         val cardKey = ts.map { it.id to it.payload!!.digest() }
                         val approvalScroll = key(cardKey) { rememberScrollState() }
+                        // Don't (and the swipe): the agent declines exactly this card, as a spoken no or discard_draft would.
+                        val dont = suspend { agent.declineDraft(o.s.id, cardKey).await(); Unit }
                         if (ts.isNotEmpty() && ts.all { it.state == TaskState.NEEDS_APPROVAL } && tapped != say.taskId) { go.key = cardKey; if (armed == null) go.now = { armed = cardKey } }
                         when {
                             ts.isEmpty() -> {}
                             // Said "go": a few seconds to take it back before anything leaves.
                             armed == cardKey && ts.all { it.state == TaskState.NEEDS_APPROVAL } -> {
                                 LaunchedEffect(cardKey) { delay(UNDO_MS); if (armed == cardKey) { armed = null; sendAll() } }
-                                ApproveCard(cardApp, msgs, sending = true, onSend = {}, onEdit = {}, onUndo = { armed = null }, scroll = approvalScroll)
+                                ApproveCard(cardApp, msgs, sending = true, onSend = {}, onDont = {}, onUndo = { armed = null }, scroll = approvalScroll)
                             }
-                            // Keyed by tasks + digests: if a draft changes under a finger, the pending press dies with the old card.
+                            // Keyed by tasks + digests: if a draft changes under a finger, the pending press (or swipe) dies with the old card.
                             ts.all { it.state == TaskState.NEEDS_APPROVAL } && tapped != say.taskId -> key(cardKey) {
-                                ApproveCard(cardApp, msgs, sending = false, onSend = sendAll, onEdit = { if (sheet.engaged) sheet.showKeyboard() else runCatching { fieldFocus.requestFocus() } }, scroll = approvalScroll) }
+                                com.misura.phone.screen.SwipeTaskLine("Don't", dont) { actions ->
+                                    ApproveCard(cardApp, msgs, sending = false, onSend = sendAll, onDont = { scope.launch { dont() }; Unit }, scroll = approvalScroll, modifier = actions) } }
                             ts.all { it.state in SENT } -> {}
+                            // Declined (the session's answer follows at once): nothing to retry.
+                            ts.all { it.state == TaskState.CANCELLED } -> {}
                             ts.any { it.state in SENDING || it.state == TaskState.OUTCOME_UNKNOWN && it.id in o.checking } || tapped == say.taskId && ts.any { it.state == TaskState.NEEDS_APPROVAL } ->
-                                ApproveCard(cardApp, msgs, sending = true, onSend = {}, onEdit = {}, scroll = approvalScroll)
+                                ApproveCard(cardApp, msgs, sending = true, onSend = {}, onDont = {}, scroll = approvalScroll)
                             // Never a blind resend: Try again asks Misura again, which drafts a new card you tap yourself.
                             ts.size == 1 -> ProblemCard(Say.Problem(sendProblem(ts[0], ts[0].id in o.checking)),
                                 if (ts[0].state == TaskState.OUTCOME_UNKNOWN || ts[0].state == TaskState.PARTIAL) "Prepare new draft" else "Try again") { tapped = null; agent.retry(o.s.id) }

@@ -11,6 +11,7 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.test.platform.app.InstrumentationRegistry
 import com.misura.core.agent.Agent
+import com.misura.core.agent.TurnOrigin
 import com.misura.core.agent.Brain
 import com.misura.core.agent.BrainReply
 import com.misura.core.agent.Say
@@ -213,6 +214,28 @@ class PreparedSendTest {
         chatNow("on my way") shouldBe (1 to "")
     }
 
+    /** The phone, 4 Dec: over the voice the phone went dark while the message waited, and every yes failed "another app is on the screen".
+     *  The yes goes the voice's way (ControllerVoiceSends) with the screen asleep: Send lights the parked screen again and posts once. */
+    @Test fun aVoiceYesAfterTheScreenWentDarkSendsOnce() {
+        val was = ScreenHold.wanted
+        val ui = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().uiAutomation
+        fun shell(c: String) { ui.executeShellCommand(c).close() }
+        try {
+            val r = Rig(Script(useAppCall("send see you soon to FriendB")), Hand("see you soon"))
+            runBlocking { r.agent.start("tell FriendB see you soon", TurnOrigin.OWNER, voice = true) } // as the voice hands it over
+            rule.waitUntil(30_000) { r.message()?.state == TaskState.NEEDS_APPROVAL }
+            ScreenHold.wanted = { true } // a voice conversation is on
+            shell("input keyevent KEYCODE_SLEEP"); Thread.sleep(3_000)
+            val sends = com.misura.core.voice.ControllerVoiceSends(r.tasks, r.controller)
+            runBlocking { val w = sends.waiting(listOf(r.message()!!.id)); w.size shouldBe 1; sends.send(w); sends.outcome(w) shouldBe "Sent." }
+            r.message()!!.state shouldBe TaskState.DONE
+        } finally {
+            ScreenHold.wanted = was
+            shell("input keyevent KEYCODE_WAKEUP"); shell("wm dismiss-keyguard"); Thread.sleep(1_000)
+        }
+        chatNow("see you soon") shouldBe (1 to "")
+    }
+
     @Test fun aSendWhoseMessageIsNotSeenIsUnknownAndNeverTriedAgain() {
         var taps = 0
         val r = Rig(Script(useAppCall("send quiet words to FriendB")), Hand("quiet words"), tap = { _, _, _ -> taps++; true }) // "tapped", nothing posted
@@ -258,6 +281,43 @@ class PreparedSendTest {
         r.main.calls shouldBe mainCalls; hand.rounds shouldBe handRounds
         chatNow("see you soon") shouldBe (1 to "")
         link.close()
+    }
+
+    /**
+     * Walk 3 Dec (night): the status line under the chat's name went away after the message was prepared, the title re-centred in its
+     * bar (moved down, same left and right), and Send refused with "the chat changed". Same chat, same name: the message goes, once.
+     */
+    @Test fun aChatTitleThatReCentresAfterPreparationStillSendsOnce() {
+        val r = Rig(Script(useAppCall("send title moved to FriendB")), Hand("title moved"))
+        prepareThenMoveTitle(r, "title moved")
+        rule.onNodeWithText("Send", substring = true).performClick()
+        rule.waitUntil(15_000) { r.message()?.state.let { it == TaskState.DONE || it == TaskState.FAILED } }
+        r.message()!!.let { t -> io.kotest.assertions.withClue(t.history.joinToString()) { t.state shouldBe TaskState.DONE } }
+        chatNow("title moved") shouldBe (1 to "")
+    }
+
+    /** The same moved title when the message runs out instead: the words Misura typed are still taken out of the field. */
+    @Test fun aMessageWhoseChatTitleReCentredAndThatRunsOutLeavesNothingTyped() {
+        val r = Rig(Script(useAppCall("send moved left to FriendB")), Hand("moved left"), parkMs = 6_000)
+        prepareThenMoveTitle(r, "moved left")
+        Thread.sleep(8_000) // the screen ran out and closed
+        chatNow("moved left") shouldBe (0 to "")
+    }
+
+    /** A status line under FriendB's name, the message prepared, then the line goes: waits until the title really stood lower on the waiting screen. */
+    private fun prepareThenMoveTitle(r: Rig, text: String) {
+        shell("am broadcast --include-stopped-packages -a com.misura.testapp.POST -p $TEST_PKG --es conv FriendB --es sender FriendB --es text hi --es status online")
+        r.home()
+        ask("tell FriendB $text"); rule.waitUntil(30_000) { r.message()?.state == TaskState.NEEDS_APPROVAL }; waitText("Send")
+        val s = r.useApp.prepared.screenOf(r.message()!!.payload!!["park"]!!)!!
+        fun title() = ScreenReader.read(s)?.let { com.misura.phone.hands.flatten(it, UseApp.W, UseApp.H, max = Int.MAX_VALUE) }
+            ?.firstOrNull { !it.editable && it.words == "FriendB" }?.bounds?.toList()
+        val before = title()!!
+        before.joinToString(",") shouldBe r.message()!!.payload!!["whoAt"] // prepared where it stands now
+        shell("am broadcast -a com.misura.testapp.FLIP -p $TEST_PKG --ez hush true")
+        rule.waitUntil(5_000) { title()?.let { it[1] > before[1] } == true }
+        val after = title()!!
+        listOf(after[0], after[2], after[3] - after[1]) shouldBe listOf(before[0], before[2], before[3] - before[1]) // moved down only
     }
 
     /** Walk 3 Dec: a prepared message that ran out left its words typed in the app's field (the app keeps drafts), ready to go out by accident. */
