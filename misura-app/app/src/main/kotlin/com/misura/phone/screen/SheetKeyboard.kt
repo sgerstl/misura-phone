@@ -19,6 +19,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
@@ -30,6 +31,9 @@ internal fun sheetImeInsets(hidden: Insets, shown: Insets, progress: Float): Ins
 }
 
 /** The sheet's only focus/IME writer. Platform callbacks belong to one opening attempt. */
+// ponytail: one fixed wait; the phone hands over in ~130 ms, the emulator ~300 ms. Tune if a slow phone still falls back.
+private const val HANDOVER_MS = 400L
+
 internal class SheetKeyboard(
     private val view: View,
     private val scope: CoroutineScope,
@@ -49,6 +53,8 @@ internal class SheetKeyboard(
         var blend: Job? = null
         var logged = false
         var requested = false
+        var landed = false
+        var wait: Job? = null
     }
     private var opening: Opening? = null
     private var focusHeld = false
@@ -91,6 +97,7 @@ internal class SheetKeyboard(
                             return
                         }
                         attempt.controller = controller
+                        attempt.wait?.cancel()
                         attempt.readyMs = SystemClock.uptimeMillis() - attempt.started
                         val from = controller.currentInsets
                         attempt.blending = true
@@ -105,7 +112,7 @@ internal class SheetKeyboard(
                                 controller.setInsetsAndAlpha(sheetImeInsets(from, target, ease), 1f, p)
                             }
                             attempt.blending = false
-                            follow(progress.value)
+                            if (attempt.landed) stopControl(true) else follow(progress.value)
                         }
                     }
 
@@ -137,11 +144,21 @@ internal class SheetKeyboard(
             return
         }
         attempt.target = open
+        val pending = !attempt.cancelled && attempt.controller == null
+        // A fast flick lifts before the platform hands the keyboard over (~130 ms on a phone, 4 Dec): opening keeps the handover
+        // and the keyboard joins the settle; only a handover that never comes falls back to the plain show.
+        if (open && pending) {
+            attempt.wait = scope.launch { delay(HANDOVER_MS); if (opening === attempt && attempt.controller == null) fallback(attempt, true) }
+            return
+        }
         if (attempt.cancelled || attempt.controller?.isReady != true) fallback(attempt, open)
     }
 
     fun settled(open: Boolean) {
-        stopControl(open)
+        val attempt = opening
+        // Landed open before the handover: the keyboard finishes shown when it arrives (onReady).
+        if (open && attempt != null && !attempt.cancelled && attempt.controller == null) attempt.landed = true
+        else stopControl(open)
         if (!open) {
             if (focusHeld) { focusHeld = false; clearFocus() }
             visible = false
@@ -183,6 +200,7 @@ internal class SheetKeyboard(
         if (opening !== attempt) return
         opening = null
         attempt.blend?.cancel()
+        attempt.wait?.cancel()
         attempt.signal.cancel()
         log(attempt, true)
         if (!open) { hide(); return }
@@ -196,6 +214,7 @@ internal class SheetKeyboard(
         val attempt = opening ?: return
         opening = null // finish/cancel can call back synchronously.
         attempt.blend?.cancel()
+        attempt.wait?.cancel()
         val controller = attempt.controller
         if (controller?.isReady == true) controller.finish(shown)
         else attempt.signal.cancel()
