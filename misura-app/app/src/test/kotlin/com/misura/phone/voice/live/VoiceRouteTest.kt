@@ -10,6 +10,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.*
 import org.junit.Test
@@ -36,7 +37,9 @@ class VoiceRouteTest {
         val played = mutableListOf<String>(); var offered = listOf<String>()
         private val queue = ArrayDeque(replies.toList())
         var seen = emptyList<Turn>()
-        private val brain = object : Brain { override suspend fun next(system: String, turns: List<Turn>, tools: List<ToolSpec>): BrainReply { offered = tools.map { it.name }; seen = turns; return queue.removeFirst() } }
+        /** Set: the next model call waits for it (the turn is still running). */
+        var hold: CompletableDeferred<Unit>? = null
+        private val brain = object : Brain { override suspend fun next(system: String, turns: List<Turn>, tools: List<ToolSpec>): BrainReply { hold?.let { hold = null; it.await() }; offered = tools.map { it.name }; seen = turns; return queue.removeFirst() } }
         private fun tool(n: String) = object : Tool { override val spec = ToolSpec(n, n, JsonObject(emptyMap())); override suspend fun run(args: JsonObject): JsonObject { ran += n; return JsonObject(emptyMap()) }
             override fun label(args: JsonObject) = n; override fun summary(result: JsonObject): String? = null }
         private lateinit var agent: Agent
@@ -117,6 +120,32 @@ class VoiceRouteTest {
         r.link.close(); r.clock += VoiceWork.RESUME_MS + 1
         r.link = r.connect(); r.heard("hi"); r.call("c3"); advanceUntilIdle()
         r.store.s.size shouldBe 2
+        r.link.close(); advanceUntilIdle()
+    }
+    @Test fun aResultThatCameAfterTheConversationClosedIsSaidInTheNextOne() = runTest {
+        // 4 Dec walk: the headset closed the conversation while directions ran; the click 4 s later never heard "Want me to start directions?".
+        val r = Rig(this, says("Five minutes on foot. Want me to take you there?"))
+        val gate = CompletableDeferred<Unit>().also { r.hold = it }
+        // runCurrent, not advanceUntilIdle: the held model call must not run into the Agent's time limit.
+        r.heard("navigate me to the castle"); r.call("c1"); runCurrent()
+        r.link.failed("click or link closed"); r.clock += 4_000
+        r.link = r.connect(); r.link.message("""{"type":"session.updated","session":{}}"""); runCurrent()
+        gate.complete(Unit); advanceUntilIdle()
+        val told = r.sent.filter { "\"role\":\"system\"" in it }
+        told.size shouldBe 1; told.single() shouldContain "Want me to take you there?"
+        r.sent.last() shouldBe """{"type":"response.create"}"""
+        r.results().shouldBeEmpty() // no call of the new conversation is answered with it
+        r.link.close(); advanceUntilIdle()
+    }
+    @Test fun aResultDoneBeforeTheNextClickIsSaidWhenTheVoiceIsReady() = runTest {
+        val r = Rig(this, says("Closes at two."))
+        val gate = CompletableDeferred<Unit>().also { r.hold = it }
+        r.heard("when does the castle close"); r.call("c1"); runCurrent()
+        r.link.failed("click or link closed"); gate.complete(Unit); runCurrent() // done while no conversation is on
+        r.clock += 30_000; r.link = r.connect(); runCurrent()
+        r.sent.none { "Closes at two." in it } shouldBe true // not before the voice is ready
+        r.link.message("""{"type":"session.updated","session":{}}"""); advanceUntilIdle()
+        r.sent.single { "\"role\":\"system\"" in it } shouldContain "Closes at two."
         r.link.close(); advanceUntilIdle()
     }
     /** Task 5: the two-sided transcript is kept with the carried-on session, so "make a note of that idea" after a click still sees the idea. */

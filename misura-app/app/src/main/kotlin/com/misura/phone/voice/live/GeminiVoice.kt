@@ -67,6 +67,11 @@ internal class GeminiVoice(private val token: () -> String, private val project:
         } } }
     }.toString())
 
+    /** No call to answer: a turn of text, and the voice speaks to it. */
+    override fun tell(text: String) = listOf(buildJsonObject {
+        putJsonObject("clientContent") { putJsonArray("turns") { addJsonObject { put("role", "user"); putJsonArray("parts") { addJsonObject { put("text", text) } } } }; put("turnComplete", true) }
+    }.toString())
+
     /** The server drops the rest by itself. */
     override fun interrupted(itemId: String, playedMs: Long) = emptyList<String>()
     override fun due() = emptyList<String>()

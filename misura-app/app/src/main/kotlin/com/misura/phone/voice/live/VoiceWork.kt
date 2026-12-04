@@ -44,7 +44,8 @@ internal class VoiceWork(private val scope: CoroutineScope, private val agent: (
             handedOver = if (resume != null) prev.ownWords else emptyList(), transcript = transcript,
             waitingForApproval = { agent().awaitingApproval(it) }, sends = sends(),
             // A spoken no is the card's Don't: the same decline, for exactly the messages read out.
-            decline = { id, expected -> agent().declineDraft(id, expected).await() }).also { desk = it }
+            decline = { id, expected -> agent().declineDraft(id, expected).await() },
+            carried = if (active) prev!!.unanswered else emptyList()).also { desk = it }
     }
 
     /** The Agent's onSettled with the voice joined to it. A throw on one side never keeps the other from hearing. */

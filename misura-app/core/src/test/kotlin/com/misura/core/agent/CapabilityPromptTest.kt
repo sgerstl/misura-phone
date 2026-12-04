@@ -9,6 +9,7 @@ class CapabilityPromptTest {
         prompt.contains("call show_places") shouldBe false
         prompt.contains("broad find_places search") shouldBe false
         prompt.contains("call directions with") shouldBe false
+        prompt.contains("Want me to take you there?") shouldBe false
         prompt.contains("installed Maps") shouldBe true
         prompt.contains("call look_up once") shouldBe true
         prompt.contains("needs_browser") shouldBe true
@@ -22,6 +23,8 @@ class CapabilityPromptTest {
         prompt.contains("call show_places") shouldBe true
         prompt.contains("broad find_places search") shouldBe true
         prompt.contains("call directions with") shouldBe true
+        // 4 Dec walk: one place found, no offer; the owner's later "navigate me there" left the thread. The offer keeps the yes in it.
+        prompt.contains("Want me to take you there?") shouldBe true
         prompt.contains("needs_browser") shouldBe true
         prompt.contains("Never open a browser") shouldBe false
         prompt.contains("use find_places rather than look_up") shouldBe true
