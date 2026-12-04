@@ -92,6 +92,9 @@ object ScreenReader {
 
     fun read(s: DisplaySession): UiNode? {
         require(s.displayId != 0) { "display 0 is the main screen" }
+        // The service hears only window changes, so a page swapped inside one window (WhatsApp's search) left its cached children stale:
+        // the hand saw the old list and tapped empty space (phone, 4 Dec). Each read starts from the app's current tree.
+        MisuraAccessibility.instance?.clearCache()
         return root(s.displayId)?.let { it.refresh(); snapshot(it, 0) }
     }
 
@@ -101,6 +104,7 @@ object ScreenReader {
      */
     fun under(s: DisplaySession, x: Int, y: Int): List<UiNode>? {
         require(s.displayId != 0) { "display 0 is the main screen" }
+        MisuraAccessibility.instance?.clearCache() // as [read]
         val root = root(s.displayId)?.also { it.refresh() } ?: return null
         val out = mutableListOf<UiNode>()
         fun walk(n: AccessibilityNodeInfo, depth: Int) {
