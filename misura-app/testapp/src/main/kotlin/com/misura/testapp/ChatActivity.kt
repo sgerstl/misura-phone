@@ -57,6 +57,8 @@ class ChatActivity : Activity() {
         col.addView(TextView(this).apply { text = "Tall shop twin"; textSize = 18f; setPadding(0, 24, 0, 24); setOnClickListener { showTall(true) } })
         // The approval gate's cases: buttons whose words change or run long, forms that act on Enter, two rows with the same Delete.
         col.addView(TextView(this).apply { text = "Gate page"; textSize = 18f; setPadding(0, 24, 0, 24); setOnClickListener { showGate() } })
+        // A control whose node sits outside its parent's box, as Compose apps report (Spotify's play button under a 211 px top bar, 4 Dec).
+        col.addView(TextView(this).apply { text = "Header page"; textSize = 18f; setPadding(0, 24, 0, 24); setOnClickListener { showHeader() } })
         col.addView(TextView(this).apply { text = "Note form"; textSize = 18f; setPadding(0, 24, 0, 24); setOnClickListener { showForm(search = false) } })
         col.addView(TextView(this).apply { text = "Search form"; textSize = 18f; setPadding(0, 24, 0, 24); setOnClickListener { showForm(search = true) } })
         // Browser-like cases: a field after 160 small labels, two forms with typed words, a table of numbered records.
@@ -71,6 +73,39 @@ class ChatActivity : Activity() {
 
     /** "Status: …" says what the last effect was, so a test reads off the screen whether anything went out. */
     private fun status() = TextView(this).apply { id = R.id.status; text = "Status: none"; textSize = 16f; setPadding(0, 24, 0, 24) }
+
+    /**
+     * A short header whose node provider reports a "Shuffle" child far below the header's own box, like a Compose node outside its
+     * parent's bounds. The finger lands on a plain view drawn there (kept out of the accessibility tree), which sets the status.
+     */
+    private fun showHeader() {
+        val frame = android.widget.FrameLayout(this)
+        val st = status()
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(32, 300, 32, 32); addView(st) }
+        val pad = View(this).apply {
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            setOnClickListener { st.text = "Status: shuffled" }
+        }
+        val header = View(this)
+        header.accessibilityDelegate = object : View.AccessibilityDelegate() {
+            override fun getAccessibilityNodeProvider(host: View) = object : android.view.accessibility.AccessibilityNodeProvider() {
+                override fun createAccessibilityNodeInfo(id: Int): android.view.accessibility.AccessibilityNodeInfo? {
+                    if (id == HOST_VIEW_ID) return android.view.accessibility.AccessibilityNodeInfo(host).also { host.onInitializeAccessibilityNodeInfo(it); it.addChild(host, 1) }
+                    if (id != 1) return null
+                    val at = IntArray(2).also { pad.getLocationOnScreen(it) }
+                    return android.view.accessibility.AccessibilityNodeInfo(host, 1).apply {
+                        setParent(host); packageName = this@ChatActivity.packageName; className = "android.view.View"
+                        contentDescription = "Shuffle"; isClickable = true; isEnabled = true; isVisibleToUser = true
+                        setBoundsInScreen(android.graphics.Rect(at[0], at[1], at[0] + pad.width, at[1] + pad.height))
+                    }
+                }
+            }
+        }
+        frame.addView(header, android.widget.FrameLayout.LayoutParams(MATCH_PARENT, 150))
+        frame.addView(col, android.widget.FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        frame.addView(pad, android.widget.FrameLayout.LayoutParams(400, 200).apply { topMargin = 900; leftMargin = 300 })
+        setContentView(frame)
+    }
 
     private fun showGate() {
         val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(32, 96, 32, 32) }

@@ -847,7 +847,7 @@ class UseApp(
                     val b = e.bounds; val x = (b[0] + b[2]) / 2; val y = (b[1] + b[3]) / 2
                     // Every tap is checked against the screen as it is now, not only one whose old words already said "Send" (Codex audit
                     // 21 Nov): a "Preview" can turn into "Submit" while the model thinks, and a wordless button can hold a "Send" child.
-                    // Only the nodes under the tap point are read: a few IPCs, not the whole tree.
+                    // Only the nodes under the tap point are kept (the whole tree is walked: a box can lie outside its parent's).
                     val here = ScreenReader.under(s, x, y) ?: return "the screen can't be read right now; look again"
                     val i = here.indexOfLast { it.bounds.contentEquals(b) && it.label() == e.words && it.editable == e.editable }
                     if (i < 0) return "the screen changed before the tap on ${e.line}; look again"
