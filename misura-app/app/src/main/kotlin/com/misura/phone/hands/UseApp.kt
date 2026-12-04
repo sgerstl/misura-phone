@@ -252,6 +252,8 @@ class UseApp(
     @Volatile var prepareSend: (suspend (com.misura.core.task.Payload) -> String?)? = null
     /** Screens holding a prepared message, apart from the one parked screen. */
     val prepared = PreparedScreens(hidden, log)
+    /** Lights a parked screen again (dim, still locked) before its Send is pressed. */
+    internal suspend fun wake(s: DisplaySession) { runCatching { hidden.again(s) } }
     /** Another run, open_app, a hidden send or the user needs [pkg]: a prepared message's screen on it is void at once, closed now. Caller holds the lease. */
     private suspend fun dropPrepared(pkg: String?, why: String) {
         prepared.expired(System.nanoTime()).forEach { prepared.close(it, "expired") }
