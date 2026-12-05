@@ -79,6 +79,15 @@ class LightsTest {
         advanceUntilIdle()
     }
 
+    /** Codex P1: a second needs-you alert while the first blinks crashed the renderer (needsFrom read as null). */
+    @Test fun aSecondNeedsYouWhileBlinkingRestartsTheBlink() = runTest {
+        val seen = Seen(); val l = lights(seen, needs = { true })
+        l.nudge(needsPosted = true); advanceTimeBy(500); runCurrent()
+        l.nudge(needsPosted = true); runCurrent(); advanceTimeBy(Lights.FRAME_MS); runCurrent()
+        seen.lit(A) shouldBe true
+        advanceUntilIdle()
+    }
+
     @Test fun aResultSweepsOnceThenWorkingGoesOn() = runTest {
         val seen = Seen(); val l = lights(seen)
         l.working("a", true); l.done(); runCurrent(); seen.lit(C) shouldBe true

@@ -60,7 +60,7 @@ class Lights(
     fun done() { sweepFrom = clock(); wake() }
 
     /** The shade changed: [needsPosted] = a new needs-you alert went up, so the blinking starts over. */
-    fun nudge(needsPosted: Boolean = false) { if (needsPosted) needsFrom = null; wake() }
+    fun nudge(needsPosted: Boolean = false) { if (needsPosted) needsFrom = clock(); wake() }
 
     @Synchronized private fun wake() {
         if (loop?.isActive == true) return
@@ -71,11 +71,12 @@ class Lights(
                 if (checked == null || now - checked >= CHECK_MS) { checked = now; needs = runCatching(needsShowing).getOrDefault(false)
                     needsFrom = if (needs) needsFrom ?: now else null; max = runCatching(brightness).getOrNull() }
                 val sweep = sweepFrom?.let { GlyphFrames.sweep(now - it, max ?: 0) }.also { if (it == null) sweepFrom = null }
+                val from = needsFrom
                 val frame = when {
                     max == null -> null
                     sweep != null -> sweep
                     // ponytail: five minutes of blinking, then the alert alone asks; a new needs-you starts it again.
-                    needs && now - needsFrom!! < NEEDS_MAX_MS -> GlyphFrames.needs(now - needsFrom!!, max)
+                    needs && from != null && now - from < NEEDS_MAX_MS -> GlyphFrames.needs(now - from, max)
                     thinking.isNotEmpty() -> GlyphFrames.working(now, max)
                     else -> null
                 }
