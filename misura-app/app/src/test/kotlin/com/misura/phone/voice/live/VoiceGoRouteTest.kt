@@ -135,6 +135,17 @@ class VoiceGoRouteTest {
         r.brainCalls shouldBe calls // nothing prepared again
     }
 
+    /** Codex P2 (5 Dec): "Send it, and what time is it?" split by the voice into two parts: the "send it" part answers the readback. */
+    @Test fun aYesInOneBreathWithAnotherRequestStillAnswersTheReadback() = go {
+        val r = Rig(this, draft("FriendA", "Dinner at 8"), says("It's three.")); offered(r)
+        r.owner("u2", "send it and what time is it")
+        r.link.message(buildJsonObject { put("type", "response.done"); putJsonObject("response") { put("status", "completed"); putJsonArray("output") {
+            listOf(Triple("c2", 1, "send it"), Triple("c3", null, "what time is it")).forEach { (id, thread, words) -> addJsonObject { put("type", "function_call"); put("name", "do_work"); put("call_id", id)
+                put("arguments", buildJsonObject { thread?.let { put("thread", it) }; put("words", words) }.toString()) } } } } }.toString()); advanceUntilIdle()
+        r.hand.sent shouldBe listOf("Dinner at 8"); r.task().state shouldBe TaskState.DONE
+        r.results().toMap()["c2"] shouldBe "Sent."
+    }
+
     /** The phone, 4 Dec: a "send" handed over as a request made Misura prepare the message again, three times. It answers the readback instead. */
     @Test fun aYesHandedOverAsARequestSendsAndIsNeverANewRequest() = go {
         val r = Rig(this, draft("FriendA", "Dinner at 8")); offered(r)

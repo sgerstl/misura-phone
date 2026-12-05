@@ -195,6 +195,8 @@ class VoiceDesk(
             is VoiceEvent.SpeechStopped -> if (talking) { talking = false; settling = true; val n = speech; scope.launch { delay(SETTLE_MS); work.trySend { if (speech == n && settling) { settling = false; look() } } } }
             is VoiceEvent.SpeechDone -> { voiceTalking = false; if (!talking && settling) settling = false; look() }
             is VoiceEvent.Heard -> {
+                // Already handed over in the voice's own parts: what still comes of it is background, never the next request (Codex P2).
+                if (e.itemId in claimed) { heard.remove(e.itemId); if (e.final) { claimed -= e.itemId; transcript.owner(e.text) }; return }
                 val b = heard.getOrPut(e.itemId) { StringBuilder() }
                 if (e.final) { b.setLength(0); open -= e.itemId; b.append(rest(e.text.trim(), sent.remove(e.itemId))); transcript.owner(e.text) }
                 else { open += e.itemId; b.append(e.text) }
@@ -220,6 +222,8 @@ class VoiceDesk(
     private class Held(val call: String, val thread: Int?, val words: String?)
     /** Calls waiting for the owner's words to be complete. */
     private val held = mutableListOf<Held>()
+    /** Items whose words went over as the voice's parts before their transcript was complete. */
+    private val claimed = HashSet<String>()
     private fun words() = heard.values.joinToString(" ") { it.toString().trim() }.trim()
 
     /** What of a complete item is new. Cut inside a word or a number, the whole comes again: a repeated sentence is better than half a number. */
@@ -243,14 +247,20 @@ class VoiceDesk(
     private suspend fun release() {
         val waiting = held.toList(); held.clear()
         val text = words(); val last = heard.values.lastOrNull()?.toString().orEmpty()
-        for (id in open) sent[id] = (sent[id].orEmpty() + heard[id]?.toString().orEmpty()).trim()
+        // Split by the voice: the parts are what was said, so the rest of those items is spoken for, even if their transcript comes later.
+        if (waiting.all { it.words != null }) claimed += open
+        else for (id in open) sent[id] = (sent[id].orEmpty() + heard[id]?.toString().orEmpty()).trim()
         heard.clear(); open.clear()
         // A whole yes or no to the readback handed over by mistake: it answers the readback, never a new request (the 4 Dec loop).
         // Anything more ("send it to Bob instead") is a request: Misura gets it (Codex review 4 Dec).
         // The last thing said decides: small talk the voice answered itself may still sit before it (Codex re-check 4 Dec).
         val one = waiting.singleOrNull()
         if (one != null && one.words == null && text.isNotEmpty() && offer != null) yesOrNo(last)?.let { answer(one.call, it); return }
-        for (h in waiting) handOver(h.call, h.thread, h.words ?: text)
+        for (h in waiting) {
+            // A part that is a whole yes or no answers the readback too ("send it, and start the navigation", Codex P2).
+            if (h.words != null && offer != null) yesOrNo(h.words)?.let { answer(h.call, it); continue }
+            handOver(h.call, h.thread, h.words ?: text)
+        }
     }
 
     private suspend fun handOver(call: String, thread: Int?, text: String) {

@@ -10,6 +10,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -148,6 +149,17 @@ class VoiceRouteTest {
         r.ownerWords(message).last() shouldBe "send it"
         r.store.s.size shouldBe 2 // no third thread, no second search
         r.raw("c3") shouldStartWith "[thread 2] "; r.raw("c4") shouldStartWith "[thread 1] "
+        r.link.close(); advanceUntilIdle()
+    }
+    /** Codex P2 (5 Dec): the transcript of a split breath came after the hold; the parts went over, the late words must not ride on the next request. */
+    @Test fun aSplitBreathsLateTranscriptIsNotTheNextRequest() = runTest {
+        val r = Rig(this, says("Found it."), says("Drafted."), says("It's three."))
+        r.link.message("""{"type":"input_audio_buffer.committed","item_id":"u1"}""")
+        r.calls(Triple("c1", null, "find cafe aen"), Triple("c2", null, "message my friend")); advanceTimeBy(3_001); advanceUntilIdle()
+        r.store.s.size shouldBe 2
+        r.link.message("""{"type":"conversation.item.input_audio_transcription.completed","item_id":"u1","transcript":"find cafe aen and message my friend"}"""); advanceUntilIdle()
+        r.heard("what time is it"); r.call("c3"); advanceUntilIdle()
+        r.ownerWords(r.store.s.keys.last()).single() shouldBe "what time is it"
         r.link.close(); advanceUntilIdle()
     }
     /** A thread still running is named by its number before any result, so an addition to it goes on there. */
