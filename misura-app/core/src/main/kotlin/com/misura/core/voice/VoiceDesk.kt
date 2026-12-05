@@ -24,9 +24,9 @@ sealed interface VoiceEvent {
     data class Said(val itemId: String, val text: String) : VoiceEvent
     /** The voice finished a turn of its own. Says nothing about whether the owner is quiet. */
     data object SpeechDone : VoiceEvent
-    /** The voice called its one tool. */
-    /** The voice called do_work; [followUp] = the words go on with what Misura just said or asked (same thread), else a new thread. */
-    data class HandOver(val callId: String, val followUp: Boolean = false) : VoiceEvent
+    /** The voice called do_work. [thread] = the number of the thread the words go on with (null = a new thread). [words] = the voice's
+     *  quote of the owner's words for this call, only when one breath held requests for several threads (null = all the words heard). */
+    data class HandOver(val callId: String, val thread: Int? = null, val words: String? = null) : VoiceEvent
     data class Cancelled(val callIds: List<String>) : VoiceEvent
     data class Failed(val code: String) : VoiceEvent
     /** The voice heard the owner answer a readback and called its answer tool: [send] = yes. */
@@ -38,6 +38,8 @@ fun interface VoiceSpeaker {
     fun reply(callId: String, text: String)
     /** Says a result no call of this conversation waits for: one that came in after the last conversation closed. */
     fun tell(text: String) {}
+    /** Puts a line into the voice's conversation without making it speak: which number a new thread has. */
+    fun note(text: String) {}
     val answers: Boolean get() = false
 }
 
@@ -77,6 +79,8 @@ class VoiceDesk(
     /** Sessions whose result the last conversation never said (it closed first), with the words it handed over to each: said here once
      * they are done and the voice is ready (4 Dec walk). */
     carried: Map<String, List<String>> = emptyMap(),
+    /** The last conversation's numbered threads (number to session and its first words), when this one carries it on. */
+    carriedThreads: Map<Int, Pair<String, String>> = emptyMap(),
 ) {
     private fun reply(call: String, text: String) = speaker.reply(call, text)
     private val approves get() = sends != null && speaker.answers
@@ -86,8 +90,16 @@ class VoiceDesk(
     init { scope.launch { for (w in work) if (!closed) w() } }
     private val heard = LinkedHashMap<String, StringBuilder>()
     private val open = mutableSetOf<String>()
-    // ---- One thread per request (owner, 4 Dec): each new request is its own session, side by side; a follow-up goes on in the last one. ----
-    /** The session the voice last spoke from or started: where a follow-up goes. */
+    // ---- One thread per request (owner, 4 Dec): each new request is its own session, side by side. ----
+    // The voice names the thread words go on with by its number (5 Dec walk: "start the navigation" went to the newest thread, the message).
+    /** Each thread's number, its session and its first words; numbers keep counting across a carried-on conversation. */
+    private val threads = LinkedHashMap(carriedThreads)
+    val threadList: Map<Int, Pair<String, String>> get() = threads.toMap()
+    private fun numberOf(session: String, words: String): Int =
+        threads.entries.firstOrNull { it.value.first == session }?.key ?: ((threads.keys.maxOrNull() ?: 0) + 1).also { threads[it] = session to words.take(LABEL_MAX) }
+    /** What every line about [session] starts with, so the voice knows its thread. */
+    private fun tag(session: String) = threads.entries.firstOrNull { it.value.first == session }?.let { "[thread ${it.key}] " }.orEmpty()
+    /** The session the voice last spoke from or started: what a click soon after carries on. */
     private var last: String? = resume
     /** The session a click soon after carries on. */
     val sessionId: String? get() = last
@@ -100,7 +112,7 @@ class VoiceDesk(
     /** What this conversation still owes when it closes, for the next one if it carries on. ponytail: read after [close], no lock. */
     val unanswered: Map<String, List<String>> get() = (pending.keys + owed).associateWith { ours[it].orEmpty().toList() }
     @Volatile private var calls = 0
-    val busy get() = calls > 0 || held != null
+    val busy get() = calls > 0 || held.isNotEmpty()
     /** Sessions with a follow-up turn still running, and sessions being opened. */
     private val running = HashSet<String>()
     private var starting = 0
@@ -114,6 +126,10 @@ class VoiceDesk(
     private val ours = HashMap<String, MutableList<String>>().apply {
         carried.forEach { (id, words) -> put(id, words.toMutableList()) }
         resume?.let { put(it, handedOver.toMutableList()) }
+    }
+    init {
+        resume?.let { numberOf(it, handedOver.lastOrNull() ?: EARLIER_REQUEST) }
+        carried.forEach { (id, words) -> numberOf(id, words.lastOrNull() ?: EARLIER_REQUEST) }
     }
     /** What this conversation handed over to [sessionId], for the next one if it carries that session on. */
     val ownWords: List<String> get() = last?.let { ours[it]?.toList() }.orEmpty()
@@ -160,7 +176,12 @@ class VoiceDesk(
     fun settled(s: Session) { work.trySend { if (s.id in pending || s.id in owed || s.id == offer?.session) look() } }
 
     /** The voice is ready to speak: a result owed from the last conversation may already be done. */
-    fun ready() { work.trySend { voiceReady = true; look() } }
+    fun ready() { work.trySend {
+        voiceReady = true
+        // A new socket knows no numbers: the carried-on threads are named once.
+        if (threads.isNotEmpty()) speaker.note(ROSTER + threads.entries.joinToString("; ") { (n, t) -> "$n: \"${t.second}\"" } + ".")
+        look()
+    } }
 
     fun close() { closed = true; work.close() }
 
@@ -178,24 +199,27 @@ class VoiceDesk(
                 if (e.final) { b.setLength(0); open -= e.itemId; b.append(rest(e.text.trim(), sent.remove(e.itemId))); transcript.owner(e.text) }
                 else { open += e.itemId; b.append(e.text) }
                 // Every item has to be complete: a first final must not send a second one half said.
-                if (e.final && open.isEmpty() && words().isNotEmpty()) held?.let { handOver(it) }
+                if (e.final && open.isEmpty() && words().isNotEmpty() && held.isNotEmpty()) release()
             }
             is VoiceEvent.HandOver -> {
-                // A second call while the first still waits for its words: the words go together with the newer one.
-                held?.let { old -> held = null; reply(old, MERGED) }
-                heldFollow = e.followUp
-                if (words().isNotEmpty() && open.isEmpty()) handOver(e.callId)
-                else { held = e.callId; scope.launch { delay(holdMs); work.trySend { if (held == e.callId) handOver(e.callId) } } }
+                val h = Held(e.callId, e.thread, e.words?.trim()?.takeIf { it.isNotEmpty() })
+                // Several requests in one breath, each with its own words, each go to their thread. Otherwise a second call while the first
+                // still waits for its words: the words go together with the newer one.
+                if (held.isNotEmpty() && !(h.words != null && held.all { it.words != null })) { held.forEach { reply(it.call, MERGED) }; held.clear() }
+                held += h
+                if (open.isEmpty() && (words().isNotEmpty() || h.words != null)) release()
+                else scope.launch { delay(holdMs); work.trySend { if (held.any { it.call == e.callId }) release() } }
             }
             is VoiceEvent.Said -> transcript.said(e.itemId, e.text)
             is VoiceEvent.Answer -> answer(e.callId, e.send)
-            is VoiceEvent.Cancelled -> { if (held in e.callIds) held = null; pending.values.removeAll { it in e.callIds }; calls = pending.size }
+            is VoiceEvent.Cancelled -> { held.removeAll { it.call in e.callIds }; pending.values.removeAll { it in e.callIds }; calls = pending.size }
             else -> Unit
         }
     }
 
-    private var held: String? = null
-    private var heldFollow = false
+    private class Held(val call: String, val thread: Int?, val words: String?)
+    /** Calls waiting for the owner's words to be complete. */
+    private val held = mutableListOf<Held>()
     private fun words() = heard.values.joinToString(" ") { it.toString().trim() }.trim()
 
     /** What of a complete item is new. Cut inside a word or a number, the whole comes again: a repeated sentence is better than half a number. */
@@ -215,26 +239,35 @@ class VoiceDesk(
     /** [call] waits for [session]'s result; an older call for the same session is merged into it. */
     private fun register(session: String, call: String) { owed -= session; pending.remove(session)?.let { reply(it, MERGED) }; pending[session] = call; calls = pending.size }
 
-    private suspend fun handOver(call: String) {
-        held = null; val follow = heldFollow
+    /** The owner's words are complete: every waiting call goes over, each with its own words or all of them. */
+    private suspend fun release() {
+        val waiting = held.toList(); held.clear()
         val text = words(); val last = heard.values.lastOrNull()?.toString().orEmpty()
         for (id in open) sent[id] = (sent[id].orEmpty() + heard[id]?.toString().orEmpty()).trim()
         heard.clear(); open.clear()
-        if (text.isEmpty()) { onStep("hand-over without words"); reply(call, NO_WORDS); return }
         // A whole yes or no to the readback handed over by mistake: it answers the readback, never a new request (the 4 Dec loop).
         // Anything more ("send it to Bob instead") is a request: Misura gets it (Codex review 4 Dec).
         // The last thing said decides: small talk the voice answered itself may still sit before it (Codex re-check 4 Dec).
-        if (offer != null) yesOrNo(last).let { if (it != null) { answer(call, it); return } }
-        onStep("hand-over (${text.length} chars)${if (follow) " follow-up" else ""}")
+        val one = waiting.singleOrNull()
+        if (one != null && one.words == null && text.isNotEmpty() && offer != null) yesOrNo(last)?.let { answer(one.call, it); return }
+        for (h in waiting) handOver(h.call, h.thread, h.words ?: text)
+    }
+
+    private suspend fun handOver(call: String, thread: Int?, text: String) {
+        if (text.isEmpty()) { onStep("hand-over without words"); reply(call, NO_WORDS); return }
+        onStep("hand-over (${text.length} chars)${thread?.let { " to thread $it" } ?: ""}")
         try {
-            // A follow-up goes on in the last session, unless it is gone (cleared on the phone): then it starts afresh (Codex P2).
+            // Words for a thread go on in its session, unless it is gone (cleared on the phone) or the number is unknown: then a new one (Codex P2).
             // Inside the try: a store that fails here answers FAILED like any other hand-over failure (Codex re-check).
-            val id = if (follow) this.last?.takeIf { load(it) != null } else null
+            val id = thread?.let { threads[it]?.first }?.takeIf { load(it) != null }
             val context = transcript.context(text, ours.filterKeys { it != id }.values.flatten())
             if (id == null) {
                 starting++
                 val new = try { start(text, context) } finally { starting-- }
-                ours.getOrPut(new) { mutableListOf() } += text; this.last = new; register(new, call); look()
+                ours.getOrPut(new) { mutableListOf() } += text; this.last = new; register(new, call)
+                // The voice learns the number now, so words for a thread still running can name it.
+                speaker.note(NEW_THREAD.format(numberOf(new, text), text.take(LABEL_MAX)))
+                look()
             } else {
                 ours.getOrPut(id) { mutableListOf() } += text; register(id, call)
                 val job = followUp(id, text, context); running += id; scope.launch { job.join(); work.trySend { running -= id; look() } }
@@ -248,7 +281,7 @@ class VoiceDesk(
      * answers a newer request. Read afresh each time: while a result waited for silence, the owner may have gone on from the phone (Codex P2).
      */
     private suspend fun look() {
-        if (held != null || starting > 0 || talking || settling) return
+        if (held.isNotEmpty() || starting > 0 || talking || settling) return
         // A readback waits for its answer: nothing else is said before the owner speaks, so a yes can only be for it (Codex audit P1).
         // Unless its messages were handled meanwhile (Don't or Send on Home): then it is gone (Codex review).
         offer?.takeIf { it.starts == 0 }?.let { o ->
@@ -271,7 +304,7 @@ class VoiceDesk(
             this.last = id
             onStep("earlier result to the voice")
             voiceTalking = true
-            speaker.tell(EARLIER + spoken(s, (s.say as? Say.Approve)?.let { waitingForApproval(it.all) } == true))
+            speaker.tell(tag(id) + EARLIER + spoken(s, (s.say as? Say.Approve)?.let { waitingForApproval(it.all) } == true))
         }
         for ((id, call) in pending.entries.toList()) {
             if (id in running) continue
@@ -301,13 +334,17 @@ class VoiceDesk(
             pending.remove(id); calls = pending.size; this.last = id
             onStep("result to the voice (${text.length} chars)")
             voiceTalking = true
-            reply(call, text)
+            reply(call, tag(id) + text)
             // A readback is the last thing said until the owner answers it (results behind it are looked at again in a while).
             if (offer != null && offer !== was) { if (pending.isNotEmpty()) scope.launch { delay(RECHECK_MS); work.trySend { look() } }; return }
         }
     }
 
     companion object {
+        const val NEW_THREAD = "[thread %d] is \"%s\". Its result comes later. Say nothing about this."
+        const val ROSTER = "Threads from before this call, still open: "
+        private const val EARLIER_REQUEST = "an earlier request"
+        private const val LABEL_MAX = 80
         const val EARLIER = "The result of a request from before the call was cut off just came in. Say it: "
         const val MERGED = "Taken together with the newer request; say nothing about it."
         const val NO_WORDS = "Nothing was understood. Ask them to say it again."

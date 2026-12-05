@@ -23,10 +23,10 @@ class VoiceDeskTest {
         val ctx = mutableListOf<String?>()
         val desk = VoiceDesk(scope, { t, c -> asked += "start:$t"; ctx += c; sessions["s"] = Session("s", SessionStatus.THINKING, 0, 0); "s" },
             { id, t, c -> asked += "more:$t"; ctx += c; sessions[id] = sessions[id]!!.copy(status = SessionStatus.THINKING); CompletableDeferred<Unit>().also { jobs += it } },
-            { sessions[it] }, { typed ?: asked.last().substringAfter(":") }, { c, t -> replies += c to t })
+            { sessions[it] }, { typed ?: asked.last().substringAfter(":") }, { c, t -> replies += c to untag(t) })
         fun heard(t: String, id: String = t, final: Boolean = true) = desk.on(VoiceEvent.Heard(id, t, final))
-        /** Most cases here go on with the same request (corrections); [follow] = false is a new request, its own thread. */
-        fun call(id: String, follow: Boolean = true) = desk.on(VoiceEvent.HandOver(id, follow))
+        /** Most cases here go on with the same request (corrections), thread 1; [thread] = null is a new request, its own thread. */
+        fun call(id: String, thread: Int? = 1) = desk.on(VoiceEvent.HandOver(id, thread))
         fun settle(line: String, id: String = "s") { val s = (sessions[id] ?: Session(id, SessionStatus.IDLE, 0, 0)).copy(status = SessionStatus.IDLE, say = Say.Answer(line)); if (id == "s") sessions[id] = s; desk.settled(s) }
         fun go() = scope.advanceUntilIdle()
         fun step() = scope.testScheduler.runCurrent()
@@ -127,9 +127,9 @@ class VoiceDeskTest {
     @Test fun aCarriedOnSessionKeepsWhatTheLastConversationHandedOver() = runTest {
         val replies = mutableListOf<Pair<String, String>>()
         var s = Session("s", SessionStatus.THINKING, 0, 0)
-        val desk = VoiceDesk(this, { _, _ -> error("no new session") }, { _, _, _ -> Job().also { it.complete() } }, { s }, { "quiet open late" }, { c, t -> replies += c to t },
+        val desk = VoiceDesk(this, { _, _ -> error("no new session") }, { _, _, _ -> Job().also { it.complete() } }, { s }, { "quiet open late" }, { c, t -> replies += c to untag(t) },
             resume = "s", handedOver = listOf("coffee", "quiet"))
-        desk.on(VoiceEvent.Heard("i", "open late", true)); desk.on(VoiceEvent.HandOver("c", true)); testScheduler.runCurrent()
+        desk.on(VoiceEvent.Heard("i", "open late", true)); desk.on(VoiceEvent.HandOver("c", 1)); testScheduler.runCurrent()
         s = s.copy(status = SessionStatus.IDLE, say = Say.Answer("Place")); desk.settled(s); advanceUntilIdle()
         replies shouldBe listOf("c" to "Place")
         desk.close()
@@ -139,13 +139,13 @@ class VoiceDeskTest {
         val replies = mutableListOf<Pair<String, String>>()
         var s: Session? = Session("s", SessionStatus.THINKING, 0, 0)
         val turn = Job()
-        val desk = VoiceDesk(this, { _, _ -> "s" }, { _, _, _ -> turn }, { s }, { null }, { c, t -> replies += c to t }, resume = "s")
-        desk.on(VoiceEvent.Heard("i", "more", true)); desk.on(VoiceEvent.HandOver("c", true)); testScheduler.runCurrent()
+        val desk = VoiceDesk(this, { _, _ -> "s" }, { _, _, _ -> turn }, { s }, { null }, { c, t -> replies += c to untag(t) }, resume = "s")
+        desk.on(VoiceEvent.Heard("i", "more", true)); desk.on(VoiceEvent.HandOver("c", 1)); testScheduler.runCurrent()
         s = null; turn.complete(); advanceUntilIdle()
         replies shouldBe listOf("c" to VoiceDesk.FAILED)
         desk.close()
-        val failing = VoiceDesk(this, { _, _ -> "s" }, { _, _, _ -> Job() }, { error("store down") }, { null }, { c, t -> replies += c to t }, resume = "s")
-        failing.on(VoiceEvent.Heard("j", "again", true)); failing.on(VoiceEvent.HandOver("d", true)); advanceUntilIdle()
+        val failing = VoiceDesk(this, { _, _ -> "s" }, { _, _, _ -> Job() }, { error("store down") }, { null }, { c, t -> replies += c to untag(t) }, resume = "s")
+        failing.on(VoiceEvent.Heard("j", "again", true)); failing.on(VoiceEvent.HandOver("d", 1)); advanceUntilIdle()
         replies.last() shouldBe ("d" to VoiceDesk.FAILED)
         failing.close()
     }
@@ -254,3 +254,6 @@ class VoiceDeskTest {
         VoiceDesk.spoken(s) shouldBe "No result."
     }
 }
+
+/** The thread number every result starts with; the cases here are about what is said, the tag has its own cases. */
+internal fun untag(t: String) = t.replace(Regex("^\\[thread \\d+\\] "), "")

@@ -108,11 +108,12 @@ class VoiceGoRouteTest {
             link.message("""{"type":"input_audio_buffer.speech_stopped"}"""); link.message("""{"type":"input_audio_buffer.committed","item_id":"$item"}""")
             link.message(buildJsonObject { put("type", "conversation.item.input_audio_transcription.completed"); put("item_id", item); put("transcript", words) }.toString())
         }
-        fun call(id: String, follow: Boolean = false) = link.message("""{"type":"response.done","response":{"status":"completed","output":[{"type":"function_call","name":"do_work","call_id":"$id","arguments":"{\"follow_up\":$follow}"}]}}""")
+        fun call(id: String, thread: Int? = null, words: String? = null) = link.message(buildJsonObject { put("type", "response.done"); putJsonObject("response") { put("status", "completed"); putJsonArray("output") { addJsonObject {
+            put("type", "function_call"); put("name", "do_work"); put("call_id", id); put("arguments", buildJsonObject { thread?.let { put("thread", it) }; words?.let { put("words", it) } }.toString()) } } } }.toString())
         /** The voice heard an answer to the readback and called answer_send. */
         fun answers(id: String, send: Boolean) = link.message(buildJsonObject { put("type", "response.done"); putJsonObject("response") { put("status", "completed"); putJsonArray("output") { addJsonObject {
             put("type", "function_call"); put("name", "answer_send"); put("call_id", id); put("arguments", "{\"send\":$send}") } } } }.toString())
-        fun results() = sent.filter { "function_call_output" in it }.map { Json.parseToJsonElement(it).jsonObject["item"]!!.jsonObject.let { i -> i["call_id"]!!.jsonPrimitive.content to i["output"]!!.jsonPrimitive.content } }
+        fun results() = sent.filter { "function_call_output" in it }.map { Json.parseToJsonElement(it).jsonObject["item"]!!.jsonObject.let { i -> i["call_id"]!!.jsonPrimitive.content to untag(i["output"]!!.jsonPrimitive.content) } }
         fun task() = tasks.tasks.values.single()
     }
     private val readback = "Message to FriendA on Test chat: \"Dinner at 8\". Send it?"
@@ -212,7 +213,7 @@ class VoiceGoRouteTest {
     @Test fun aFollowUpGoesOnInTheSameThread() = go {
         val r = Rig(this, says("Found 3 cafés."), says("The second one is quiet."))
         r.owner("u1", "find cafés nearby"); r.call("c1"); advanceUntilIdle()
-        r.owner("u2", "which one is quiet"); r.call("c2", follow = true); advanceUntilIdle()
+        r.owner("u2", "which one is quiet"); r.call("c2", thread = 1); advanceUntilIdle()
         r.store.s.size shouldBe 1; r.results().last() shouldBe ("c2" to "The second one is quiet.")
     }
 
@@ -281,3 +282,6 @@ class VoiceGoRouteTest {
         session["tools"]!!.jsonArray.map { it.jsonObject["name"]!!.jsonPrimitive.content } shouldBe listOf(DO_WORK, ANSWER)
     }
 }
+
+/** The thread number every result starts with; its own cases check it. */
+private fun untag(t: String) = t.replace(Regex("^\\[thread \\d+\\] "), "")

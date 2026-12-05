@@ -252,7 +252,11 @@ class Agent(
         }
         q?.turn?.cancel()
         // No [deny] = the owner's own words on the phone: every tool.
-        return enqueue(sessionId) { turn(sessionId, userText(text, lookingAt?.let { "(Looking at: ${it.kind} id ${it.id})" }, context), TurnOrigin.OWNER, deny, voice = voice) }
+        // Each message's state as it is now goes along: a send by a spoken yes or a tap never told the model (5 Dec walk: "Tap Send" after it went out).
+        return enqueue(sessionId) {
+            val messages = drafter?.let { d -> store.load(sessionId)?.let { s -> d.status(s.steps.mapNotNull { it.taskId }.distinct()) } }
+            turn(sessionId, userText(text, lookingAt?.let { "(Looking at: ${it.kind} id ${it.id})" }, messages, context), TurnOrigin.OWNER, deny, voice = voice)
+        }
     }
 
     /** Stop through the same cancellation path as new words, then archive without touching a waiting draft. */

@@ -51,7 +51,7 @@ internal class GeminiVoice(private val token: () -> String, private val project:
             }
             putJsonObject("systemInstruction") { putJsonArray("parts") { addJsonObject { put("text", instructions()) } } }
             putJsonArray("tools") { addJsonObject { putJsonArray("functionDeclarations") { addJsonObject {
-                put("name", DO_WORK); put("description", DO_WORK_IS); putJsonObject("parameters") { put("type", "OBJECT"); putJsonObject("properties") { putJsonObject(FOLLOW_UP) { put("type", "BOOLEAN"); put("description", FOLLOW_UP_IS) } } }
+                put("name", DO_WORK); put("description", DO_WORK_IS); putJsonObject("parameters") { put("type", "OBJECT"); putJsonObject("properties") { putJsonObject(THREAD) { put("type", "INTEGER"); put("description", THREAD_IS) }; putJsonObject(WORDS) { put("type", "STRING"); put("description", WORDS_IS) } } }
             } } } }
         }
     }.toString()
@@ -68,8 +68,11 @@ internal class GeminiVoice(private val token: () -> String, private val project:
     }.toString())
 
     /** No call to answer: a turn of text, and the voice speaks to it. */
-    override fun tell(text: String) = listOf(buildJsonObject {
-        putJsonObject("clientContent") { putJsonArray("turns") { addJsonObject { put("role", "user"); putJsonArray("parts") { addJsonObject { put("text", text) } } } }; put("turnComplete", true) }
+    override fun tell(text: String) = content(text, true)
+    /** An open turn: the server waits for more before it speaks (ponytail: not yet heard on the phone; Gemini is the second voice). */
+    override fun note(text: String) = content(text, false)
+    private fun content(text: String, complete: Boolean) = listOf(buildJsonObject {
+        putJsonObject("clientContent") { putJsonArray("turns") { addJsonObject { put("role", "user"); putJsonArray("parts") { addJsonObject { put("text", text) } } } }; put("turnComplete", complete) }
     }.toString())
 
     /** The server drops the rest by itself. */
@@ -94,10 +97,10 @@ internal class GeminiVoice(private val token: () -> String, private val project:
             if (s.flag("turnComplete")) { if (cut) { cut = false; addAll(closeSpoken()) } else { addAll(closeSpoken()); addAll(closeWords()); addAll(stopped()); add(VoiceEvent.SpeechDone) } }
         }
         m.obj("toolCall")?.arr("functionCalls")?.mapNotNull { it as? JsonObject }?.filter { it.str("name") == DO_WORK }
-            ?.mapNotNull { c -> c.str("id")?.let { it to ((c.obj("args")?.get(FOLLOW_UP) as? kotlinx.serialization.json.JsonPrimitive)?.content == "true") } }?.takeIf { it.isNotEmpty() }?.let { ids ->
+            ?.mapNotNull { c -> c.str("id")?.let { VoiceEvent.HandOver(it, (c.obj("args")?.get(THREAD) as? kotlinx.serialization.json.JsonPrimitive)?.content?.toDoubleOrNull()?.toInt(), c.obj("args")?.str(WORDS)) } }?.takeIf { it.isNotEmpty() }?.let { calls ->
             if (cut) addAll(closeSpoken())
             cut = false
-            addAll(closeWords()); addAll(stopped()); ids.forEach { (id, follow) -> add(VoiceEvent.HandOver(id, follow)) }
+            addAll(closeWords()); addAll(stopped()); addAll(calls)
         }
         m.obj("toolCallCancellation")?.arr("ids")?.let { ids -> add(VoiceEvent.Cancelled(ids.mapNotNull { (it as? kotlinx.serialization.json.JsonPrimitive)?.content })) }
     } }

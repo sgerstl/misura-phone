@@ -18,6 +18,8 @@ interface Drafter {
     suspend fun pending(taskId: String): Draft.Ready? = null
     /** One saved group, including sent members for partial-send accounting; empty when no member needs attention. */
     suspend fun restore(taskIds: List<String>): List<Draft.Ready> = taskIds.mapNotNull { pending(it) }
+    /** What became of these messages by now, as one line for the model; null = none. Read from the controller, never from history. */
+    suspend fun status(taskIds: List<String>): String? = null
 }
 
 sealed interface Draft {
