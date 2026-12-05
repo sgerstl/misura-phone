@@ -174,6 +174,17 @@ class VoiceRouteTest {
         r.ownerWords(r.store.s.keys.last()).last() shouldBe "make that tomorrow"
         r.link.close(); advanceUntilIdle()
     }
+    /** Codex re-check 2: the newer words were complete before the hold ran out. */
+    @Test fun wordsFinishedDuringASplitsHoldAreTheNextRequest() = runTest {
+        val r = Rig(this, says("Found it."), says("Drafted."), says("Changed."))
+        r.link.message("""{"type":"input_audio_buffer.committed","item_id":"u1"}""")
+        r.calls(Triple("c1", null, "find cafe aen"), Triple("c2", null, "message my friend")); runCurrent()
+        r.link.message("""{"type":"input_audio_buffer.committed","item_id":"u2"}""")
+        r.link.message("""{"type":"conversation.item.input_audio_transcription.completed","item_id":"u2","transcript":"make that tomorrow"}"""); advanceTimeBy(3_001); advanceUntilIdle()
+        r.call("c3", thread = 2); advanceUntilIdle()
+        r.ownerWords(r.store.s.keys.last()).last() shouldBe "make that tomorrow"
+        r.link.close(); advanceUntilIdle()
+    }
     /** A thread still running is named by its number before any result, so an addition to it goes on there. */
     @Test fun aRunningThreadIsNamedAtOnceSoAnAdditionGoesOnInIt() = runTest {
         val r = Rig(this, says("Two cafés."), says("Both open late."))

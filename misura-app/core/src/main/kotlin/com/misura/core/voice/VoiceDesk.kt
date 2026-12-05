@@ -204,7 +204,7 @@ class VoiceDesk(
                 if (e.final && open.isEmpty() && words().isNotEmpty() && held.isNotEmpty()) release()
             }
             is VoiceEvent.HandOver -> {
-                val h = Held(e.callId, e.thread, e.words?.trim()?.takeIf { it.isNotEmpty() }, open.toSet())
+                val h = Held(e.callId, e.thread, e.words?.trim()?.takeIf { it.isNotEmpty() }, heard.keys.toSet())
                 // Several requests in one breath, each with its own words, each go to their thread. Otherwise a second call while the first
                 // still waits for its words: the words go together with the newer one.
                 if (held.isNotEmpty() && !(h.words != null && held.all { it.words != null })) { held.forEach { reply(it.call, MERGED) }; held.clear() }
@@ -252,8 +252,8 @@ class VoiceDesk(
         // Only items said before the calls: words begun after them are the owner's next request (Codex re-check).
         if (waiting.all { it.words != null }) {
             // The parts went over in the voice's words; anything newer stays for the next request as it is.
-            val mine = open.filter { id -> waiting.any { id in it.said } }
-            claimed += mine; open -= mine.toSet(); heard.keys.removeAll { it !in open }
+            val mine = heard.keys.filter { id -> waiting.any { id in it.said } }
+            claimed += mine.filter { it in open }; open -= mine.toSet(); heard.keys.removeAll(mine.toSet())
         } else {
             for (id in open) sent[id] = (sent[id].orEmpty() + heard[id]?.toString().orEmpty()).trim()
             heard.clear(); open.clear()
