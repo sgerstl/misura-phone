@@ -85,13 +85,17 @@ fun HomeAtmosphere(listening: Boolean, level: () -> Float, targetIn: () -> Float
     var screenOn by remember { mutableStateOf(context.getSystemService(PowerManager::class.java).isInteractive) }
     var time by remember { mutableFloatStateOf(0f) }
     val shown = remember { Animatable(target().coerceAtLeast(0f)) }
+    // The brightest the texture is during the current fade (its end once settled): sets which glyphs are too faint to draw.
+    val cut = remember { mutableFloatStateOf(target().coerceAtLeast(0f)) }
     val blend = remember { Animatable(if (listening) 1f else 0f) }
     val voice = remember { mutableFloatStateOf(0f) }
     val listeningNow by rememberUpdatedState(listening)
     // Each change is its own finite fade that continues from the current value, so a reversal never jumps.
     LaunchedEffect(shown) {
         snapshotFlow { target().coerceAtLeast(0f) }.collectLatest { goal ->
+            cut.floatValue = maxOf(shown.value, goal)
             if (motion) shown.animateTo(goal, tween(fadeMs(goal).toInt(), easing = SettleEasing)) else shown.snapTo(goal)
+            if (goal > 0f) cut.floatValue = goal
         }
     }
     LaunchedEffect(listening, motion) {
@@ -147,7 +151,14 @@ fun HomeAtmosphere(listening: Boolean, level: () -> Float, targetIn: () -> Float
     } }
     // Its own offscreen layer, kept as one image: every frame of another animation on Home (the your-go ring) would otherwise replay
     // all these glyphs on the GPU, so a resting texture still cost most of an idle Home (phone profile, 3 Dec).
-    Canvas(modifier.clearAndSetSemantics {}.graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }.drawWithCache {
+    val showing by remember { derivedStateOf { (if (motion) shown.value else target().coerceAtLeast(0f)) >= .005f } }
+    // The fade is this layer's alpha, not each glyph's: glyph alpha is linear in strength, so the picture is the same, and a fade
+    // (the app sheet opening fades the texture to quiet, then off) no longer replays every glyph on every display frame (phone
+    // trace 6 Dec, sheet opening and closing: frames over 8.3 ms about a quarter fewer).
+    Canvas(modifier.clearAndSetSemantics {}.graphicsLayer {
+        compositingStrategy = CompositingStrategy.Offscreen
+        alpha = (if (motion) shown.value else target().coerceAtLeast(0f)).coerceIn(0f, 1f)
+    }.drawWithCache {
         paint.textSize = 9.dp.toPx()
         val cell = 8.dp.toPx()
         val line = 10.dp.toPx()
@@ -187,11 +198,12 @@ fun HomeAtmosphere(listening: Boolean, level: () -> Float, targetIn: () -> Float
         val allCells = IntArray(n) { it }
         onDrawBehind {
             val t = if (motion) time else 0f
-            // Without motion there is nothing to ease: show the target as a still texture.
-            val strength = if (motion) shown.value else target().coerceAtLeast(0f)
+            // Strength (the fade) is the layer's alpha. Read here only: whether anything shows, and [cut] (changes in steps), which
+            // sets the faint-glyph cut as before.
+            val goal = if (motion) cut.floatValue else target().coerceAtLeast(0f)
             val mix = if (motion) blend.value else 0f
             val speech = if (motion) voice.floatValue else 0f
-            if (strength < .005f) return@onDrawBehind
+            if (!showing) return@onDrawBehind
             drawIntoCanvas { canvas ->
                 for (i in if (mix <= .001f && speech == 0f) quietCells else allCells) {
                     val x = (i % columns) * cell
@@ -217,9 +229,9 @@ fun HomeAtmosphere(listening: Boolean, level: () -> Float, targetIn: () -> Float
                     } else normal
                     val density = (normal + (heard - normal) * mix).coerceIn(0f, 1f)
                     if (density < .065f) continue
-                    val alpha = min(.78f, density * .88f) * strength * edgeA[i]
+                    val alpha = min(.78f, density * .88f) * edgeA[i]
                     // Under 2% opacity a glyph is invisible on the dark screen: skip it, so quiet screens draw far fewer glyphs.
-                    if (alpha < .02f) continue
+                    if (alpha * goal < .02f) continue
                     stamp.setARGB((alpha * 255).toInt(), (219 + density * 30).toInt(), (86 + density * 35).toInt(), (36 + density * 12).toInt())
                     val k = (density * chars.size).toInt().coerceIn(1, chars.lastIndex)
                     val left = x + sin(t * .55f + phase) - slot / 2f
