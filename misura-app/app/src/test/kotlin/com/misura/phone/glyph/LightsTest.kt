@@ -40,24 +40,28 @@ class LightsTest {
     private class Seen { var last: IntArray? = IntArray(36); val frames = mutableListOf<IntArray?>()
         val out = GlyphOut { last = it; frames += it }
         fun lit(r: IntRange) = last?.let { f -> r.any { f[it] > 0 } } == true
-        val off get() = last == null }
+        val off get() = last == null
+        val on get() = last?.any { it > 0 } == true }
 
     private fun TestScope.lights(seen: Seen, needs: () -> Boolean = { false }, brightness: () -> Int? = { 1000 }) =
         Lights(seen.out, this, { testScheduler.currentTime }, brightness, needs)
 
     @Test fun framesLightOnlyTheirStrip() {
-        GlyphFrames.working(0, 4000).withIndex().all { (i, v) -> (v > 0) == (i in B) } shouldBe true
+        // working: a short lit run that goes round every LED in one lap
+        val laps = (0 until 2_000 step 20).map { GlyphFrames.working(it.toLong(), 4000) }
+        laps.all { f -> f.count { it > 0 } in 1..7 } shouldBe true
+        (0 until 36).all { i -> laps.any { it[i] > 0 } } shouldBe true
         GlyphFrames.needs(0, 4000).withIndex().all { (i, v) -> (v > 0) == (i in A) } shouldBe true
         GlyphFrames.needs(200, 4000).all { it == 0 } shouldBe true // between the two blinks
         GlyphFrames.sweep(GlyphFrames.SWEEP_MS - 1, 4000)!!.withIndex().all { (i, v) -> v == 0 || i in C } shouldBe true
         GlyphFrames.sweep(GlyphFrames.SWEEP_MS, 4000) shouldBe null
     }
 
-    @Test fun workingBreathesUntilTheLastSessionStops() = runTest {
+    @Test fun workingCirclesUntilTheLastSessionStops() = runTest {
         val seen = Seen(); val l = lights(seen)
         l.working("a", true); l.working("b", true); advanceTimeBy(500); runCurrent()
-        seen.lit(B) shouldBe true
-        l.working("a", false); advanceTimeBy(500); runCurrent(); seen.lit(B) shouldBe true
+        seen.on shouldBe true
+        l.working("a", false); advanceTimeBy(500); runCurrent(); seen.on shouldBe true
         l.working("b", false); advanceTimeBy(500); runCurrent(); seen.off shouldBe true
         advanceUntilIdle() // the loop stopped: nothing keeps running
     }
@@ -67,7 +71,7 @@ class LightsTest {
         l.working("a", true); l.nudge(needsPosted = true); runCurrent()
         seen.lit(A) shouldBe true; seen.lit(B) shouldBe false
         needs = false; advanceTimeBy(Lights.CHECK_MS + 100); runCurrent() // swiped away, or Home cleared it
-        seen.lit(A) shouldBe false; seen.lit(B) shouldBe true
+        seen.lit(A) shouldBe false; seen.on shouldBe true
         l.working("a", false); advanceUntilIdle(); seen.off shouldBe true
     }
 
@@ -91,7 +95,7 @@ class LightsTest {
     @Test fun aResultSweepsOnceThenWorkingGoesOn() = runTest {
         val seen = Seen(); val l = lights(seen)
         l.working("a", true); l.done(); runCurrent(); seen.lit(C) shouldBe true
-        advanceTimeBy(GlyphFrames.SWEEP_MS + 100); runCurrent(); seen.lit(C) shouldBe false; seen.lit(B) shouldBe true
+        advanceTimeBy(GlyphFrames.SWEEP_MS + 100); runCurrent(); seen.on shouldBe true
         l.working("a", false); advanceUntilIdle()
     }
 
@@ -102,7 +106,7 @@ class LightsTest {
     }
 
     /** The route: a real Agent turn saves THINKING through the watched store, so the lights breathe while it runs and stop after. */
-    @Test fun anAgentTurnBreathesWhileItRuns() = runTest {
+    @Test fun anAgentTurnCirclesWhileItRuns() = runTest {
         val seen = Seen(); val l = lights(seen)
         val gate = CompletableDeferred<Unit>()
         val store = object : SessionStore {
@@ -118,7 +122,7 @@ class LightsTest {
             gate.await(); return BrainReply.Text(buildJsonObject { put("role", "model"); putJsonArray("parts") { addJsonObject { put("text", "Done.") } } }, "Done.") } }
         val agent = Agent(store.watchedBy(l), brain, emptyList(), { 0 }, this)
         agent.start("find a cafe", com.misura.core.agent.TurnOrigin.OWNER); runCurrent(); advanceTimeBy(300); runCurrent()
-        seen.lit(B) shouldBe true
+        seen.on shouldBe true
         gate.complete(Unit); advanceTimeBy(500); runCurrent()
         seen.off shouldBe true
         advanceUntilIdle()

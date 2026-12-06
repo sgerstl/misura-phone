@@ -14,14 +14,21 @@ internal object GlyphFrames {
     const val LEDS = 36
     private val C = 0..19; private val A = 20..30; private val B = 31..35
     const val SWEEP_MS = 26 * 40L
-    private const val BREATH_MS = 2_500L
+    // ponytail: ring order guessed from the layout (C, then A, then B); flip a strip here if the lap jumps on the phone.
+    private val RING = C.toList() + A.toList() + B.toList()
+    private const val LAP_MS = 2_000L
+    private const val TAIL = 6.0
     private const val BLINK_MS = 3_000L
 
-    /** Working: the short strip breathes slowly, never fully dark, never bright. */
+    /** Working: a soft light with a tail runs round all three strips, one lap every [LAP_MS], never bright. */
     fun working(t: Long, max: Int): IntArray {
-        val phase = (t % BREATH_MS).toDouble() / BREATH_MS
-        val level = (max * (0.1 + 0.3 * (1 - kotlin.math.cos(2 * Math.PI * phase)) / 2)).toInt()
-        return IntArray(LEDS) { if (it in B) level else 0 }
+        val head = (t % LAP_MS).toDouble() / LAP_MS * RING.size
+        val out = IntArray(LEDS)
+        RING.forEachIndexed { k, led ->
+            val behind = ((head - k) % RING.size + RING.size) % RING.size
+            if (behind < TAIL) out[led] = (max * 0.4 * (1 - behind / TAIL)).toInt()
+        }
+        return out
     }
 
     /** Needs you: the middle strip blinks twice, every 3 s. */
