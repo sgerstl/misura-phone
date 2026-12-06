@@ -35,7 +35,6 @@ import com.misura.phone.screen.rememberAppSheetState
 import com.misura.phone.screen.sheetRows
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.Column
@@ -832,9 +831,11 @@ private fun HomeInput(sheet: AppSheetState, plainHome: Boolean, homeHasLines: Bo
     // The Notes list reuses the "Search apps" look of this field: a search icon, one line, no Ask or talk button.
     val searching = searchingApps || notesSearch
     // The field sets the row's height; the button beside it fills that height and never adds to it, so the row doesn't jump when
-    // Ask comes and goes (owner, 26 Nov: the button was ~15 dp taller than the field).
-    Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(M.gap)) {
-        Box(Modifier.weight(1f), contentAlignment = androidx.compose.ui.Alignment.CenterStart) {
+    // Ask comes and goes (owner, 26 Nov: the button was ~15 dp taller than the field). Measured directly, not with
+    // IntrinsicSize.Min: that asked the text field for its intrinsic height on every pass, about half of all layout in a
+    // swipe's first frames on the phone (6 Dec trace). Only the button is asked: its width (one line of text) and its own least height.
+    androidx.compose.ui.layout.Layout({
+        Box(contentAlignment = androidx.compose.ui.Alignment.CenterStart) {
             // While it listens the field steps aside for the Listening sign (bars + word, bottom left as in the design).
             // It stays in place, unseen, so focus and anything typed survive the hold.
             // Route the field's own tap/show requests through the same owner too.
@@ -871,6 +872,15 @@ private fun HomeInput(sheet: AppSheetState, plainHome: Boolean, homeHasLines: Bo
             if (listening) com.misura.phone.screen.Listening(Modifier.padding(start = M.gutter - M.m), level = level)
         }
         if (!searching) action()
+    }) { parts, c ->
+        val button = parts.getOrNull(1)
+        val gap = if (button == null) 0 else M.gap.roundToPx()
+        val buttonW = button?.maxIntrinsicWidth(androidx.compose.ui.unit.Constraints.Infinity)?.coerceAtMost(c.maxWidth) ?: 0
+        val fieldW = (c.maxWidth - buttonW - gap).coerceAtLeast(0)
+        val field = parts[0].measure(androidx.compose.ui.unit.Constraints(minWidth = fieldW, maxWidth = fieldW, maxHeight = c.maxHeight))
+        val h = maxOf(field.height, button?.minIntrinsicHeight(buttonW) ?: 0).coerceAtMost(c.maxHeight)
+        val placedButton = button?.measure(androidx.compose.ui.unit.Constraints.fixed(buttonW, h))
+        layout(c.maxWidth, h) { field.place(0, 0); placedButton?.place(fieldW + gap, 0) }
     }
 }
 
