@@ -24,6 +24,7 @@ internal class VoiceLink(
     private val desk = deskFor(object : VoiceSpeaker {
         override fun reply(callId: String, text: String) = send { codec.result(callId, text) }
         override fun tell(text: String) = send { codec.tell(text) }
+        override fun note(text: String) = send { codec.note(text) }
         override val answers get() = codec.answers
     })
     /** When either side last spoke or the voice last handed over. */

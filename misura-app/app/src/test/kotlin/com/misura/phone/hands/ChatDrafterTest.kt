@@ -10,6 +10,7 @@ import com.misura.core.exec.TaskStore
 import com.misura.core.task.Task
 import com.misura.phone.notify.Chat
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldContain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -206,6 +207,18 @@ class ChatDrafterTest {
         }), { 1000 }, scope, drafter = drafter, onSettled = { settled(it) })
     }
 
+    /** 5 Dec walk: a message went out by a spoken yes; "Send it" again got "Tap Send on the message card". The model now sees it went out. */
+    @Test fun theModelSeesAMessageThatWentOutBeforeItAnswersAgain() = runTest {
+        val one = ToolCall(null, DRAFT_MESSAGE, buildJsonObject { put("to", "Recipient"); put("text", "Test message") })
+        val r = Route(this, BrainReply.Calls(buildJsonObject { put("role", "model"); putJsonArray("parts") { addJsonObject { putJsonObject("functionCall") { put("name", one.name); put("args", one.args) } } } }, listOf(one)),
+            answer("Already sent."))
+        val id = r.agent.start("message recipient", TurnOrigin.OWNER); advanceUntilIdle()
+        val card = r.sessions.load(id)!!.say as Say.Approve
+        r.tasks.save(r.tasks.load(card.taskId)!!.copy(state = TaskState.DONE)) // sent by a spoken yes: the agent's conversation was not told
+        r.agent.followUp(id, "send it"); advanceUntilIdle()
+        r.sessions.turns(id).last { it.origin == TurnOrigin.OWNER }.content.toString() shouldContain ": sent."
+    }
+
     @Test fun failedSendDoesNotRepinAcrossVoiceAnswers() = nonPendingSendAnswer(TaskState.FAILED)
     @Test fun partialSendDoesNotRepinAcrossVoiceAnswers() = nonPendingSendAnswer(TaskState.PARTIAL)
     @Test fun unknownSendDoesNotRepinAcrossVoiceAnswers() = nonPendingSendAnswer(TaskState.OUTCOME_UNKNOWN)
@@ -222,14 +235,14 @@ class ChatDrafterTest {
         val work = VoiceWork(this, { r.agent }, r.sessions::load, r.sessions::turns)
         r.settled = work.joined({})
         val speech = mutableListOf<String>()
-        val desk = work.open({ _, text -> speech += text })
+        val desk = work.open({ _, text -> speech += text.replace(Regex("^\\[thread \\d+\\] "), "") })
         desk.on(VoiceEvent.Heard("draft", "message both recipients", true)); desk.on(VoiceEvent.HandOver("draft")); advanceUntilIdle()
         val id = desk.sessionId!!
         val card = r.sessions.load(id)!!.say as Say.Approve
         // Controller outcomes are synthetic here; HomePendingDraftTest covers an actual failed execute after Send.
         r.tasks.save(r.tasks.load(card.taskId)!!.copy(state = TaskState.DONE))
         r.tasks.save(r.tasks.load(card.also.single().taskId)!!.copy(state = state))
-        desk.on(VoiceEvent.Heard("answer", "a later question", true)); desk.on(VoiceEvent.HandOver("answer", true)); advanceUntilIdle()
+        desk.on(VoiceEvent.Heard("answer", "a later question", true)); desk.on(VoiceEvent.HandOver("answer", 1)); advanceUntilIdle()
         val s = r.sessions.load(id)!!
         listOf(s.say == Say.Answer("A later answer."), VoiceDesk.NEEDS_OK !in speech.last(),
             alertFor(s, "a later question") == Alert.Result("a later question", "A later answer.")) shouldBe listOf(true, true, true)
@@ -249,7 +262,7 @@ class ChatDrafterTest {
             r.sessions.load(id)!!.say shouldBe card
             val speech = mutableListOf<String>()
             val desk = VoiceDesk(this, { _, _ -> id }, { _, _, _ -> error("no follow-up") }, r.sessions::load,
-                { "check status" }, { _, text -> speech += text }, waitingForApproval = r.agent::awaitingApproval)
+                { "check status" }, { _, text -> speech += text.replace(Regex("^\\[thread \\d+\\] "), "") }, waitingForApproval = r.agent::awaitingApproval)
             desk.on(VoiceEvent.Heard("status", "check status", true)); desk.on(VoiceEvent.HandOver("status")); advanceUntilIdle()
             speech.single() shouldBe "Check the message status on the phone."
             alertFor(r.sessions.load(id)!!, "status", draftWaits = r.agent.awaitingApproval(card.all)) shouldBe null
@@ -361,12 +374,12 @@ class ChatDrafterTest {
         val spoken = mutableListOf<String>()
         val work = VoiceWork(this, { r.agent }, r.sessions::load, r.sessions::turns, { 1000 })
         r.settled = work.joined {}
-        val desk = work.open({ _, text -> spoken += text })
+        val desk = work.open({ _, text -> spoken += text.replace(Regex("^\\[thread \\d+\\] "), "") })
         desk.on(VoiceEvent.Heard("i1", "message Recipient", true)); desk.on(VoiceEvent.HandOver("c1")); advanceUntilIdle()
         spoken.single() shouldBe VoiceDesk.NEEDS_OK
         val id = desk.sessionId!!
         val task = (r.sessions.load(id)!!.say as Say.Approve).taskId
-        desk.on(VoiceEvent.Heard("i2", "don't send it", true)); desk.on(VoiceEvent.HandOver("c2", true)); advanceUntilIdle()
+        desk.on(VoiceEvent.Heard("i2", "don't send it", true)); desk.on(VoiceEvent.HandOver("c2", 1)); advanceUntilIdle()
         r.tasks.load(task)!!.state shouldBe TaskState.CANCELLED
         spoken shouldBe listOf(VoiceDesk.NEEDS_OK, "Left it.")
         r.sessions.turns(id).filter { it.origin == TurnOrigin.OWNER }.all { it.voice } shouldBe true

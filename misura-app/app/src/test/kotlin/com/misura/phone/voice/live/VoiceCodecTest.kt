@@ -5,7 +5,7 @@ import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
-import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.*
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Test
@@ -25,9 +25,10 @@ class OpenAiVoiceTest {
     @Test fun setupHasDoWorkWithoutArgumentsAndTheAnswerTool() {
         val s = json(c.setup()).obj("session")!!
         val (tool, answer) = s.arr("tools")!!.map { it.jsonObject }
-        tool.str("name") shouldBe "do_work"; tool.obj("parameters")!!.obj("properties")!!.keys shouldBe setOf("follow_up")
+        tool.str("name") shouldBe "do_work"; tool.obj("parameters")!!.obj("properties")!!.keys shouldBe setOf("thread", "words")
         // 4 Dec walk: "navigate me there" after finding a pub went out as a new request, lost the place and searched again.
-        tool.obj("parameters")!!.obj("properties")!!.obj("follow_up")!!.str("description")!! shouldContain "navigate me there"
+        tool.obj("parameters")!!.obj("properties")!!.obj("thread")!!.str("description")!! shouldContain "navigate me there"
+        s.str("instructions")!! shouldContain "[thread N]"
         answer.str("name") shouldBe "answer_send"; answer.obj("parameters")!!.obj("properties")!!.keys shouldBe setOf("send")
         s.obj("audio")!!.obj("input")!!.obj("turn_detection")!!.str("type") shouldBe "semantic_vad"
         s.str("instructions")!! shouldContain "Never say or imply"
@@ -37,6 +38,16 @@ class OpenAiVoiceTest {
         val out = c.tell("Closes at two.")
         json(out.first()).obj("item")!!.let { it.str("role") shouldBe "system"; it.toString() shouldContain "Closes at two." }
         out.last() shouldBe """{"type":"response.create"}"""
+    }
+    @Test fun aNoteIsASystemItemWithoutSpeech() {
+        json(c.note("[thread 2] is \"x\".").single()).obj("item")!!.str("role") shouldBe "system"
+    }
+    /** 5 Dec walk: "Send it. Can you start the navigation?" — each part names its own thread. */
+    @Test fun aCallNamesItsThreadAndItsWords() {
+        val done = buildJsonObject { put("type", "response.done"); putJsonObject("response") { put("status", "completed"); putJsonArray("output") {
+            addJsonObject { put("type", "function_call"); put("name", "do_work"); put("call_id", "c1"); put("arguments", "{\"thread\":2,\"words\":\"send it\"}") }
+            addJsonObject { put("type", "function_call"); put("name", "do_work"); put("call_id", "c2"); put("arguments", "{\"thread\":1.0,\"words\":\"start the navigation\"}") } } } }.toString()
+        c.parse(done) shouldBe listOf(VoiceEvent.HandOver("c1", 2, "send it"), VoiceEvent.HandOver("c2", 1, "start the navigation"), VoiceEvent.SpeechDone)
     }
     @Test fun eventsAsSent() {
         c.parse("""{"type":"session.updated","session":{}}""") shouldBe listOf(VoiceEvent.Ready)
@@ -117,7 +128,11 @@ class GeminiVoiceTest {
         val s = json(c.setup()).obj("setup")!!
         s.str("model") shouldBe "projects/proj-1/locations/eu/publishers/google/models/gemini-3.8-live"
         ("inputAudioTranscription" in s) shouldBe true
-        s.arr("tools")!!.single().jsonObject.arr("functionDeclarations")!!.jsonArray.single().jsonObject.obj("parameters")!!.obj("properties")!!.keys shouldBe setOf("follow_up")
+        s.arr("tools")!!.single().jsonObject.arr("functionDeclarations")!!.jsonArray.single().jsonObject.obj("parameters")!!.obj("properties")!!.keys shouldBe setOf("thread", "words")
+    }
+    @Test fun aGeminiCallNamesItsThreadAndANoteLeavesTheTurnOpen() {
+        c.parse("""{"toolCall":{"functionCalls":[{"id":"f1","name":"do_work","args":{"thread":3,"words":"start it"}}]}}""") shouldBe listOf(VoiceEvent.HandOver("f1", 3, "start it"))
+        json(c.note("x").single()).obj("clientContent")!!.toString() shouldContain "\"turnComplete\":false"
     }
     @Test fun wordsCloseBeforeTheCallThatIsAboutThem() {
         c.parse("""{"setupComplete":{}}""") shouldBe listOf(VoiceEvent.Ready)

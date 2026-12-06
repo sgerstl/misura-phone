@@ -76,9 +76,11 @@ class PocketGuide(private val app: Application) : Guide {
         if (key().isEmpty()) return@withContext GuideStart.Unavailable("no navigation key in this build")
         if (!NavigationApi.areTermsAccepted(app)) return@withContext GuideStart.Unavailable(TERMS)
         val g = ++gen
+        val cached = nav != null
         val (n, why) = navigator()
         if (g != gen) return@withContext GuideStart.Failed("cancelled by a newer request")
         // Not set up (terms, key) falls back to Maps; anything else is a failure the owner hears about.
+        if (n == null) log("navigator failed: ${why ?: "unknown"} (${conditions()})")
         if (n == null) return@withContext if (why == TERMS || why == KEY) GuideStart.Unavailable(why) else GuideStart.Failed(why ?: "navigation unavailable")
         n.setAudioGuidance(Navigator.AudioGuidance.SILENT)
         // Place ids only: a blank id, and on 7.9.1 even a lat/lng waypoint, comes back as NETWORK_ERROR (1 Dec, emulator and phone).
@@ -89,7 +91,8 @@ class PocketGuide(private val app: Application) : Guide {
         val status = withTimeoutOrNull(30_000) {
             suspendCancellableCoroutine { c -> n.setDestination(to, RoutingOptions().travelMode(travel)).setOnResultListener { s -> if (c.isActive) c.resume(s) } }
         }
-        log("route $status ($mode)")
+        // 5 Dec: two NETWORK_ERRORs on good Wi-Fi never reached Google; the next one says at which stage and under what (Astra review).
+        log("route $status ($mode, ${if (cached) "cached" else "new"} navigator, place …${place.id.takeLast(6)}, ${conditions()})")
         if (g != gen) return@withContext GuideStart.Failed("cancelled by a newer request")
         when (status) {
             Navigator.RouteStatus.OK -> {
@@ -150,6 +153,15 @@ class PocketGuide(private val app: Application) : Guide {
     }
 
     private fun log(s: String) = Log.i("MisuraNav", s)
+    /** Screen, network and location as the phone sees them now: no place, no position. */
+    private fun conditions(): String {
+        val screen = runCatching { (app.getSystemService(android.content.Context.POWER_SERVICE) as android.os.PowerManager).isInteractive }.getOrNull()
+        val net = runCatching { (app.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager).let { cm ->
+            cm.getNetworkCapabilities(cm.activeNetwork)?.let { c -> (if (c.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI)) "wifi" else if (c.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR)) "cellular" else "other") +
+                (if (c.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)) " validated" else " not validated") } ?: "none" } }.getOrNull()
+        val location = runCatching { (app.getSystemService(android.content.Context.LOCATION_SERVICE) as android.location.LocationManager).isLocationEnabled }.getOrNull()
+        return "screen ${if (screen == true) "on" else "off"}, network $net, location ${if (location == true) "on" else "off"}"
+    }
 
     companion object {
         @Volatile var instance: PocketGuide? = null

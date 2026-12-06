@@ -46,7 +46,7 @@ internal class OpenAiVoice(private val key: String, private val clock: () -> Lon
             }
             putJsonArray("tools") { addJsonObject {
                 put("type", "function"); put("name", DO_WORK); put("description", DO_WORK_IS)
-                putJsonObject("parameters") { put("type", "object"); putJsonObject("properties") { putJsonObject(FOLLOW_UP) { put("type", "boolean"); put("description", FOLLOW_UP_IS) } } }
+                putJsonObject("parameters") { put("type", "object"); putJsonObject("properties") { putJsonObject(THREAD) { put("type", "integer"); put("description", THREAD_IS) }; putJsonObject(WORDS) { put("type", "string"); put("description", WORDS_IS) } } }
             }; addJsonObject {
                 put("type", "function"); put("name", ANSWER); put("description", ANSWER_IS)
                 putJsonObject("parameters") { put("type", "object"); putJsonObject("properties") { putJsonObject("send") { put("type", "boolean") } }
@@ -67,14 +67,11 @@ internal class OpenAiVoice(private val key: String, private val clock: () -> Lon
         ask = true
         speakIfFree()?.let { add(it) }
     }
-    override fun tell(text: String) = buildList {
-        add(buildJsonObject {
-            put("type", "conversation.item.create")
-            putJsonObject("item") { put("type", "message"); put("role", "system"); putJsonArray("content") { addJsonObject { put("type", "input_text"); put("text", text) } } }
-        }.toString())
-        ask = true
-        speakIfFree()?.let { add(it) }
-    }
+    override fun tell(text: String) = note(text) + listOfNotNull(run { ask = true; speakIfFree() })
+    override fun note(text: String) = listOf(buildJsonObject {
+        put("type", "conversation.item.create")
+        putJsonObject("item") { put("type", "message"); put("role", "system"); putJsonArray("content") { addJsonObject { put("type", "input_text"); put("text", text) } } }
+    }.toString())
     private fun speakIfFree(): String? = if (!ask || responding || talking || clock() < autoUntil) null else { ask = false; responding = true; """{"type":"response.create"}""" }
 
     override fun interrupted(itemId: String, playedMs: Long) = listOf(buildJsonObject {
@@ -104,7 +101,7 @@ internal class OpenAiVoice(private val key: String, private val clock: () -> Lon
                 val calls = if (!whole) emptyList() else r?.arr("output").orEmpty().mapNotNull { it as? JsonObject }.filter { it.str("type") == "function_call" }
                 // A response cut short is not an answer to what the owner said last.
                 calls.mapNotNull { c -> val id = c.str("call_id") ?: return@mapNotNull null
-                    when (c.str("name")) { DO_WORK -> VoiceEvent.HandOver(id, boolArg(c.str("arguments"), FOLLOW_UP) == true); ANSWER -> sendArg(c.str("arguments"))?.let { VoiceEvent.Answer(id, it) }; else -> null }
+                    when (c.str("name")) { DO_WORK -> handOver(id, c.str("arguments")); ANSWER -> sendArg(c.str("arguments"))?.let { VoiceEvent.Answer(id, it) }; else -> null }
                 } + listOfNotNull(VoiceEvent.SpeechDone.takeIf { whole })
             }
             "error" -> when (val code = m.obj("error")?.let { it.str("code") ?: it.str("type") }.orEmpty().filter { it.isLetterOrDigit() || it == '_' }.take(60)) {
@@ -115,6 +112,11 @@ internal class OpenAiVoice(private val key: String, private val clock: () -> Lon
         }
     }
 
+    /** {"thread": n, "words": "..."}, both optional; anything unreadable is a new thread with all the words. */
+    private fun handOver(id: String, args: String?): VoiceEvent.HandOver {
+        val o = runCatching { voiceJson.parseToJsonElement(args!!) as JsonObject }.getOrNull()
+        return VoiceEvent.HandOver(id, (o?.get(THREAD) as? JsonPrimitive)?.content?.toDoubleOrNull()?.toInt(), o?.str(WORDS))
+    }
     /** {"send": true|false}; anything else is no answer. */
     private fun sendArg(args: String?): Boolean? = boolArg(args, "send")
     private fun boolArg(args: String?, key: String): Boolean? = runCatching { ((voiceJson.parseToJsonElement(args!!) as JsonObject)[key] as JsonPrimitive).takeIf { !it.isString }?.content?.toBooleanStrictOrNull() }.getOrNull()

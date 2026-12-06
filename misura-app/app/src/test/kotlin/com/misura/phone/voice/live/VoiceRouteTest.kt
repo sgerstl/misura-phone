@@ -5,10 +5,12 @@ import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
+import io.kotest.matchers.string.shouldStartWith
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -52,9 +54,12 @@ class VoiceRouteTest {
         var link = connect()
         fun heard(t: String) { link.message("""{"type":"input_audio_buffer.committed","item_id":"$t"}"""); link.message("""{"type":"conversation.item.input_audio_transcription.completed","item_id":"$t","transcript":"$t"}""") }
         fun said(item: String, t: String) = link.message("""{"type":"response.output_audio_transcript.done","item_id":"$item","transcript":"$t"}""")
-        /** [follow] = the voice marked it a follow-up (same thread). */
-        fun call(id: String, follow: Boolean = false) = link.message("""{"type":"response.done","response":{"status":"completed","output":[{"type":"function_call","name":"do_work","call_id":"$id","arguments":"{\"follow_up\":$follow}"}]}}""")
-        fun results() = sent.filter { "function_call_output" in it }.map { Json.parseToJsonElement(it).jsonObject["item"]!!.jsonObject.let { i -> i["call_id"]!!.jsonPrimitive.content to i["output"]!!.jsonPrimitive.content } }
+        /** [thread] = the thread the voice said the words go on with; [words] = its part of one breath with several requests. */
+        fun call(id: String, thread: Int? = null, words: String? = null) = link.message(buildJsonObject { put("type", "response.done"); putJsonObject("response") { put("status", "completed"); putJsonArray("output") { addJsonObject {
+            put("type", "function_call"); put("name", "do_work"); put("call_id", id); put("arguments", buildJsonObject { thread?.let { put("thread", it) }; words?.let { put("words", it) } }.toString()) } } } }.toString())
+        /** Results told with no call waiting (an earlier conversation's), apart from the silent notes naming threads. */
+        fun told() = sent.filter { "\"role\":\"system\"" in it && com.misura.core.voice.VoiceDesk.EARLIER in it }
+        fun results() = sent.filter { "function_call_output" in it }.map { Json.parseToJsonElement(it).jsonObject["item"]!!.jsonObject.let { i -> i["call_id"]!!.jsonPrimitive.content to untag(i["output"]!!.jsonPrimitive.content) } }
     }
 
     @Test fun ownWordsGoInAndTheResultComesBackOnce() = runTest {
@@ -98,7 +103,7 @@ class VoiceRouteTest {
     @Test fun deniedToolsAreNeitherOfferedNorRunOnTheFirstOrALaterTurn() = runTest {
         val r = Rig(this, calls("remember"), says("no"), calls("shortcut"), says("no again"))
         r.heard("remember my pin"); r.call("c1"); advanceUntilIdle(); r.offered.none { it in VoiceWork.DENIED } shouldBe true
-        r.heard("make a shortcut"); r.call("c2", follow = true); advanceUntilIdle(); r.offered.none { it in VoiceWork.DENIED } shouldBe true
+        r.heard("make a shortcut"); r.call("c2", thread = 1); advanceUntilIdle(); r.offered.none { it in VoiceWork.DENIED } shouldBe true
         r.ran.shouldBeEmpty(); r.store.s.size shouldBe 1 // the same session carries on
         r.link.close(); advanceUntilIdle()
     }
@@ -112,7 +117,7 @@ class VoiceRouteTest {
         val r = Rig(this, calls("look"), says("Navigating."), says("Playing it again."), says("Hello."))
         r.heard("navigate me to the cafe"); r.call("c1"); advanceUntilIdle()
         r.link.failed("audio taken by another app"); r.clock += 2 * 60_000
-        r.link = r.connect(); r.heard("play it again"); r.call("c2", follow = true); advanceUntilIdle()
+        r.link = r.connect(); r.heard("play it again"); r.call("c2", thread = 1); advanceUntilIdle()
         r.store.s.size shouldBe 1 // the same session
         r.store.t.values.single().toString() shouldContain "navigate me to the cafe"
         r.results().last() shouldBe ("c2" to "Playing it again.")
@@ -120,6 +125,77 @@ class VoiceRouteTest {
         r.link.close(); r.clock += VoiceWork.RESUME_MS + 1
         r.link = r.connect(); r.heard("hi"); r.call("c3"); advanceUntilIdle()
         r.store.s.size shouldBe 2
+        r.link.close(); advanceUntilIdle()
+    }
+    /** The voice's calls of one response (one breath): (call id, thread, words). */
+    private fun Rig.calls(vararg cs: Triple<String, Int?, String?>) = link.message(buildJsonObject { put("type", "response.done"); putJsonObject("response") { put("status", "completed"); putJsonArray("output") {
+        cs.forEach { (id, thread, words) -> addJsonObject { put("type", "function_call"); put("name", "do_work"); put("call_id", id)
+            put("arguments", buildJsonObject { thread?.let { put("thread", it) }; words?.let { put("words", it) } }.toString()) } } } } }.toString())
+    private fun Rig.ownerWords(session: String) = com.misura.core.agent.ownerUtterances(store.t[session].orEmpty())
+    private fun Rig.raw(call: String) = sent.filter { "function_call_output" in it }.map { Json.parseToJsonElement(it).jsonObject["item"]!!.jsonObject }
+        .single { it["call_id"]!!.jsonPrimitive.content == call }["output"]!!.jsonPrimitive.content
+
+    /** 5 Dec walk: a place (thread 1), then a message (thread 2), then "Send it. Can you start the navigation?" went whole to the newest
+     *  thread, the message, which searched the place again. Each part now goes to the thread the voice names. */
+    @Test fun oneBreathWithTwoRequestsGoesToEachRequestsOwnThread() = runTest {
+        val r = Rig(this, says("Found Aën."), says("Draft for your friend."), says("Done."), says("Done."))
+        r.heard("find cafe aen"); r.call("c1"); advanceUntilIdle()
+        r.heard("message my friend"); r.call("c2"); advanceUntilIdle()
+        val (place, message) = r.store.s.keys.toList()
+        r.raw("c1") shouldStartWith "[thread 1] "; r.raw("c2") shouldStartWith "[thread 2] "
+        r.heard("send it can you start the navigation")
+        r.calls(Triple("c3", 2, "send it"), Triple("c4", 1, "can you start the navigation")); advanceUntilIdle()
+        r.ownerWords(place).last() shouldBe "can you start the navigation"
+        r.ownerWords(message).last() shouldBe "send it"
+        r.store.s.size shouldBe 2 // no third thread, no second search
+        r.raw("c3") shouldStartWith "[thread 2] "; r.raw("c4") shouldStartWith "[thread 1] "
+        r.link.close(); advanceUntilIdle()
+    }
+    /** Codex P2 (5 Dec): the transcript of a split breath came after the hold; the parts went over, the late words must not ride on the next request. */
+    @Test fun aSplitBreathsLateTranscriptIsNotTheNextRequest() = runTest {
+        val r = Rig(this, says("Found it."), says("Drafted."), says("It's three."))
+        r.link.message("""{"type":"input_audio_buffer.committed","item_id":"u1"}""")
+        r.calls(Triple("c1", null, "find cafe aen"), Triple("c2", null, "message my friend")); advanceTimeBy(3_001); advanceUntilIdle()
+        r.store.s.size shouldBe 2
+        r.link.message("""{"type":"conversation.item.input_audio_transcription.completed","item_id":"u1","transcript":"find cafe aen and message my friend"}"""); advanceUntilIdle()
+        r.heard("what time is it"); r.call("c3"); advanceUntilIdle()
+        r.ownerWords(r.store.s.keys.last()).single() shouldBe "what time is it"
+        r.link.close(); advanceUntilIdle()
+    }
+    /** Codex re-check (5 Dec): the owner goes on talking during the split's hold; their new words are the next request, not spoken for. */
+    @Test fun wordsBegunAfterASplitAreTheNextRequest() = runTest {
+        val r = Rig(this, says("Found it."), says("Drafted."), says("Changed."))
+        r.link.message("""{"type":"input_audio_buffer.committed","item_id":"u1"}""")
+        r.calls(Triple("c1", null, "find cafe aen"), Triple("c2", null, "message my friend")); runCurrent()
+        r.link.message("""{"type":"input_audio_buffer.committed","item_id":"u2"}"""); advanceTimeBy(3_001); advanceUntilIdle()
+        r.link.message("""{"type":"conversation.item.input_audio_transcription.completed","item_id":"u1","transcript":"find cafe aen and message my friend"}""")
+        r.link.message("""{"type":"conversation.item.input_audio_transcription.completed","item_id":"u2","transcript":"make that tomorrow"}"""); advanceUntilIdle()
+        r.call("c3", thread = 2); advanceUntilIdle()
+        r.ownerWords(r.store.s.keys.last()).last() shouldBe "make that tomorrow"
+        r.link.close(); advanceUntilIdle()
+    }
+    /** Codex re-check 2: the newer words were complete before the hold ran out. */
+    @Test fun wordsFinishedDuringASplitsHoldAreTheNextRequest() = runTest {
+        val r = Rig(this, says("Found it."), says("Drafted."), says("Changed."))
+        r.link.message("""{"type":"input_audio_buffer.committed","item_id":"u1"}""")
+        r.calls(Triple("c1", null, "find cafe aen"), Triple("c2", null, "message my friend")); runCurrent()
+        r.link.message("""{"type":"input_audio_buffer.committed","item_id":"u2"}""")
+        r.link.message("""{"type":"conversation.item.input_audio_transcription.completed","item_id":"u2","transcript":"make that tomorrow"}"""); advanceTimeBy(3_001); advanceUntilIdle()
+        r.call("c3", thread = 2); advanceUntilIdle()
+        r.ownerWords(r.store.s.keys.last()).last() shouldBe "make that tomorrow"
+        r.link.close(); advanceUntilIdle()
+    }
+    /** A thread still running is named by its number before any result, so an addition to it goes on there. */
+    @Test fun aRunningThreadIsNamedAtOnceSoAnAdditionGoesOnInIt() = runTest {
+        val r = Rig(this, says("Two cafés."), says("Both open late."))
+        val gate = CompletableDeferred<Unit>().also { r.hold = it }
+        r.heard("find a quiet cafe"); r.call("c1"); runCurrent()
+        val note = r.sent.single { "\"role\":\"system\"" in it }
+        note shouldContain "[thread 1]"; note shouldContain "find a quiet cafe"
+        r.sent.last() shouldNotContain "response.create" // the note makes the voice say nothing
+        r.heard("one that is open late"); r.call("c2", thread = 1); gate.complete(Unit); advanceUntilIdle()
+        r.store.s.size shouldBe 1
+        r.ownerWords(r.store.s.keys.single()).last() shouldBe "one that is open late"
         r.link.close(); advanceUntilIdle()
     }
     @Test fun aResultThatCameAfterTheConversationClosedIsSaidInTheNextOne() = runTest {
@@ -131,10 +207,12 @@ class VoiceRouteTest {
         r.link.failed("click or link closed"); r.clock += 4_000
         // The walk's order: the turn ended (19:04:06.9) while the new socket still connected; the voice was ready 2 s later (Codex P2).
         r.link = r.connect(); gate.complete(Unit); advanceUntilIdle()
-        r.sent.none { "\"role\":\"system\"" in it } shouldBe true
+        r.told().shouldBeEmpty()
         r.link.message("""{"type":"session.updated","session":{}}"""); advanceUntilIdle()
-        val told = r.sent.filter { "\"role\":\"system\"" in it }
-        told.size shouldBe 1; told.single() shouldContain "Want me to take you there?"
+        val told = r.told()
+        told.size shouldBe 1; told.single() shouldContain "Want me to take you there?"; told.single() shouldContain "[thread 1]"
+        // The new socket learns the carried thread's number before anything is said about it.
+        (r.sent.indexOfFirst { com.misura.core.voice.VoiceDesk.ROSTER in it } in 0 until r.sent.indexOf(told.single())) shouldBe true
         r.sent.last() shouldBe """{"type":"response.create"}"""
         r.results().shouldBeEmpty() // no call of the new conversation is answered with it
         r.link.close(); advanceUntilIdle()
@@ -147,7 +225,7 @@ class VoiceRouteTest {
         r.clock += 30_000; r.link = r.connect(); runCurrent()
         r.sent.none { "Closes at two." in it } shouldBe true // not before the voice is ready
         r.link.message("""{"type":"session.updated","session":{}}"""); advanceUntilIdle()
-        r.sent.single { "\"role\":\"system\"" in it } shouldContain "Closes at two."
+        r.told().single() shouldContain "Closes at two."
         r.link.close(); advanceUntilIdle()
     }
     @Test fun anEarlierResultTheOwnerWentOnWithOnThePhoneIsNotSaid() = runTest {
@@ -158,7 +236,7 @@ class VoiceRouteTest {
         val id = r.store.s.keys.single()
         r.agent.followUp(id, "never mind, show it on the map"); gate.complete(Unit); advanceUntilIdle()
         r.clock += 30_000; r.link = r.connect(); r.link.message("""{"type":"session.updated","session":{}}"""); advanceUntilIdle()
-        r.sent.none { "\"role\":\"system\"" in it } shouldBe true
+        r.told().shouldBeEmpty()
         r.link.close(); advanceUntilIdle()
     }
     /** Task 5: the two-sided transcript is kept with the carried-on session, so "make a note of that idea" after a click still sees the idea. */
@@ -166,7 +244,7 @@ class VoiceRouteTest {
         val r = Rig(this, says("Navigating."), says("Noted."), says("Hello."))
         r.said("o1", "A rooftop garden could work."); r.heard("navigate me to the cafe"); r.call("c1"); advanceUntilIdle()
         r.link.failed("audio taken by another app"); r.clock += 2 * 60_000
-        r.link = r.connect(); r.heard("make a note of that idea"); r.call("c2", follow = true); advanceUntilIdle()
+        r.link = r.connect(); r.heard("make a note of that idea"); r.call("c2", thread = 1); advanceUntilIdle()
         val parts = r.seen.last { it.role == "user" }.content["parts"]!!.jsonArray.map { it.jsonObject["text"]!!.jsonPrimitive.content }
         parts.first() shouldBe "make a note of that idea"
         parts[1] shouldContain "Misura: A rooftop garden could work.\nOwner: navigate me to the cafe"
@@ -249,7 +327,7 @@ class VoiceNoteRouteTest {
     private fun calls(n: String, args: JsonObject): BrainReply = BrainReply.Calls(model { putJsonObject("functionCall") { put("name", n); put("args", args) } }, listOf(ToolCall(null, n, args)))
 
     private class Route(val notebook: com.misura.phone.brain.Notebook, val sent: List<String>, val asked: List<Turn>) {
-        val spoken get() = sent.filter { "function_call_output" in it }.map { Json.parseToJsonElement(it).jsonObject["item"]!!.jsonObject["output"]!!.jsonPrimitive.content }
+        val spoken get() = sent.filter { "function_call_output" in it }.map { Json.parseToJsonElement(it).jsonObject["item"]!!.jsonObject["output"]!!.jsonPrimitive.content.let(::untag) }
     }
     private fun notebook(broken: Boolean = false): com.misura.phone.brain.Notebook {
         val key = javax.crypto.KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
@@ -324,3 +402,6 @@ class VoiceNoteRouteTest {
         r.spoken.single().startsWith("Not saved") shouldBe true; r.spoken.single() shouldNotContain "Noted"
     }
 }
+
+/** The thread number every result starts with; its own cases check it. */
+private fun untag(t: String) = t.replace(Regex("^\\[thread \\d+\\] "), "")

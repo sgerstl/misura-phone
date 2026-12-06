@@ -71,6 +71,16 @@ class ChatDrafter(
         return tasks.load(taskId)?.pendingDraft()
     }
 
+    override suspend fun status(taskIds: List<String>): String? = taskIds.mapNotNull { tasks.load(it) }.filter { it.kind == "message" }
+        .mapNotNull { t -> val name = t.payload?.get("name") ?: return@mapNotNull null
+            "to $name: " + when (t.state) {
+                TaskState.DONE, TaskState.WAITING -> "sent"
+                TaskState.NEEDS_APPROVAL -> "waiting for the owner's OK"
+                TaskState.CANCELLED, TaskState.EXPIRED, TaskState.FAILED, TaskState.PLANNING -> "not sent"
+                else -> "not confirmed" // EXECUTING, CHECKING, OUTCOME_UNKNOWN, PARTIAL: it may have gone out
+            } }
+        .takeIf { it.isNotEmpty() }?.joinToString("; ", "(The messages in this conversation right now: ", ".)")
+
     override suspend fun restore(taskIds: List<String>): List<Draft.Ready> {
         val group = taskIds.mapNotNull { tasks.load(it) }.filter { it.kind == "message" }
         if (group.none { it.state in setOf(TaskState.NEEDS_APPROVAL, TaskState.EXECUTING, TaskState.CHECKING, TaskState.FAILED) } &&
