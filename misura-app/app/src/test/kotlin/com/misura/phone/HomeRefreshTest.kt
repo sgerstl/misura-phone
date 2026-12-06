@@ -334,6 +334,23 @@ class HomeRefreshTest {
         assertTrue(runBlocking { room.turns("sent") }.any { t -> t.role == "user" && t.content.toString().contains("Sent.") })
     }
 
+    /** Owner, 6 Dec: after unlocking, Home showed "What should we do?" and then jumped to the shortcuts. A rebuilt Home (Android
+     *  relaunched it) shows its kept shortcuts on the first frame, not after the slow read of tasks. */
+    @Test fun aRebuiltHomeShowsKeptShortcutsBeforeItsFirstTaskRead() {
+        val shortcuts = com.misura.phone.shortcut.ShortcutStore(ctx)
+        shortcuts.all().forEach { shortcuts.remove(it.id) }
+        shortcuts.keep(com.misura.core.shortcut.Shortcut("sc-1", "Coffee run", "find a coffee nearby", null, createdAt = now()), null)
+        try {
+            val held = CompletableDeferred<Unit>(); store.holdNextRecent = held
+            rule.setContent { CompositionLocalProvider(LocalLifecycleOwner provides owner) {
+                HomeScreen(agent, store, null, null, Sends(tasks, controller, scope), changes = changes, shortcutStore = shortcuts) } }
+            runBlocking { kotlinx.coroutines.withTimeout(5_000) { store.heldRecent.await() } }
+            idle(500)
+            assertTrue("the kept shortcut shows while the first read is still running", shown("Coffee run"))
+            held.complete(Unit)
+        } finally { shortcuts.all().forEach { shortcuts.remove(it.id) } }
+    }
+
     @Test fun aChangeReadDuringASheetDragShowsWhenTheSheetRestsWithoutAnotherWrite() {
         show()
         rule.waitUntil(5_000) { store.homeReads.get() >= 1 }

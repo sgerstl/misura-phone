@@ -218,8 +218,9 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
     var openRaw by remember { mutableStateOf<OpenRaw?>(null) }
     // The open task's sends the controller is still checking (sampled, not stored).
     var checking by remember { mutableStateOf<Set<String>>(emptySet()) }
-    // Kept shortcuts, read in the same deferred poll as [rows], so a change never reflows Home under a sheet drag.
-    var shortcuts by remember { mutableStateOf<List<com.misura.core.shortcut.Shortcut>>(emptyList()) }
+    // Kept shortcuts, read in the same deferred poll as [rows], so a change never reflows Home under a sheet drag. The first frame
+    // reads them at once (a small preferences file): a rebuilt Home shows its shortcuts, not "What should we do?" until the task read ends.
+    var shortcuts by remember { mutableStateOf(runCatching { shortcutStore?.all() }.getOrNull().orEmpty()) }
     // A tapped shortcut is starting its task: a second tap before the task screen opens starts nothing.
     var startingShortcut by remember { mutableStateOf(false) }
     // Bumped by every submission and every change of what is in front: a shortcut whose open fails late falls back to its saved
