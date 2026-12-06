@@ -32,7 +32,12 @@ android {
 }
 kotlin { jvmToolchain(21) }
 ksp { arg("room.schemaLocation", "$projectDir/schemas") }
+// Nothing's Glyph SDK has no licence file: never in the repository. With it on this machine, debug builds drive the lights (glyph/SdkGlyph).
+val glyphAar = file("libs-local/glyph.aar")
+if (glyphAar.exists()) android.sourceSets.getByName("debug").kotlin.srcDir("src/glyph/kotlin")
+
 dependencies {
+    if (glyphAar.exists()) debugImplementation(files(glyphAar))
     implementation(project(":core"))
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)

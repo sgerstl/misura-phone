@@ -15,6 +15,8 @@ import com.misura.phone.hands.NotificationReplyHand
 import com.misura.phone.notify.MisuraListener
 import com.misura.phone.notify.ProblemAlert
 import com.misura.core.agent.Agent
+import com.misura.phone.glyph.glyphLights
+import com.misura.phone.glyph.watchedBy
 import com.misura.phone.brain.*
 import com.misura.phone.store.MisuraDb
 import com.misura.phone.store.RoomInboxStore
@@ -169,7 +171,10 @@ object MisuraGraph {
         val drafter = com.misura.phone.hands.ChatDrafter({ MisuraListener.instance?.chatsAll().orEmpty() },
             appLabel, tasks, controller, System::currentTimeMillis, { MisuraListener.instance?.chatPackages().orEmpty() }, installedApps = { apps }, hints = routeHints)
         useApp.prepareSend = drafter::prepared // a message typed in an app and stopped before Send becomes a task like a draft
-        agent = Agent(sessions, ConfiguredBrain, listOf(com.misura.phone.notify.ReadNotifications(app), places, lookup, com.misura.phone.brain.Remember(brainPrefs)) + (memory?.let { (notebook, refs) -> listOf(com.misura.phone.brain.NoteTool(notebook), com.misura.phone.brain.RecallTool(notebook, refs)) } ?: emptyList()) + listOf(useApp, com.misura.phone.hands.OpenApp(app, { apps }) { bringParked(it) }, calendar, com.misura.phone.hands.Clock(app, useApp::beforeHiddenOpen), com.misura.phone.hands.Contacts(app), com.misura.core.agent.Directions({ url -> openDirections(app, url) }, guide = com.misura.phone.nav.Guides, times = com.misura.phone.brain.routedTravelTimes(app)), routineTool, shortcutTool), System::currentTimeMillis, scope, turnTimeoutMs = 300_000, callTimeoutMs = 60_000, // the call after a long app run carries its items and was timing out at 30 s on a slow evening
+        val lights = if (BuildConfig.DEBUG) glyphLights(app, scope) else null
+        // The Agent's saves pass the lights on their way: a session working or not (the lights' "working").
+        val agentSessions = lights?.let { sessions.watchedBy(it) } ?: sessions
+        agent = Agent(agentSessions, ConfiguredBrain, listOf(com.misura.phone.notify.ReadNotifications(app), places, lookup, com.misura.phone.brain.Remember(brainPrefs)) + (memory?.let { (notebook, refs) -> listOf(com.misura.phone.brain.NoteTool(notebook), com.misura.phone.brain.RecallTool(notebook, refs)) } ?: emptyList()) + listOf(useApp, com.misura.phone.hands.OpenApp(app, { apps }) { bringParked(it) }, calendar, com.misura.phone.hands.Clock(app, useApp::beforeHiddenOpen), com.misura.phone.hands.Contacts(app), com.misura.core.agent.Directions({ url -> openDirections(app, url) }, guide = com.misura.phone.nav.Guides, times = com.misura.phone.brain.routedTravelTimes(app)), routineTool, shortcutTool), System::currentTimeMillis, scope, turnTimeoutMs = 300_000, callTimeoutMs = 60_000, // the call after a long app run carries its items and was timing out at 30 s on a slow evening
             turnContext = routes::capture,
             // Matching notes and reference excerpts, per model call; a refresh starts in the background when the last one is over 30 minutes old and the turn never waits for it.
             context = { words -> memory?.let { (notebook, refs) -> refs.refreshIfStale(scope); runCatching { com.misura.phone.brain.memoryContext(words, notebook, refs) }.getOrDefault("") }.orEmpty() },

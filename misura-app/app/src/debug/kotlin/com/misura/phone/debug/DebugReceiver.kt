@@ -45,6 +45,9 @@ class DebugReceiver : BroadcastReceiver() {
                         com.misura.phone.notify.NotificationAccess(ctx).setBlocked(pkg, i.getBooleanExtra("blocked", false))
                     }
                     // Pocket navigation checks: `nav` + `action` start (+ `place` id, `label`, `lat`, `lng`, `mode`) | stop | sim (+ `speed`).
+                    // Lights checks: `glyph` + `action` done | needs (re-reads the shade) | working | idle.
+                    "glyph" -> com.misura.phone.glyph.Glyph.lights?.let { l -> when (i.getStringExtra("action")) {
+                        "done" -> l.done(); "needs" -> l.nudge(needsPosted = true); "working" -> l.working("debug", true); "idle" -> l.working("debug", false) } }
                     "nav" -> when (i.getStringExtra("action")) {
                         "start" -> Log.i("MisuraNav", "start: " + com.misura.phone.nav.Guides.start(com.misura.core.agent.PlaceFact(i.getStringExtra("place").orEmpty(), i.getStringExtra("label") ?: "place",
                             lat = i.getStringExtra("lat")?.toDoubleOrNull(), lng = i.getStringExtra("lng")?.toDoubleOrNull()), i.getStringExtra("mode") ?: "walking"))

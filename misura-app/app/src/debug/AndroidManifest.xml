@@ -9,7 +9,9 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
+    <uses-permission android:name="com.nothing.ketchum.permission.ENABLE" />
     <application>
+        <meta-data android:name="NothingKey" android:value="test" />
         <!-- Only adb shell/system callers may open diagnostic or provisioning entry points. -->
         <receiver android:name=".debug.DebugReceiver" android:exported="true" android:permission="android.permission.DUMP" />
         <activity android:name=".debug.ProbeActivity" android:exported="true" android:permission="android.permission.DUMP" android:label="Misura probe" />

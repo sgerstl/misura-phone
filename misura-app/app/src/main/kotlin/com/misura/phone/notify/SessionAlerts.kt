@@ -128,6 +128,7 @@ object SessionAlerts {
         val nm = ctx.getSystemService(NotificationManager::class.java) ?: return
         nm.cancel(needsTag(sessionId), ID)
         if (dropResult) nm.cancel(resultTag(sessionId), ID)
+        com.misura.phone.glyph.Glyph.lights?.nudge() // the lights follow the shade: a needs-you just cancelled may end them
         if (alert == null || userIsLooking(ctx)) return
         if (ctx.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED || !nm.areNotificationsEnabled()) return
         val needs = alert !is Alert.Result
@@ -145,9 +146,12 @@ object SessionAlerts {
             .setVisibility(Notification.VISIBILITY_PRIVATE).setPublicVersion(public)
             .setCategory(if (needs) Notification.CATEGORY_REMINDER else Notification.CATEGORY_STATUS)
             .setContentIntent(open(ctx, sessionId)).setAutoCancel(true).build()
-        try { nm.notify(if (needs) needsTag(sessionId) else resultTag(sessionId), ID, n) }
+        try { nm.notify(if (needs) needsTag(sessionId) else resultTag(sessionId), ID, n); lit(needs) }
         catch (e: SecurityException) { Log.w("Misura", "session alert refused") }
     }
+
+    /** The back lights follow what was just posted (debug builds with the vendor SDK). */
+    private fun lit(needs: Boolean) { com.misura.phone.glyph.Glyph.lights?.let { if (needs) it.nudge(needsPosted = true) else it.done() } }
 
     /** Opens Home on that session. Its own data URI, so two sessions never share one PendingIntent. */
     fun open(ctx: Context, sessionId: String): PendingIntent = PendingIntent.getActivity(ctx, 0,
@@ -158,5 +162,6 @@ object SessionAlerts {
     fun clearAll(ctx: Context) {
         val nm = ctx.getSystemService(NotificationManager::class.java) ?: return
         runCatching { nm.activeNotifications.filter { it.tag?.startsWith("result:") == true || it.tag?.startsWith("needs:") == true }.forEach { nm.cancel(it.tag, it.id) } }
+        com.misura.phone.glyph.Glyph.lights?.nudge()
     }
 }
