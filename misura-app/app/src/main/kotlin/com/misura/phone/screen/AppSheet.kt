@@ -52,13 +52,13 @@ import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.layout
-import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalConfiguration
@@ -82,6 +82,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.unit.toSize
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
@@ -113,7 +114,6 @@ fun AppSheet(state: AppSheetState, rows: SheetRows, openApp: (String) -> Unit, m
     val config = LocalViewConfiguration.current
     val holdConfig = remember(config) { object : ViewConfiguration by config { override val longPressTimeoutMillis = 450L } }
     val statusBars = WindowInsets.statusBars
-    val density = LocalDensity.current
     val windowTop = remember { object { var y = 0f } }
     BackHandler(state.engaged || state.searching) { state.close() }
     LaunchedEffect(state.typed, state.searching) { holdCount.n++; held = null; state.menuOpen = false }
@@ -131,13 +131,14 @@ fun AppSheet(state: AppSheetState, rows: SheetRows, openApp: (String) -> Unit, m
     } else Modifier.clearAndSetSemantics { hideFromAccessibility() }
     // Fixed window-space mask outside the moving layer: rows never cross into the clock.
     Box(modifier.fillMaxSize().then(interaction)
-        .onGloballyPositioned { windowTop.y = it.positionInWindow().y + with(density) { state.slide(this) } }
+        .onGloballyPositioned { windowTop.y = it.positionInWindow().y + state.applied }
         .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
         .drawWithCache {
             val fade = Brush.verticalGradient(listOf(Color.Transparent, Color.Black), 0f, 24.dp.toPx())
             onDrawWithContent {
-                // While the sheet moves the Home column slides up by the keyboard: the mask stays at the status bar.
-                val top = (statusBars.getTop(this) - windowTop.y + state.slide(this)).coerceIn(0f, size.height)
+                // The status bar line or the box's own top, whichever is lower, at rest; then into this box, which slides up by
+                // the keyboard while it moves (and is taller by as much, so its own top is no limit then).
+                val top = ((statusBars.getTop(this) - windowTop.y).coerceAtLeast(0f) + state.applied).coerceIn(0f, size.height)
                 clipRect(top = top) {
                     this@onDrawWithContent.drawContent()
                     translate(top = top) {
@@ -158,7 +159,7 @@ fun AppSheet(state: AppSheetState, rows: SheetRows, openApp: (String) -> Unit, m
         }) {
             CompositionLocalProvider(LocalViewConfiguration provides holdConfig) {
                 LazyColumn(state = state.list, reverseLayout = true, userScrollEnabled = state.searching, modifier = Modifier.fillMaxSize()
-                    .onGloballyPositioned { state.listBounds = it.boundsInWindow().translate(0f, with(density) { state.slide(this) }) }.nestedScroll(keyboardScroll)) {
+                    .onGloballyPositioned { state.listBounds = Rect(it.positionInWindow() + Offset(0f, state.applied), it.size.toSize()) }.nestedScroll(keyboardScroll)) {
                     fun androidx.compose.foundation.lazy.LazyListScope.appRows(entries: List<SheetEntry>) {
                         items(entries, key = { it.key }) { entry ->
                             Box {
@@ -218,20 +219,22 @@ private fun SectionLabel(label: String, state: AppSheetState) {
 @Composable
 private fun sheetLight(state: AppSheetState): Modifier {
     val position = remember { object { var top = 0f; var translation = 0f } }
-    val density = LocalDensity.current
     val travelPx = with(LocalDensity.current) { 200.dp.toPx() }
     val edgePx = with(LocalDensity.current) { 120.dp.toPx() }
     return Modifier.onGloballyPositioned {
-        position.top = it.positionInWindow().y + with(density) { state.slide(this) }
+        position.top = it.positionInWindow().y + state.applied
         position.translation = -(1f - state.progress.value) * travelPx
     }.graphicsLayer {
         val p = state.progress.value
         // Layer translation need not dispatch onGloballyPositioned; account for it here.
-        val centerY = position.top + size.height / 2f - (1f - p) * travelPx - position.translation
+        // Positions are kept as at rest; the slide (Home following the keyboard) brings them to the screen, where the finger is.
+        val slide = state.applied
+        val centerY = position.top - slide + size.height / 2f - (1f - p) * travelPx - position.translation
         // While dragging open, the light rises from the field (most-used apps first) and reaches the list top at p = .8,
-        // moving up with the field and keyboard. Mirrored coordinates reuse the same edge function.
+        // moving up with the field and keyboard. Mirrored coordinates reuse the same edge function. While sliding the list is
+        // taller by the slide, hidden under the status bar: the light travels the padded height, as at rest.
         val b = state.listBounds
-        val line = if (state.thumbY.isFinite() && b != null) b.bottom - (p / .8f) * b.height else null
+        val line = if (state.thumbY.isFinite() && b != null) b.bottom - slide - (p / .8f) * (b.height - slide) else null
         alpha = if (line == null) sheetRowAlpha(p, state.thumbY, centerY, edgePx, state.lit.value)
             else sheetRowAlpha(p, -line, -centerY, edgePx, state.lit.value)
     }

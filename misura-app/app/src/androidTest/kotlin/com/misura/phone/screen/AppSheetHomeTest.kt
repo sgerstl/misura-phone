@@ -135,6 +135,29 @@ class AppSheetHomeTest {
         rule.onNode(notHomeLine("Other")).assertIsDisplayed()
     }
 
+    // Codex review 6 Dec: while the sheet moves Home slides with the keyboard, and the drag detector slides with it. The
+    // keyboard follows the drag, so a rising keyboard under a still finger read as more drag, which raised the keyboard more:
+    // a short drag held still crept open.
+    @Test fun aShortDragHeldStillWhileTheKeyboardFollowsFallsBackClosed() {
+        show()
+        rule.onRoot().performTouchInput {
+            down(androidx.compose.ui.geometry.Offset(centerX, height * .15f))
+            repeat(6) { moveBy(androidx.compose.ui.geometry.Offset(0f, 10.dp.toPx()), delayMillis = 30) }
+        }
+        // Real time for the keyboard to come up under the still finger (injected moves alone carry only virtual time).
+        rule.waitUntil(5_000) { imeBottom() > 0 }
+        repeat(5) { rule.onRoot().performTouchInput { moveBy(androidx.compose.ui.geometry.Offset(0f, .01f), delayMillis = 50) } }
+        rule.onRoot().performTouchInput { up() }
+        rule.waitForIdle()
+        count(notHomeLine("Other")) shouldBe 0
+    }
+
+    private fun imeBottom(): Int {
+        var b = 0
+        rule.runOnUiThread { b = androidx.core.view.ViewCompat.getRootWindowInsets(rule.activity.window.decorView)?.getInsets(androidx.core.view.WindowInsetsCompat.Type.ime())?.bottom ?: 0 }
+        return b
+    }
+
     @Test fun plusHomeKeepsPublishedShortcut() {
         show(); openMenu()
         click(add)

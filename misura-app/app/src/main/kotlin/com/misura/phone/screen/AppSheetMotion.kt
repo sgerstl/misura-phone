@@ -38,6 +38,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.coroutineScope
 import kotlin.math.abs
 
@@ -46,21 +47,33 @@ internal fun androidx.compose.ui.unit.Density.imeShift(ime: androidx.compose.fou
     (ime.getBottom(this) - nav.getBottom(this)).coerceAtLeast(0)
 
 /**
- * Keyboard padding for the Home column, except while the app sheet is not closed at rest: then the column keeps its height and slides up by
- * the keyboard as a layer. Padding re-measured all of Home on every keyboard frame (phone trace 4 Dec: 11-25 ms per frame,
- * opening at 35-50 fps). At rest both give the same pixels: the field and the reverse list are anchored to the bottom.
+ * Keyboard padding for the Home column, except while the app sheet moves or the keyboard moves for it: then the column keeps
+ * its height and slides up by the keyboard as a layer, and takes the padding back once the keyboard is still (one layout per
+ * move). Padding re-measured all of Home on every keyboard frame (phone trace 4 Dec: 11-25 ms per frame, opening at
+ * 35-50 fps). At rest the layout is exactly the padded one; while sliding the column covers more, never less.
  */
 @Composable
 fun Modifier.sheetImePadding(state: AppSheetState): Modifier {
     val ime = androidx.compose.foundation.layout.WindowInsets.ime
     val nav = androidx.compose.foundation.layout.WindowInsets.navigationBars
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    // A keyboard move the sheet started keeps the slide until the keyboard has been still for a moment; Home's own typing
+    // dock (sheet closed and still) never slides.
+    androidx.compose.runtime.LaunchedEffect(state) {
+        snapshotFlow { ime.getBottom(density) }.collectLatest {
+            if (!state.moving && !state.searching && state.progress.value == 0f && !state.imeMoving) return@collectLatest
+            state.imeMoving = true
+            kotlinx.coroutines.delay(150)
+            state.imeMoving = false
+        }
+    }
     androidx.compose.runtime.SideEffect { state.slide = { if (state.slid) imeShift(ime, nav).toFloat() else 0f } }
     return layout { measurable, constraints ->
         val pad = if (state.slid) 0 else imeShift(ime, nav)
         val placeable = measurable.measure(constraints.copy(minHeight = (constraints.minHeight - pad).coerceAtLeast(0),
             maxHeight = if (constraints.hasBoundedHeight) (constraints.maxHeight - pad).coerceAtLeast(0) else constraints.maxHeight))
         layout(placeable.width, placeable.height + pad) {
-            placeable.placeWithLayer(0, 0) { translationY = -state.slide(this) }
+            placeable.placeWithLayer(0, 0) { state.applied = state.slide(this); translationY = -state.applied }
         }
     }
 }
@@ -87,9 +100,13 @@ class AppSheetState internal constructor(context: Context, private val scope: Co
     /** How far the Home column is slid up right now. Window positions read while it slides include it; take it out so every
      *  position the sheet keeps (mask, list bounds, thumb, row light) is in the same unslid frame. */
     internal var slide: androidx.compose.ui.unit.Density.() -> Float = { 0f }
-    /** Home slides instead of padding whenever the sheet is not closed at rest: the keyboard animates on after the sheet
-     *  settles, and Home sits behind the sheet then anyway (phone trace 6 Dec: sliding only while moving saved nothing). */
-    internal val slid get() = moving || searching || progress.value > 0f
+    /** The slide the Home layer actually has. Positions read from layout coordinates add this back, not a fresh [slide]:
+     *  the keyboard inset moves between frames and no relayout corrects a position read one frame off (6 Dec: mask 22 px high). */
+    internal var applied by mutableFloatStateOf(0f)  // state: the sheet mask redraws when it changes
+    /** The keyboard is moving for the sheet (it runs on after the sheet settles: phone trace 6 Dec, sliding only while the
+     *  sheet moved saved nothing). */
+    internal var imeMoving by mutableStateOf(false)
+    internal val slid get() = moving || imeMoving
     var typed by mutableStateOf("")
     var pins by mutableStateOf<List<SheetEntry>>(emptyList()); private set
     var counts by mutableStateOf<Map<String, Int>>(emptyMap()); private set
@@ -179,7 +196,11 @@ fun Modifier.appSheetGesture(state: AppSheetState, enabled: Boolean): Modifier =
         val direction = if (wasOpen) -1f else 1f
         // Own release speed: distance over the last ~80 ms of samples. The platform tracker reads a finger as stopped when two
         // samples are over 40 ms apart, so a short fast flick (a few sparse samples) measured 0 and fell back closed (phone, 4 Dec).
-        val samples = ArrayDeque<Pair<Long, Float>>().apply { add(down.uptimeMillis to down.position.y) }
+        // Finger height on screen: Home (and this detector) slides with the keyboard while the sheet is out, so local y alone
+        // would count keyboard motion as finger motion (Codex review 6 Dec).
+        fun fingerY(change: androidx.compose.ui.input.pointer.PointerInputChange) = change.position.y - state.applied
+        val downY = fingerY(down)
+        val samples = ArrayDeque<Pair<Long, Float>>().apply { add(down.uptimeMillis to downY) }
         // Invert the rubber band when catching an interrupted settle outside the range.
         val dragStart = when {
             start < 0f -> start / .25f
@@ -196,12 +217,12 @@ fun Modifier.appSheetGesture(state: AppSheetState, enabled: Boolean): Modifier =
                 val event = awaitPointerEvent(PointerEventPass.Initial)
                 if (state.menuOpen) break
                 val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                samples.addLast(change.uptimeMillis to change.position.y)
+                samples.addLast(change.uptimeMillis to fingerY(change))
                 while (samples.size > 2 && change.uptimeMillis - samples[1].first >= 80) samples.removeFirst()
                 lastTime = change.uptimeMillis
                 if (event.changes.count { it.pressed } > 1) break
                 if (!change.pressed) { released = true; if (dragging) change.consume(); break }
-                val delta = change.position - down.position
+                val delta = Offset(change.position.x - down.position.x, fingerY(change) - downY)
                 if (!dragging) {
                     if ((abs(delta.x) > viewConfiguration.touchSlop && abs(delta.x) >= abs(delta.y)) || delta.y < -viewConfiguration.touchSlop) break
                     if (delta.y <= viewConfiguration.touchSlop) continue
@@ -212,7 +233,7 @@ fun Modifier.appSheetGesture(state: AppSheetState, enabled: Boolean): Modifier =
                 change.consume()
                 draggedProgress = sheetDragProgress(dragStart + direction * delta.y / travel)
                 state.dragTo(draggedProgress,
-                    if (wasOpen) Float.POSITIVE_INFINITY else change.position.y + state.gestureOffset.y)
+                    if (wasOpen) Float.POSITIVE_INFINITY else fingerY(change) + state.gestureOffset.y)
             }
         } finally {
             if (dragging) {

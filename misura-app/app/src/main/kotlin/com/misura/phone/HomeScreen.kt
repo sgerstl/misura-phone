@@ -487,7 +487,7 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
         }) {
         HomeDecoration(sheet, listening && plainHome, { voice?.level ?: 0f }, atmosphere) { touchedAt.longValue }
         Column(Modifier.fillMaxSize().systemBarsPadding().sheetImePadding(sheet)
-            .onGloballyPositioned { sheet.gestureOffset = it.positionInWindow() + Offset(0f, with(density) { sheet.slide(this) }) }
+            .onGloballyPositioned { sheet.gestureOffset = it.positionInWindow() + Offset(0f, sheet.applied) }
             .appSheetGesture(sheet, plainHome).padding(M.m), verticalArrangement = Arrangement.spacedBy(M.p)) {
             // Set again further down only while a waiting card of messages is on screen: on home, on another screen or while
             // Misura works there is nothing a go could mean.
