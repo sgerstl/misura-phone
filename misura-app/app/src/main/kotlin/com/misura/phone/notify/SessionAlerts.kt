@@ -31,6 +31,9 @@ import kotlinx.serialization.json.JsonPrimitive
 import java.util.concurrent.ConcurrentHashMap
 
 /** What a settled session or a finished list tells the user (SYSTEM §5 M3). Navigation only: no notification approves or sends. */
+/** Misura's orange as the notification accent: the shade and heads-up tint the small icon with it. */
+const val MISURA_ORANGE = 0xFFF47B30.toInt()
+
 sealed interface Alert {
     val title: String; val line: String
     data class Result(override val title: String, override val line: String) : Alert
@@ -136,11 +139,11 @@ object SessionAlerts {
         // Existing channel ids keep the user's settings; creating again only renames.
         nm.createNotificationChannel(if (needs) NotificationChannel(NEEDS, "Needs you", NotificationManager.IMPORTANCE_HIGH)
             else NotificationChannel(RESULTS, "Results", NotificationManager.IMPORTANCE_DEFAULT))
-        val icon = if (needs) android.R.drawable.ic_dialog_alert else android.R.drawable.ic_dialog_info
+        val icon = if (needs) com.misura.phone.R.drawable.ic_stat_needs else com.misura.phone.R.drawable.ic_stat_done
         // The lock screen's version when content is hidden there: no request, answer or names.
-        val public = Notification.Builder(ctx, channel).setSmallIcon(icon)
+        val public = Notification.Builder(ctx, channel).setSmallIcon(icon).setColor(MISURA_ORANGE)
             .setContentTitle(if (needs) "Misura needs you" else "Result ready").setContentText("Open Misura to view").build()
-        val n = Notification.Builder(ctx, channel).setSmallIcon(icon)
+        val n = Notification.Builder(ctx, channel).setSmallIcon(icon).setColor(MISURA_ORANGE)
             .setContentTitle(alert.title).setContentText(alert.line.lineSequence().first())
             .setStyle(Notification.BigTextStyle().bigText(alert.line.take(600)))
             .setVisibility(Notification.VISIBILITY_PRIVATE).setPublicVersion(public)
