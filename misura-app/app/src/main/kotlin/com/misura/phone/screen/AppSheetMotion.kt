@@ -46,7 +46,7 @@ internal fun androidx.compose.ui.unit.Density.imeShift(ime: androidx.compose.fou
     (ime.getBottom(this) - nav.getBottom(this)).coerceAtLeast(0)
 
 /**
- * Keyboard padding for the Home column, except while the app sheet moves: then the column keeps its height and slides up by
+ * Keyboard padding for the Home column, except while the app sheet is not closed at rest: then the column keeps its height and slides up by
  * the keyboard as a layer. Padding re-measured all of Home on every keyboard frame (phone trace 4 Dec: 11-25 ms per frame,
  * opening at 35-50 fps). At rest both give the same pixels: the field and the reverse list are anchored to the bottom.
  */
@@ -54,9 +54,9 @@ internal fun androidx.compose.ui.unit.Density.imeShift(ime: androidx.compose.fou
 fun Modifier.sheetImePadding(state: AppSheetState): Modifier {
     val ime = androidx.compose.foundation.layout.WindowInsets.ime
     val nav = androidx.compose.foundation.layout.WindowInsets.navigationBars
-    androidx.compose.runtime.SideEffect { state.slide = { if (state.moving) imeShift(ime, nav).toFloat() else 0f } }
+    androidx.compose.runtime.SideEffect { state.slide = { if (state.slid) imeShift(ime, nav).toFloat() else 0f } }
     return layout { measurable, constraints ->
-        val pad = if (state.moving) 0 else imeShift(ime, nav)
+        val pad = if (state.slid) 0 else imeShift(ime, nav)
         val placeable = measurable.measure(constraints.copy(minHeight = (constraints.minHeight - pad).coerceAtLeast(0),
             maxHeight = if (constraints.hasBoundedHeight) (constraints.maxHeight - pad).coerceAtLeast(0) else constraints.maxHeight))
         layout(placeable.width, placeable.height + pad) {
@@ -87,6 +87,9 @@ class AppSheetState internal constructor(context: Context, private val scope: Co
     /** How far the Home column is slid up right now. Window positions read while it slides include it; take it out so every
      *  position the sheet keeps (mask, list bounds, thumb, row light) is in the same unslid frame. */
     internal var slide: androidx.compose.ui.unit.Density.() -> Float = { 0f }
+    /** Home slides instead of padding whenever the sheet is not closed at rest: the keyboard animates on after the sheet
+     *  settles, and Home sits behind the sheet then anyway (phone trace 6 Dec: sliding only while moving saved nothing). */
+    internal val slid get() = moving || searching || progress.value > 0f
     var typed by mutableStateOf("")
     var pins by mutableStateOf<List<SheetEntry>>(emptyList()); private set
     var counts by mutableStateOf<Map<String, Int>>(emptyMap()); private set
