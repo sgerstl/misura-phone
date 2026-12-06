@@ -82,7 +82,7 @@ class VoiceService : Service() {
 
     override fun onStartCommand(i: Intent?, flags: Int, id: Int): Int {
         getSystemService(NotificationManager::class.java).createNotificationChannel(NotificationChannel(CHANNEL, "Voice conversation", NotificationManager.IMPORTANCE_LOW))
-        val n = Notification.Builder(this, CHANNEL).setSmallIcon(android.R.drawable.ic_btn_speak_now).setContentTitle("Misura is listening on your headphones").setOngoing(true).build()
+        val n = Notification.Builder(this, CHANNEL).setSmallIcon(com.misura.phone.R.drawable.ic_stat_listening).setColor(com.misura.phone.notify.MISURA_ORANGE).setContentTitle("Misura is listening on your headphones").setOngoing(true).build()
         if (!foreground(n)) { if (!active) stopSelf(); return START_NOT_STICKY }
         if (active) { stopWhy = "second click"; return START_NOT_STICKY }
         if (waiting) { waiting = false; end("cancelled"); return START_NOT_STICKY }

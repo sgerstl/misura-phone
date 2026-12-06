@@ -45,6 +45,15 @@ class DebugReceiver : BroadcastReceiver() {
                         com.misura.phone.notify.NotificationAccess(ctx).setBlocked(pkg, i.getBooleanExtra("blocked", false))
                     }
                     // Pocket navigation checks: `nav` + `action` start (+ `place` id, `label`, `lat`, `lng`, `mode`) | stop | sim (+ `speed`).
+                    // Icon checks: `alert` + `kind` result | needs | problem | working | idle (posts with the real code paths, sample text).
+                    // A session alert is skipped while you look at Home: open another app first.
+                    "alert" -> when (i.getStringExtra("kind")) {
+                        "result" -> com.misura.phone.notify.SessionAlerts.show(ctx, id, com.misura.phone.notify.Alert.Result("Sample result", "A sample line."))
+                        "needs" -> com.misura.phone.notify.SessionAlerts.show(ctx, id, com.misura.phone.notify.Alert.NeedsOk("A sample line."))
+                        "problem" -> com.misura.phone.notify.ProblemAlert.showSession(ctx, id, "A sample problem.")
+                        "working" -> com.misura.phone.work.WorkingService.start(ctx)
+                        "idle" -> com.misura.phone.work.WorkingService.idle(ctx)
+                    }
                     // Lights checks: `glyph` + `action` done | needs (re-reads the shade) | working | idle.
                     "glyph" -> com.misura.phone.glyph.Glyph.lights?.let { l -> when (i.getStringExtra("action")) {
                         "done" -> l.done(); "needs" -> l.nudge(needsPosted = true); "working" -> l.working("debug", true); "idle" -> l.working("debug", false) } }
