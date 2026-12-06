@@ -23,6 +23,7 @@ internal class VoiceLink(
     private val early = ArrayDeque<ByteArray>()
     private val desk = deskFor(object : VoiceSpeaker {
         override fun reply(callId: String, text: String) = send { codec.result(callId, text) }
+        override fun tell(text: String) = send { codec.tell(text) }
         override val answers get() = codec.answers
     })
     /** When either side last spoke or the voice last handed over. */
@@ -42,7 +43,7 @@ internal class VoiceLink(
     fun message(text: String) {
         val events = synchronized(lock) { if (closed) return; codec.parse(text).also { for (m in codec.due()) socket?.send(m) } }
         for (e in events) when (e) {
-            is VoiceEvent.Ready -> synchronized(lock) { if (!ready && !closed) { ready = true; onStep("ready"); early.forEach { socket?.send(codec.audio(it)) }; early.clear() } }
+            is VoiceEvent.Ready -> synchronized(lock) { if (!ready && !closed) { ready = true; onStep("ready"); early.forEach { socket?.send(codec.audio(it)) }; early.clear(); desk.ready() } }
             is VoiceEvent.Audio -> { lastActivity = System.currentTimeMillis(); if (!isClosed()) out.play(e.itemId, e.pcm) }
             is VoiceEvent.Interrupted -> { val cut = out.interrupt(); if (cut.isNotEmpty()) { onStep("talked over"); desk.talkedOver(cut.keys); cut.forEach { (id, ms) -> send { codec.interrupted(id, ms) } } } }
             is VoiceEvent.Failed -> { onStep("provider: ${e.code}"); if (FATAL.containsMatchIn(e.code)) synchronized(lock) { end("service ${e.code}") } }

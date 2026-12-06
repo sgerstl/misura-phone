@@ -36,6 +36,8 @@ sealed interface VoiceEvent {
 /** How the desk talks back: [reply] answers a call. [answers] = the voice has the answer tool (OpenAI), so a waiting message is read back and a spoken yes or no settles it. */
 fun interface VoiceSpeaker {
     fun reply(callId: String, text: String)
+    /** Says a result no call of this conversation waits for: one that came in after the last conversation closed. */
+    fun tell(text: String) {}
     val answers: Boolean get() = false
 }
 
@@ -72,6 +74,9 @@ class VoiceDesk(
     private val sends: VoiceSends? = null,
     /** A spoken no: the card's decline (Agent.declineDraft), for exactly the messages read out (task id, digest). */
     private val decline: suspend (sessionId: String, expected: List<Pair<String, String>>) -> Unit = { _, _ -> },
+    /** Sessions whose result the last conversation never said (it closed first), with the words it handed over to each: said here once
+     * they are done and the voice is ready (4 Dec walk). */
+    carried: Map<String, List<String>> = emptyMap(),
 ) {
     private fun reply(call: String, text: String) = speaker.reply(call, text)
     private val approves get() = sends != null && speaker.answers
@@ -88,6 +93,12 @@ class VoiceDesk(
     val sessionId: String? get() = last
     /** Each session's call still waiting for its result (the latest; an older one for the same session was merged). */
     private val pending = LinkedHashMap<String, String>()
+    /** Results the last conversation still owed: no call waits for them here, so they are told. */
+    private val owed = LinkedHashSet(carried.keys)
+    /** The provider took the setup: before that, anything told is lost (Codex P2: a result done while the socket still connects). */
+    private var voiceReady = false
+    /** What this conversation still owes when it closes, for the next one if it carries on. ponytail: read after [close], no lock. */
+    val unanswered: Map<String, List<String>> get() = (pending.keys + owed).associateWith { ours[it].orEmpty().toList() }
     @Volatile private var calls = 0
     val busy get() = calls > 0 || held != null
     /** Sessions with a follow-up turn still running, and sessions being opened. */
@@ -100,7 +111,10 @@ class VoiceDesk(
     private var settling = false
     private var speech = 0
     /** What this conversation handed over to each session. */
-    private val ours = HashMap<String, MutableList<String>>().apply { resume?.let { put(it, handedOver.toMutableList()) } }
+    private val ours = HashMap<String, MutableList<String>>().apply {
+        carried.forEach { (id, words) -> put(id, words.toMutableList()) }
+        resume?.let { put(it, handedOver.toMutableList()) }
+    }
     /** What this conversation handed over to [sessionId], for the next one if it carries that session on. */
     val ownWords: List<String> get() = last?.let { ours[it]?.toList() }.orEmpty()
     /** Pieces that went over before their item was complete: what still comes for that item must not go over twice. */
@@ -143,7 +157,10 @@ class VoiceDesk(
     fun on(e: VoiceEvent) { work.trySend { take(e) } }
 
     /** Every settled session of the app passes here; only this conversation's own counts. */
-    fun settled(s: Session) { work.trySend { if (s.id in pending || s.id == offer?.session) look() } }
+    fun settled(s: Session) { work.trySend { if (s.id in pending || s.id in owed || s.id == offer?.session) look() } }
+
+    /** The voice is ready to speak: a result owed from the last conversation may already be done. */
+    fun ready() { work.trySend { voiceReady = true; look() } }
 
     fun close() { closed = true; work.close() }
 
@@ -196,7 +213,7 @@ class VoiceDesk(
     private fun isOurs(session: String, latest: String) = ours[session].orEmpty().let { w -> w.indices.any { i -> w.subList(i, w.size).joinToString(" ") == latest } }
 
     /** [call] waits for [session]'s result; an older call for the same session is merged into it. */
-    private fun register(session: String, call: String) { pending.remove(session)?.let { reply(it, MERGED) }; pending[session] = call; calls = pending.size }
+    private fun register(session: String, call: String) { owed -= session; pending.remove(session)?.let { reply(it, MERGED) }; pending[session] = call; calls = pending.size }
 
     private suspend fun handOver(call: String) {
         held = null; val follow = heldFollow
@@ -243,6 +260,19 @@ class VoiceDesk(
         }
         // A yes is going out: its outcome is said first.
         if (sending.isNotEmpty()) return
+        // Owed from the last conversation: said as it stands, no readback (the card on the phone still has its buttons).
+        for (id in owed.toList()) {
+            if (!voiceReady || id in running) break
+            val s = load(id) ?: run { owed -= id; null } ?: continue
+            if (s.status == SessionStatus.THINKING) continue
+            owed -= id
+            // The owner went on with it on the phone meanwhile: the answer is theirs there (Codex P2).
+            if (latestWords(id)?.let { !isOurs(id, it.trim()) } == true) { onStep("earlier result taken over on the phone"); continue }
+            this.last = id
+            onStep("earlier result to the voice")
+            voiceTalking = true
+            speaker.tell(EARLIER + spoken(s, (s.say as? Say.Approve)?.let { waitingForApproval(it.all) } == true))
+        }
         for ((id, call) in pending.entries.toList()) {
             if (id in running) continue
             // Deleted while its turn ran: the call still gets an answer instead of waiting for good (Codex re-check).
@@ -278,6 +308,7 @@ class VoiceDesk(
     }
 
     companion object {
+        const val EARLIER = "The result of a request from before the call was cut off just came in. Say it: "
         const val MERGED = "Taken together with the newer request; say nothing about it."
         const val NO_WORDS = "Nothing was understood. Ask them to say it again."
         const val FAILED = "That could not be handed over. Say so."

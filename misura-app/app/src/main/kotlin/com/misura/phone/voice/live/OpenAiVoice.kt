@@ -67,6 +67,14 @@ internal class OpenAiVoice(private val key: String, private val clock: () -> Lon
         ask = true
         speakIfFree()?.let { add(it) }
     }
+    override fun tell(text: String) = buildList {
+        add(buildJsonObject {
+            put("type", "conversation.item.create")
+            putJsonObject("item") { put("type", "message"); put("role", "system"); putJsonArray("content") { addJsonObject { put("type", "input_text"); put("text", text) } } }
+        }.toString())
+        ask = true
+        speakIfFree()?.let { add(it) }
+    }
     private fun speakIfFree(): String? = if (!ask || responding || talking || clock() < autoUntil) null else { ask = false; responding = true; """{"type":"response.create"}""" }
 
     override fun interrupted(itemId: String, playedMs: Long) = listOf(buildJsonObject {

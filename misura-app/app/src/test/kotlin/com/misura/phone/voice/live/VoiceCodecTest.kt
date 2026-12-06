@@ -26,11 +26,18 @@ class OpenAiVoiceTest {
         val s = json(c.setup()).obj("session")!!
         val (tool, answer) = s.arr("tools")!!.map { it.jsonObject }
         tool.str("name") shouldBe "do_work"; tool.obj("parameters")!!.obj("properties")!!.keys shouldBe setOf("follow_up")
+        // 4 Dec walk: "navigate me there" after finding a pub went out as a new request, lost the place and searched again.
+        tool.obj("parameters")!!.obj("properties")!!.obj("follow_up")!!.str("description")!! shouldContain "navigate me there"
         answer.str("name") shouldBe "answer_send"; answer.obj("parameters")!!.obj("properties")!!.keys shouldBe setOf("send")
         s.obj("audio")!!.obj("input")!!.obj("turn_detection")!!.str("type") shouldBe "semantic_vad"
         s.str("instructions")!! shouldContain "Never say or imply"
     }
     @Test fun audioFrame() { json(c.audio(byteArrayOf(1, 2))).str("audio") shouldBe "AQI=" }
+    @Test fun aResultNoCallWaitsForIsASystemItemThenSpeech() {
+        val out = c.tell("Closes at two.")
+        json(out.first()).obj("item")!!.let { it.str("role") shouldBe "system"; it.toString() shouldContain "Closes at two." }
+        out.last() shouldBe """{"type":"response.create"}"""
+    }
     @Test fun eventsAsSent() {
         c.parse("""{"type":"session.updated","session":{}}""") shouldBe listOf(VoiceEvent.Ready)
         c.parse("""{"type":"input_audio_buffer.speech_started"}""") shouldBe listOf(VoiceEvent.SpeechStarted, VoiceEvent.Interrupted)
@@ -94,6 +101,10 @@ class OpenAiVoiceTest {
 class GeminiVoiceTest {
     private var asked = 0
     private val c = GeminiVoice({ asked++; "fixture-token" }, "proj-1")
+    @Test fun aResultNoCallWaitsForIsACompleteTextTurn() {
+        val m = json(c.tell("Closes at two.").single()).obj("clientContent")!!
+        m.toString() shouldContain "Closes at two."; m["turnComplete"].toString() shouldBe "true"
+    }
     private fun json(s: String) = voiceJson.parseToJsonElement(s).jsonObject
 
     @Test fun tokenIsReadWhenTheSocketOpensAndOnlyInTheHeader() {

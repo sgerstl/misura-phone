@@ -38,7 +38,7 @@ internal const val DO_WORK = "do_work"
 internal const val DO_WORK_IS = "Does the work the owner asked for: looks things up, uses apps, acts. Takes the owner's own words. Each new request is its own job and runs beside the others: call it once per request, even while others still run."
 /** do_work's one argument: the owner's words go on with what Misura just said or asked (same thread); absent or false = a new request, its own thread. */
 internal const val FOLLOW_UP = "follow_up"
-internal const val FOLLOW_UP_IS = "true only when the owner's words answer or change what you just said or asked for them (a choice, a correction like \"make it 8:30\", \"the second one\"); a new request is false."
+internal const val FOLLOW_UP_IS = "true whenever the owner's words build on the last request or its result: they answer or correct it, or act on what it found or said (\"navigate me there\", \"how long to walk\", \"send it to her too\", \"make it 8:30\", \"the second one\"). false only for a request unrelated to it."
 internal const val ANSWER = "answer_send"
 internal const val ANSWER_IS = "The owner's answer to the message just read out to them: send true = yes, send it; false = no, don't."
 
@@ -50,6 +50,8 @@ internal interface VoiceCodec {
     fun setup(): String
     fun audio(pcm: ByteArray): String
     fun result(callId: String, text: String): List<String>
+    /** A result no call waits for (the call that asked was in an earlier conversation). */
+    fun tell(text: String): List<String>
     /** The owner heard only [playedMs] of what [itemId] was saying. */
     fun interrupted(itemId: String, playedMs: Long): List<String>
     /** A message no codec knows is no event; one that cannot be read is Failed("message"). */
