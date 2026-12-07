@@ -226,7 +226,7 @@ fun Thinking(modifier: Modifier = Modifier) = Box(modifier.fillMaxWidth().testTa
  * "n steps ›" opens the history. Both targets are at least 48 dp tall.
  */
 @Composable
-fun NavLine(back: String?, here: String, stepCount: Int, onBack: () -> Unit, onSteps: () -> Unit, modifier: Modifier = Modifier) {
+fun NavLine(back: String?, here: String, stepCount: Int, onBack: () -> Unit, onSteps: () -> Unit, modifier: Modifier = Modifier, title: Boolean = false) {
     Row(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
         if (back != null) Text("‹ $back", style = ST.nav, color = M.text, maxLines = 1,
             modifier = Modifier.heightIn(min = 48.dp).clickable(role = Role.Button, onClickLabel = "Back", onClick = onBack).padding(end = 12.u).wrapCenter())
@@ -238,7 +238,8 @@ fun NavLine(back: String?, here: String, stepCount: Int, onBack: () -> Unit, onS
         if (words != null || count != null) Row((if (back != null) Modifier.weight(1f) else Modifier).heightIn(min = 48.dp)
             .clickable(enabled = stepCount > 0, role = Role.Button, onClickLabel = "History", onClick = onSteps).padding(start = 12.u).wrapCenter(),
             horizontalArrangement = Arrangement.End) {
-            if (words != null) Text(words, style = ST.nav, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+            // [title]: a fixed screen name (Earlier, Notes), in small dot capitals in the Nothing look (§13).
+            if (words != null) Text(words, style = if (title && com.misura.phone.cards.Looks.nothing) ST.day else ST.nav, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
             if (count != null) {
                 // Large text on a narrow phone: "‹ Home" and "12 steps ›" can't share one line, so the count drops the word.
                 val full = if (words != null) " · $count" else count

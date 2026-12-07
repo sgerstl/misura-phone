@@ -10,6 +10,7 @@ import kotlinx.coroutines.launch
 class MisuraApp : Application() {
     override fun onCreate() {
         super.onCreate()
+        com.misura.phone.cards.Looks.load(this)
         runCatching { com.misura.phone.notify.ProbeLog.clean(this) }
         MisuraGraph.init(this)
         if (SleepMode.get(this) != Variant.OFF) WorkingService.ensure(this)

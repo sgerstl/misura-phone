@@ -120,6 +120,11 @@ fun SetupScreen(activity: ComponentActivity, settings: CredentialSettings, onDon
         Column(Modifier.fillMaxSize().systemBarsPadding().imePadding().verticalScroll(rememberScrollState())
             .padding(M.gutter), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("Misura settings", style = ST.said, modifier = Modifier.semantics { heading() })
+            val looks = remember { com.misura.phone.cards.Looks.available() }
+            if (looks.size > 1) Picker("Look", com.misura.phone.cards.Looks.current.label, looks.map { it.label }, !saving) { label ->
+                com.misura.phone.cards.Looks.save(activity, looks.first { it.label == label })
+                activity.recreate()
+            }
             Picker("Model provider", provider?.label ?: "Unsupported selection", ModelProvider.entries.map { it.label }, !saving) { label ->
                 providerChoice = ModelProvider.entries.first { it.label == label }
             }
