@@ -508,7 +508,7 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
                 { navEpoch.incrementAndGet(); keyboard?.hide(); focus.clearFocus(); focused = false; nav = Nav() }, notebook, notesQuery, now, referenceStatus,
                 { md -> com.misura.phone.screen.shareNotes(context, md) }, Modifier.weight(1f))
             else if (openId == null && earlier) Column(Modifier.weight(1f)) {
-                NavLine("Home", "Earlier", 0, onBack = { navEpoch.incrementAndGet(); earlier = false }, onSteps = {}, Modifier.padding(horizontal = M.gutter - M.m))
+                NavLine("Home", "Earlier", 0, onBack = { navEpoch.incrementAndGet(); earlier = false }, onSteps = {}, Modifier.padding(horizontal = M.gutter - M.m), title = true)
                 Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = M.gutter - M.m)) {
                     // Open ones first, each with its sign, then everything else newest first.
                     rows.sortedBy { it.kind == com.misura.core.agent.HomeKind.DONE }.forEach { r -> key(r.id) { TaskLine(r.line, sign = when (r.kind) {
@@ -972,7 +972,7 @@ private fun Home(rows: List<Row>, now: Long, modifier: Modifier, shortcuts: List
     }
     val time = DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(now))
     val locale = java.util.Locale.getDefault()
-    val date = java.text.SimpleDateFormat(android.text.format.DateFormat.getBestDateTimePattern(locale, "EEEEdMMMM"), locale).format(Date(now))
+    val date = java.text.SimpleDateFormat(android.text.format.DateFormat.getBestDateTimePattern(locale, if (com.misura.phone.cards.Looks.nothing) "EEEdMMM" else "EEEEdMMMM"), locale).format(Date(now))
     val open = rows.filter { it.visibleOnHome }
     // No caps per kind: the four-line budget in homeFit is the only cap, so a task always outranks a shortcut (Codex P1).
     val yoursAll = open.filter { it.kind == com.misura.core.agent.HomeKind.YOURS }
@@ -988,7 +988,7 @@ private fun Home(rows: List<Row>, now: Long, modifier: Modifier, shortcuts: List
     val cueHeight = maxOf(14.u, heightOf("Swipe down for apps", ST.date,
         width = (contentWidth - with(density) { 22.u.roundToPx() }).coerceAtLeast(1)))
     // A kept shortcut is a line too: the clock and date give way before the only line does.
-    val dateHeight = heightOf(date, ST.date)
+    val dateHeight = heightOf(date, ST.day)
     val clockHeight = 24.u + heightOf(time, ST.clock)
     class Layout(val showDate: Boolean, val showClock: Boolean, val header: androidx.compose.ui.unit.Dp, val fit: com.misura.core.shortcut.HomeFit)
     // The header and the visible lines are worked out together; [noteH] is the height of an inline failure that is charged to the fit.
@@ -1024,7 +1024,7 @@ private fun Home(rows: List<Row>, now: Long, modifier: Modifier, shortcuts: List
     val headlineFits = open.isEmpty() && shortcuts.isEmpty() && maxHeight - header - earlierReserve >= heightOf("What should we do?", ST.home) + 24.u + cueHeight
     Column(Modifier.fillMaxSize().padding(horizontal = M.gutter - M.m)) {
         if (showClock) Text(time, style = ST.clock, modifier = Modifier.padding(top = 24.u))
-        if (showDate) Text(date, style = ST.date)
+        if (showDate) Text(date, style = ST.day)
         Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = androidx.compose.ui.Alignment.Center) { hint() }
         if (headlineFits) Text("What should we do?", style = ST.home, modifier = Modifier.padding(bottom = 24.u))
         if (onEarlier == null) rows.forEach { r -> TaskLine(r.line, maxLines = 2) { onOpen(r.id) } }
@@ -1089,12 +1089,23 @@ internal fun TaskLine(text: String, says: String = text, sign: (@Composable () -
             if (sign != null) Box(Modifier.width(14.u), contentAlignment = androidx.compose.ui.Alignment.Center) { sign() }
             // A second, quieter line (a note's project and how it came in) sits under the text; the line is still one tap target.
             Column(Modifier.weight(1f)) {
-                Text(text, style = ST.step, maxLines = maxLines, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                Text(if (com.misura.phone.cards.Looks.nothing) lookLine(text) else androidx.compose.ui.text.AnnotatedString(text), style = ST.step, maxLines = maxLines, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                 if (detail != null) Text(detail, style = ST.date, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
             }
         }
     }
     if (onRemove != null) com.misura.phone.screen.SwipeTaskLine(action, onRemove, content = line) else line(Modifier)
+}
+
+/** Nothing look (§13): what you asked in text colour, the dot in the accent, the task's state in text-2 (lines are `homeLine`: asked · state). */
+internal fun lookLine(text: String): androidx.compose.ui.text.AnnotatedString {
+    val i = text.indexOf(" · ")
+    if (i < 0) return androidx.compose.ui.text.AnnotatedString(text)
+    return androidx.compose.ui.text.buildAnnotatedString {
+        append(text.substring(0, i))
+        pushStyle(androidx.compose.ui.text.SpanStyle(color = M.orange)); append(" · "); pop()
+        pushStyle(androidx.compose.ui.text.SpanStyle(color = M.text2)); append(text.substring(i + 3)); pop()
+    }
 }
 
 private fun texts(t: Turn) = (t.content["parts"] as? JsonArray).orEmpty().mapNotNull { ((it as? JsonObject)?.get("text") as? JsonPrimitive)?.content }

@@ -33,8 +33,12 @@ class HomeActivity : ComponentActivity() {
         navigation.follow(intent)
     }
 
+    // The look Home was drawn in; another one picked in settings redraws Home when it comes back (§13).
+    private var look = com.misura.phone.cards.Looks.current
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        look = com.misura.phone.cards.Looks.current
         // Restore unfinished lookups; completed navigation belongs to the saved screen state.
         val pendingTask = savedInstanceState?.getString("pending-task")
         if (pendingTask != null) navigation.follow(Intent().putExtra("task", pendingTask))
@@ -61,7 +65,9 @@ class HomeActivity : ComponentActivity() {
     // In front = resumed and focused: alerts stay quiet and the shade copies go (everything is on Home).
     private var resumed = false
     // Location simply there when a near-me request comes (owner 26 Nov): one background fix, held in memory, when Misura comes to the front.
-    override fun onResume() { super.onResume(); resumed = true; front(hasWindowFocus()); com.misura.phone.brain.PhoneLocation.warm(this, MisuraGraph.scope) }
+    override fun onResume() {
+        if (look != com.misura.phone.cards.Looks.current) { super.onResume(); recreate(); return }
+        super.onResume(); resumed = true; front(hasWindowFocus()); com.misura.phone.brain.PhoneLocation.warm(this, MisuraGraph.scope) }
     override fun onPause() { resumed = false; front(false); super.onPause() }
     override fun onWindowFocusChanged(hasFocus: Boolean) { super.onWindowFocusChanged(hasFocus); front(hasFocus) }
     private fun front(focused: Boolean) = com.misura.phone.notify.SessionAlerts.front(this, resumed && focused)

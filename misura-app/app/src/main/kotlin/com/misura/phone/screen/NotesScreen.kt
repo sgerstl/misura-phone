@@ -142,7 +142,7 @@ fun NotesPane(nav: Nav, onNav: (Nav) -> Unit, onHome: () -> Unit, notebook: Note
                 // A deleted note is gone from the list, and the effect above takes you back to it.
                 onDelete = { withContext(Dispatchers.IO) { notebook.delete(note.id) }.also { ok -> if (ok) notes = withContext(Dispatchers.IO) { notebook.all() } } })
         } else {
-            NavLine("Home", "Notes", 0, onBack = ::back, onSteps = {}, Modifier.padding(horizontal = M.gutter - M.m))
+            NavLine("Home", "Notes", 0, onBack = ::back, onSteps = {}, Modifier.padding(horizontal = M.gutter - M.m), title = true)
             if (loaded) NotesList(notes, query, status?.let { referencesLine(it, now) }, line,
                 onOpen = { onNav(nav.open(Screen.Note(it.id))) },
                 onRemove = { n ->

@@ -160,8 +160,12 @@ fun HomeAtmosphere(listening: Boolean, level: () -> Float, targetIn: () -> Float
         alpha = (if (motion) shown.value else target().coerceAtLeast(0f)).coerceIn(0f, 1f)
     }.drawWithCache {
         paint.textSize = 9.dp.toPx()
+        // Nothing look (§13): the same field drawn as a dot-matrix display. Square grid, each cell's strength picks a dot size
+        // instead of a character, no wobble, white with red only in the densest cells.
+        val dots = com.misura.phone.cards.Looks.nothing
         val cell = 8.dp.toPx()
-        val line = 10.dp.toPx()
+        val line = if (dots) cell else 10.dp.toPx()
+        val dot = Paint(Paint.ANTI_ALIAS_FLAG)
         val columns = ceil(size.width / cell).toInt()
         val rows = ceil(size.height / line).toInt()
         // Cache spatial phases, not frame state; only this drawing leaf observes time and voice amplitude.
@@ -232,8 +236,14 @@ fun HomeAtmosphere(listening: Boolean, level: () -> Float, targetIn: () -> Float
                     val alpha = min(.78f, density * .88f) * edgeA[i]
                     // Under 2% opacity a glyph is invisible on the dark screen: skip it, so quiet screens draw far fewer glyphs.
                     if (alpha * goal < .02f) continue
-                    stamp.setARGB((alpha * 255).toInt(), (219 + density * 30).toInt(), (86 + density * 35).toInt(), (36 + density * 12).toInt())
                     val k = (density * chars.size).toInt().coerceIn(1, chars.lastIndex)
+                    if (dots) {
+                        if (k == chars.lastIndex) dot.setARGB((alpha * 255).toInt(), 215, 25, 33)
+                        else dot.setARGB((alpha * .55f * 255).toInt(), 255, 255, 255)
+                        canvas.nativeCanvas.drawCircle(x + cell / 2f, y + cell / 2f, cell * (.10f + .034f * k), dot)
+                        continue
+                    }
+                    stamp.setARGB((alpha * 255).toInt(), (219 + density * 30).toInt(), (86 + density * 35).toInt(), (36 + density * 12).toInt())
                     val left = x + sin(t * .55f + phase) - slot / 2f
                     val glyphTop = y + cos(t * .47f + phase) + fm.ascent - 1f
                     src.set(k * slot, 0, (k + 1) * slot, glyphH)
