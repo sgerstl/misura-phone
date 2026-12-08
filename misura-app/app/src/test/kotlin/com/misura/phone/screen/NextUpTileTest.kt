@@ -97,12 +97,26 @@ class NextUpTileTest {
         assertEquals(M.text2, color("tile-label"))
     }
 
-    @Test fun progressHasANowMarker() {
-        use(Look.MISURA)
+    @Test fun progressHasANowMarkerMisura() = marker(Look.MISURA)
+    @Test fun progressHasANowMarkerNothing() = marker(Look.NOTHING)
+
+    private fun marker(look: Look) {
+        use(look)
         compose.setContent { NextUpTile(tile(progress = 0.5f, label = "On the way"), null, {}) }
-        compose.onAllNodesWithTag("seg-now").assertCountEquals(1)
-        compose.onAllNodesWithTag("seg-done").assertCountEquals(7)
-        compose.onAllNodesWithTag("seg-rest").assertCountEquals(6)
+        fun colors(tag: String) = compose.onAllNodesWithTag(tag).fetchSemanticsNodes().map { it.config[SegmentColor] }
+        assertEquals(List(7) { M.text }, colors("seg-done"))
+        assertEquals(listOf(M.orange), colors("seg-now"))
+        assertEquals(List(6) { M.barOff }, colors("seg-rest"))
+        assertEquals(if (look == Look.NOTHING) Color(0xFFD71921) else Color(0xFFF47B30), M.orange)
+        compose.onNodeWithTag("tile-detail").assertExists()
+    }
+
+    @Test fun misuraLabelIsHanken() {
+        use(Look.MISURA)
+        compose.setContent { NextUpTile(tile(), null, {}) }
+        val out = mutableListOf<TextLayoutResult>()
+        compose.onNodeWithTag("tile-label").fetchSemanticsNode().config[SemanticsActions.GetTextLayoutResult].action!!(out)
+        assertEquals(com.misura.phone.cards.Hanken, out.first().layoutInput.style.fontFamily)
     }
 
     @Test fun noStripWhenNotOnTheWay() {
