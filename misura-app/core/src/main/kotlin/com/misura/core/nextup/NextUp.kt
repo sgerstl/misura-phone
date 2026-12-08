@@ -39,7 +39,6 @@ private val CAR_PHRASES = listOf("car rental", "rental car", "mietwagen")
 private val TRAIN_NUMBER = Regex("\\b(ICE|IC|EC|EN|RE|RB|IR|RJ|NJ|TGV|FR|EST)\\s?\\d{1,5}\\b")
 private val TRAIN_BRAND = Regex("\\b(ICE|TGV|EST)\\s?\\d{1,5}\\b")
 private val FLIGHT_NUMBER = Regex("\\b([A-Z]{2}|[A-Z][0-9]|[0-9][A-Z])\\s?\\d{1,4}\\b")
-private val FLIGHT_WORD = Regex("\\b(flight|flug)\\b", RegexOption.IGNORE_CASE)
 private val URL = Regex("https?://[^\\s<>\"]+")
 private val ARROW = Regex("→|->")
 
@@ -59,11 +58,12 @@ private fun isPlace(e: CalEvent): Boolean {
     return !l.startsWith("http://", true) && !l.startsWith("https://", true) && l.any { it.isLetter() } && l.any { it.isDigit() }
 }
 
-/** The kind of thing this event is, or null when it is nothing the tile helps with. Trip phrasings (train phrasing or a 3-letter rail brand + number, flight, car), then call, place. A 2-letter code + number never makes a trip alone. */
+/** The kind of thing this event is, or null when it is nothing the tile helps with. Explicit phrasings (train, flight, car), then a 3-letter rail brand + number, then call, place. A 2-letter code + number never makes a trip alone. */
 fun classify(e: CalEvent): NextKind? = when {
-    e.title.startsWithAny(TRAIN_PHRASES) != null || trainBrand(e) -> NextKind.TRAIN
-    e.title.startsWithAny(FLIGHT_PHRASES) != null || FLIGHT_WORD.containsMatchIn(e.title) -> NextKind.FLIGHT
+    e.title.startsWithAny(TRAIN_PHRASES) != null -> NextKind.TRAIN
+    e.title.startsWithAny(FLIGHT_PHRASES) != null -> NextKind.FLIGHT
     e.title.startsWithAny(CAR_PHRASES) != null -> NextKind.CAR
+    trainBrand(e) -> NextKind.TRAIN
     callUrl(e) != null -> NextKind.CALL
     isPlace(e) -> NextKind.PLACE
     else -> null

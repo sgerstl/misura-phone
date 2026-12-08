@@ -40,7 +40,7 @@ class NextUpRulesTest {
         classify(ev("Train to Hamburg Hbf")) shouldBe TRAIN; classify(ev("Zug nach Hamburg Hbf")) shouldBe TRAIN
         classify(ev("ICE 1007")) shouldBe TRAIN; classify(ev("TGV 6611 Paris → Lyon")) shouldBe TRAIN
         classify(ev("Flight to Lisbon (LH 1172)")) shouldBe FLIGHT; classify(ev("Flug nach Lissabon")) shouldBe FLIGHT
-        classify(ev("Flight LH 1172 → Lisbon")) shouldBe FLIGHT
+        classify(ev("Flight LH 1172 → Lisbon")) shouldBe null
         classify(ev("Car rental pickup")) shouldBe CAR; classify(ev("Mietwagen Abholung")) shouldBe CAR
     }
 
@@ -63,7 +63,9 @@ class NextUpRulesTest {
         classify(ev("Train the new hires")) shouldBe null
         classify(ev("Meeting in Zug")) shouldBe null
         classify(ev("Train to Hamburg Hbf")) shouldBe TRAIN
-        classify(ev("Return flight")) shouldBe FLIGHT
+        classify(ev("Return flight")) shouldBe null
+        classify(ev("Flight planning meeting", description = "https://meet.google.com/abc-defg-hij")) shouldBe CALL
+        classify(ev("Car rental pickup", location = "Berlin Hbf (ICE 1007)")) shouldBe CAR
         classify(ev("Training day")) shouldBe null
         nextUp(listOf(flight(startsIn = 60.min, title = "Flight to Rome (FR 1234)")), now, none, zone)!!.title shouldBe "FR 1234 10:60 → Rome (FR 1234)".replace("10:60", "11:00")
     }
