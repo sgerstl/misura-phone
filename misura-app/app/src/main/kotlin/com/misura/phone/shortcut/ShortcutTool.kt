@@ -9,6 +9,7 @@ import com.misura.core.agent.schema
 import com.misura.core.agent.shownSteps
 import com.misura.core.routine.RoutineGate
 import com.misura.core.shortcut.LinkTemplate
+import com.misura.core.shortcut.callHost
 import com.misura.core.shortcut.SettingsPage
 import com.misura.core.shortcut.Shortcut
 import com.misura.core.shortcut.Target
@@ -145,6 +146,9 @@ class ShortcutTool(
             is Target.Link -> when (t.template) {
                 LinkTemplate.MAPS_ROUTE -> Snapshot(identity(t.pkg!!), "Route to ${t.param}")
                 LinkTemplate.SPOTIFY_PAGE -> Snapshot(identity(t.pkg!!), t.param.substringBefore(':').replaceFirstChar { it.uppercase() })
+                LinkTemplate.DB_JOURNEYS -> Snapshot(identity(t.pkg!!), "Journeys")
+                LinkTemplate.MAPS_NAV -> Snapshot(identity(t.pkg!!), "Navigate to ${t.param}")
+                LinkTemplate.CALL_JOIN -> Snapshot(callHost(t.param) ?: return@runCatching null, "Join call")
             }
         }
     }.getOrNull()

@@ -76,11 +76,10 @@ class ShortcutLauncher(
         if (t.page == SettingsPage.APP_DETAILS) it.data = Uri.fromParts("package", t.subjectPackage, null)
     }.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 
-    /** Package-scoped VIEW of the template's URI; null when the param fails the template. Never unscoped. */
+    /** VIEW of the template's URI, scoped to the template's package; CALL_JOIN has none (the user's own call app handles the allowlisted https link). Null when the param fails the template. */
     internal fun linkIntent(t: Target.Link): Intent? {
         val uri = t.template.uri(t.param) ?: return null
-        val pkg = t.pkg ?: return null
-        return Intent(Intent.ACTION_VIEW, Uri.parse(uri)).setPackage(pkg).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        return Intent(Intent.ACTION_VIEW, Uri.parse(uri)).apply { t.pkg?.let { setPackage(it) } }.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     }
 
     private fun handlerPackage(i: Intent): String? = ctx.packageManager.resolveActivity(i, 0)?.activityInfo?.packageName

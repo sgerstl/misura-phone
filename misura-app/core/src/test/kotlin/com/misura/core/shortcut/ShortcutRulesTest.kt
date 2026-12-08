@@ -214,4 +214,21 @@ class ShortcutRulesTest {
             "",
         ).forEach { parseSpotifyLink(it) shouldBe null }
     }
+
+    @Test fun nextUpTemplates() {
+        LinkTemplate.DB_JOURNEYS.uri("") shouldBe "dbnav://dbnavigator.bahn.de/reisen/details"
+        LinkTemplate.DB_JOURNEYS.uri("x") shouldBe null
+        LinkTemplate.MAPS_NAV.uri("Hauptstraße 5, 10115 Berlin") shouldBe
+            "https://www.google.com/maps/dir/?api=1&destination=Hauptstra%C3%9Fe+5%2C+10115+Berlin"
+        LinkTemplate.MAPS_NAV.uri("") shouldBe null
+        LinkTemplate.MAPS_NAV.uri("a".repeat(201)) shouldBe null
+        LinkTemplate.CALL_JOIN.uri("https://meet.google.com/abc-defg-hij") shouldBe "https://meet.google.com/abc-defg-hij"
+        LinkTemplate.CALL_JOIN.uri("https://us02web.zoom.us/j/123") shouldBe "https://us02web.zoom.us/j/123"
+        LinkTemplate.CALL_JOIN.uri("http://meet.google.com/x") shouldBe null
+        LinkTemplate.CALL_JOIN.uri("https://evil.example/meet.google.com") shouldBe null
+        Target.Link(LinkTemplate.DB_JOURNEYS, "").pkg shouldBe "de.hafas.android.db"
+        Target.Link(LinkTemplate.MAPS_NAV, "x").pkg shouldBe "com.google.android.apps.maps"
+        Target.Link(LinkTemplate.CALL_JOIN, "https://meet.google.com/x").pkg shouldBe null
+        callHost("https://teams.microsoft.com/l/meetup-join/x") shouldBe "Teams"
+    }
 }
