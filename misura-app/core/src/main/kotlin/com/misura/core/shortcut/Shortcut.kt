@@ -6,6 +6,8 @@ import com.misura.core.agent.StepState
 import com.misura.core.agent.WEB
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import java.net.URI
+import java.net.URLEncoder
 import java.security.MessageDigest
 
 /** Settings pages a shortcut can open; the app module maps each to its Settings action. [APP_DETAILS] needs a subject package. */
@@ -14,15 +16,33 @@ enum class SettingsPage { WIFI, BLUETOOTH, BATTERY_SAVER, DISPLAY, SOUND, LOCATI
 
 /** Reviewed link templates only: the URI is built from a fixed template and a code-validated param, never model-authored. */
 @Serializable
-enum class LinkTemplate { MAPS_ROUTE, SPOTIFY_PAGE }
+enum class LinkTemplate { MAPS_ROUTE, SPOTIFY_PAGE, DB_JOURNEYS, MAPS_NAV, CALL_JOIN }
 
 private val SPOTIFY_PARAM = Regex("(playlist|album|artist):[A-Za-z0-9]{22}")
 private val SPOTIFY_LINK = Regex("https://open\\.spotify\\.com/(playlist|album|artist)/([A-Za-z0-9]{22})(\\?[^#\\s]*)?")
 
-/** The URI for [param], or null when the param fails this template's validation. MAPS_ROUTE: exactly `Home` or `Work`; SPOTIFY_PAGE: `<playlist|album|artist>:<22 base62>`, case kept. */
+private val CALL_HOSTS = mapOf(
+    "meet.google.com" to "Meet", "zoom.us" to "Zoom", "teams.microsoft.com" to "Teams",
+    "teams.live.com" to "Teams", "webex.com" to "Webex", "whereby.com" to "Whereby",
+)
+private const val MAX_NAV = 200
+
+/** The provider name for an https call URL whose host equals or is a subdomain of an allowlisted provider, else null. */
+fun callHost(url: String): String? {
+    val u = runCatching { URI(url) }.getOrNull() ?: return null
+    if (u.scheme != "https") return null
+    val host = u.host?.lowercase() ?: return null
+    return CALL_HOSTS.entries.firstOrNull { host == it.key || host.endsWith("." + it.key) }?.value
+}
+
+/** The URI for [param], or null when the param fails this template's validation. MAPS_ROUTE: exactly `Home` or `Work`; SPOTIFY_PAGE: `<playlist|album|artist>:<22 base62>`, case kept; DB_JOURNEYS: empty param; MAPS_NAV: non-blank location text up to 200 chars; CALL_JOIN: an https URL on an allowlisted call provider. */
 fun LinkTemplate.uri(param: String): String? = when (this) {
     LinkTemplate.MAPS_ROUTE -> if (param == "Home" || param == "Work") "https://www.google.com/maps/dir/?api=1&destination=$param" else null
     LinkTemplate.SPOTIFY_PAGE -> if (SPOTIFY_PARAM.matches(param)) "spotify:$param" else null
+    LinkTemplate.DB_JOURNEYS -> if (param.isEmpty()) "dbnav://dbnavigator.bahn.de/reisen/details" else null
+    LinkTemplate.MAPS_NAV -> if (param.isNotBlank() && param.length <= MAX_NAV)
+        "https://www.google.com/maps/dir/?api=1&destination=" + URLEncoder.encode(param, Charsets.UTF_8) else null
+    LinkTemplate.CALL_JOIN -> if (callHost(param) != null) param else null
 }
 
 /** A link the user gave, accepted only as `https://open.spotify.com/(playlist|album|artist)/<22 base62>` (optional `?query` ignored; no userinfo, port, fragment or extra path). */
@@ -48,7 +68,12 @@ val Target.pkg: String? get() = when (this) {
     is Target.App -> pkg
     is Target.AppShortcut -> pkg
     is Target.Settings -> null
-    is Target.Link -> when (template) { LinkTemplate.MAPS_ROUTE -> "com.google.android.apps.maps"; LinkTemplate.SPOTIFY_PAGE -> "com.spotify.music" }
+    is Target.Link -> when (template) {
+        LinkTemplate.MAPS_ROUTE, LinkTemplate.MAPS_NAV -> "com.google.android.apps.maps"
+        LinkTemplate.SPOTIFY_PAGE -> "com.spotify.music"
+        LinkTemplate.DB_JOURNEYS -> "de.hafas.android.db"
+        LinkTemplate.CALL_JOIN -> null // opens in whatever app handles the link
+    }
 }
 
 private fun esc(s: String?) = s.orEmpty().replace("\\", "\\\\").replace("|", "\\|")
