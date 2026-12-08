@@ -280,7 +280,7 @@ Misura draws in one of two looks. Layout, motion, states and every rule above st
 
 ### Next-up tile (8 Dec 2026)
 
-One temporary tile on Home under the clock and date, full card width, filled from the calendar (rules and windows: SYSTEM decisions log 8 Dec). Anatomy: top row = label (left) and the target app's one-colour mark (right); title; bottom row = detail (left) and one verb button (right): Open trip, Join, Navigate, Open event. While a trip is under way, a 14-segment strip (8 u high, 3 u gaps, 2 u corners) sits in the button row: done = `text`, now = `orange` (red in Nothing), remaining = `bar-off`. One line each for label, title and detail; the tile never wraps and every state has the same height at 130 % text.
+One temporary tile on Home under the clock and date, full card width, filled from the calendar (rules and windows: SYSTEM decisions log 8 Dec). Anatomy: top row = label (left) and the target app's one-colour mark (right); title; bottom row = detail (left) and one verb button (right): Open trip, Join, Navigate, Open event. While a trip is under way, a 14-segment strip (8 u high, 3 u gaps, 2 u corners) sits in the button row: done = `text`, now = `orange` (red in Nothing), remaining = `bar-off`. One line each for label, title and detail; the tile never wraps and within each state, short and long copy keep one height at 130 % text (the on-the-way tile has the extra strip row).
 
 | | Misura | Nothing |
 |---|---|---|
