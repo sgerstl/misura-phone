@@ -25,8 +25,9 @@ Status: rewritten 11 Nov 2026 for the "screen talks, cards ask" model. Sits unde
 | `text-2` | #adaaa8 | Labels, steps in progress, line icons |
 | `paper` | #efeeec | Option tiles, light controls |
 | `ink` | #110f0e | Text on paper and on orange |
-| `orange` | #f47b30 | Commit fill, forward outline + label, active pin, selected edge, Misura's dot, failed ✕ |
+| `orange` | #f47b30 | Commit fill, forward outline + label, active pin, selected edge, Misura's dot, failed ✕, the current position on a progress strip (the next-up tile's "now" segment) |
 | `outline` | #82807e | Grey outline button edge |
+| `tile-label` | #adaaa8 (Misura) / #d71921 (Nothing) | The next-up tile's label: text-2 in Misura's look, the accent red in Nothing's (a widget header, §13) |
 | `you` | #4285f4 | Your location on maps, nothing else |
 | `star` | #fbbc04 | Rating star, nothing else |
 
@@ -275,4 +276,22 @@ Misura draws in one of two looks. Layout, motion, states and every rule above st
   - **Cards:** rounder (card corner at least 20 u, like Nothing's widgets; inner tiles stay concentric). Buttons are pills: commit = white with black text (Nothing's "on"), forward = white outline, secondary = grey pill (#2a2a2a); red is no longer a button colour, it stays for the selected pin, the reason dot, "needs you" and failures. Card titles in Geist semibold (17 at K): the serif breaks on names written in capitals, which places often are, and Nothing OS sets it only in mixed case and big numbers. Place facts stay one quiet line as in Misura's look (7 Dec: grey chips were tried and dropped, too crowded). A little more air between name, facts and reason (5 u). PICK and the photo credit are small black pills; the dot font's extra room above its capitals is trimmed so PICK sits centred. Same limits as Misura's cards: one-line title, one-line facts, three-line reason, every carousel card one height (checked at 130 % text).
   - **Texture:** the same Home atmosphere field and states (rest, listening, working, quiet, fades), drawn as a dot-matrix display: square 8 dp grid, each cell's strength picks a dot size instead of a character, no wobble, white at 55 % of the cell's alpha, red only in the densest cells.
   - Reference: NOS 5 lock screen, Quick Settings and Home (private design folder); the owner accepted the HTML mockup on 7 Dec.
+  - **Accent jobs added 8 Dec:** the current position on a progress strip (both looks: orange in Misura's, red in Nothing's); a widget's header label (Nothing look only: red, as Nothing's own widgets; in Misura's look the same label is text-2, token `tile-label`).
 
+### Next-up tile (8 Dec 2026)
+
+One temporary tile on Home under the clock and date, full card width, filled from the calendar (rules and windows: SYSTEM decisions log 8 Dec). Anatomy: top row = label (left) and the target app's one-colour mark (right); title; bottom row = detail (left) and one verb button (right): Open trip, Join, Navigate, Open event. While a trip is under way, a 14-segment strip (8 u high, 3 u gaps, 2 u corners) sits in the button row: done = `text`, now = `orange` (red in Nothing), remaining = `bar-off`. One line each for label, title and detail; the tile never wraps and every state has the same height at 130 % text.
+
+| | Misura | Nothing |
+|---|---|---|
+| Surface, corner | `surface`, card radius | #1c1c1c, at least 20 u |
+| Label | Hanken 11.5, text-2 | NDot55Caps, red, capitals |
+| Title | Jost 17/700 | Geist 600 17 |
+| Detail | Hanken 14/400, text-2 | Geist 400, text-2 |
+| Button | forward: orange outline | forward: white outline pill |
+
+The tile is not tappable as a whole (only its button opens), swipes away like a task line (Hide), and yields first when Home is short of space.
+
+### Two looks: how UI changes are made (rule, 8 Dec)
+
+Every UI change covers both looks. New UI is built once through the tokens (`M`, `T`, `ST` in `cards/CardViews.kt`; the look in `cards/Look.kt`), never with a literal colour or font. A look-specific difference is either a token or an in-component branch on `Looks.nothing`, and every branch is listed in this section (current branches: Nothing's capitals and dot font on small labels, including the tile label; the Nothing split of task lines at the first " · "; the Nothing texture drawn as dots; Nothing's pill buttons and rounder cards). Every mockup shows both looks, and every component test renders both.
