@@ -47,7 +47,7 @@ class NextUpRulesTest {
     @Test fun explicitPhrasingBeatsAmbiguousNumber() {
         classify(ev("Flight to Rome (FR 1234)")) shouldBe FLIGHT
         classify(ev("FR 9512 Roma → Milano")) shouldBe null
-        classify(ev("Zug FR 9512 Roma → Milano")) shouldBe TRAIN
+        classify(ev("Zug FR 9512 Roma → Milano")) shouldBe null
     }
 
     @Test fun ambiguousCodesAndArrowsStayQuiet() {
@@ -59,7 +59,10 @@ class NextUpRulesTest {
     }
 
     @Test fun tripWordsAnywhere() {
-        classify(ev("My train home")) shouldBe TRAIN
+        classify(ev("My train home")) shouldBe null
+        classify(ev("Train the new hires")) shouldBe null
+        classify(ev("Meeting in Zug")) shouldBe null
+        classify(ev("Train to Hamburg Hbf")) shouldBe TRAIN
         classify(ev("Return flight")) shouldBe FLIGHT
         classify(ev("Training day")) shouldBe null
         nextUp(listOf(flight(startsIn = 60.min, title = "Flight to Rome (FR 1234)")), now, none, zone)!!.title shouldBe "FR 1234 10:60 → Rome (FR 1234)".replace("10:60", "11:00")
