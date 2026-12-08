@@ -140,13 +140,13 @@ class NextUpRulesTest {
 
     @Test fun copy() {
         val t = nextUp(listOf(train(startsIn = 30.min)), now, db, zone)!!
-        t.title shouldBe "10:30 → Hamburg Hbf"; t.detail shouldBe "Berlin Hbf · in 30 min"; t.action shouldBe "Open trip"
+        t.title shouldBe "10:30 → Hamburg Hbf"; t.detail shouldBe "in 30 min · Berlin Hbf"; t.action shouldBe "Open trip"
         nextUp(listOf(train(startsIn = 30.min, title = "ICE 1007 Berlin → Hamburg Hbf")), now, none, zone)!!.let {
             it.title shouldBe "ICE 1007 10:30 → Hamburg Hbf"; it.action shouldBe "Open event"
         }
         val c = nextUp(listOf(call(startsIn = 5.min, title = "Weekly sync")), now, none, zone)!!
-        c.label shouldBe "Next · 10:05"; c.title shouldBe "Weekly sync"; c.detail shouldBe "Meet · in 5 min"
-        nextUp(listOf(call(startedAgo = 2.min)), now, none, zone)!!.detail shouldBe "Meet · now"
+        c.label shouldBe "Next · 10:05"; c.title shouldBe "Weekly sync"; c.detail shouldBe "in 5 min · Meet"
+        nextUp(listOf(call(startedAgo = 2.min)), now, none, zone)!!.detail shouldBe "now · Meet"
         nextUp(listOf(place(startsIn = 30.min)), now, none, zone)!!.detail shouldBe "Hauptstraße 5, 10115 Berlin"
         nextUp(listOf(mk("Car rental pickup", "", "", 30.min, null, 60.min, 3)), now, none, zone)!!.action shouldBe "Open event"
     }

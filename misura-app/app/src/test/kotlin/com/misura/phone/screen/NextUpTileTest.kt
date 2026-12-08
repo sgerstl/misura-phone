@@ -56,7 +56,7 @@ class NextUpTileTest {
 
     private fun use(look: Look) { Looks.fontDir = fonts; Looks.use(look) }
 
-    private fun tile(title: String = "ICE 1234 09:14 → Berlin", detail: String = "Platform 7 · in 40 min", progress: Float? = null,
+    private fun tile(title: String = "ICE 1234 09:14 → Berlin", detail: String = "in 40 min · Platform 7", progress: Float? = null,
         label: String = "Next · train", onTheWay: Boolean = progress != null) =
         NextUp(1, 0, NextKind.TRAIN, onTheWay, label, title, detail, progress, "Open trip", NextOpen.Event(1), null)
 
@@ -79,7 +79,7 @@ class NextUpTileTest {
             val label = if (look == Look.NOTHING) "NEXT · TRAIN" else "Next · train"
             compose.onNodeWithText(label).assertExists()
             compose.onNodeWithText("ICE 1234 09:14 → Berlin").assertExists()
-            compose.onNodeWithText("Platform 7 · in 40 min").assertExists()
+            compose.onNodeWithText("in 40 min · Platform 7").assertExists()
             compose.onNodeWithText("Open trip").assertExists()
         }
     }
@@ -136,7 +136,7 @@ class NextUpTileTest {
                 CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale = 1.3f)) {
                     Column {
                         NextUpTile(tile("ICE 9 08:00 → Ulm", "in 5 min"), null, {}, Modifier.width(300.dp).testTag("short"))
-                        NextUpTile(tile("ICE 1234 09:14 → " + "Frankfurt am Main Hauptbahnhof ".repeat(4), "Very long platform description ".repeat(6) + "· in 40 min"),
+                        NextUpTile(tile("ICE 1234 09:14 → " + "Frankfurt am Main Hauptbahnhof ".repeat(4), "in 40 min · " + "Very long platform description ".repeat(6)),
                             null, {}, Modifier.width(300.dp).testTag("long"))
                     }
                 }

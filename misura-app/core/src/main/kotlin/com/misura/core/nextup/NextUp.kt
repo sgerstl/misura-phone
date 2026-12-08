@@ -127,8 +127,9 @@ private fun build(e: CalEvent, kind: NextKind, now: Long, installed: Set<String>
     val detail = when {
         onTheWay -> "arrives ${fmt(e.end, zone)} · ${timeLeft(e.end - now)}"
         kind == NextKind.TRAIN || kind == NextKind.FLIGHT ->
-            if (location.isEmpty()) inMin(e.begin, now) else "$location · ${inMin(e.begin, now)}"
-        kind == NextKind.CALL -> "${callHost(callUrl(e)!!)} · ${inMin(e.begin, now)}"
+            // Time first: the button narrows the line, so the location gets cut, never "in N min" (phone check 8 Dec).
+            if (location.isEmpty()) inMin(e.begin, now) else "${inMin(e.begin, now)} · $location"
+        kind == NextKind.CALL -> "${inMin(e.begin, now)} · ${callHost(callUrl(e)!!)}"
         else -> location
     }
     val progress = if (onTheWay) ((now - e.begin).toDouble() / (e.end - e.begin)).toFloat() else null
