@@ -44,6 +44,17 @@ class NextUpRulesTest {
         classify(ev("Car rental pickup")) shouldBe CAR; classify(ev("Mietwagen Abholung")) shouldBe CAR
     }
 
+    @Test fun explicitPhrasingBeatsAmbiguousNumber() {
+        classify(ev("Flight to Rome (FR 1234)")) shouldBe FLIGHT
+        classify(ev("FR 9512 Roma → Milano")) shouldBe TRAIN
+    }
+
+    @Test fun carWithLocationNavigates() {
+        val c = nextUp(listOf(mk("Car rental pickup", "Hauptstraße 5, 10115 Berlin", "", 30.min, null, 60.min, 4)), now, none, zone)!!
+        c.action shouldBe "Navigate"
+        c.open shouldBe NextOpen.Link(Target.Link(LinkTemplate.MAPS_NAV, "Hauptstraße 5, 10115 Berlin"))
+    }
+
     @Test fun nonTripsStayQuiet() {
         classify(ev("Q4 2026 review")) shouldBe null; classify(ev("2026 → 2027 planning")) shouldBe null
         classify(ev("School pickup")) shouldBe null; classify(ev("Re: 2 things")) shouldBe null

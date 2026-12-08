@@ -57,11 +57,13 @@ private fun isPlace(e: CalEvent): Boolean {
     return !l.startsWith("http://", true) && !l.startsWith("https://", true) && l.any { it.isLetter() } && l.any { it.isDigit() }
 }
 
-/** The kind of thing this event is, or null when it is nothing the tile helps with. Checked in order: train, flight, car, call, place. */
+/** The kind of thing this event is, or null when it is nothing the tile helps with. Explicit phrasings first (train, flight, car), then train number, flight number, call, place. */
 fun classify(e: CalEvent): NextKind? = when {
-    e.title.startsWithAny(TRAIN_PHRASES) != null || trainNumber(e) != null -> NextKind.TRAIN
-    e.title.startsWithAny(FLIGHT_PHRASES) != null || flightNumber(e) != null -> NextKind.FLIGHT
+    e.title.startsWithAny(TRAIN_PHRASES) != null -> NextKind.TRAIN
+    e.title.startsWithAny(FLIGHT_PHRASES) != null -> NextKind.FLIGHT
     e.title.startsWithAny(CAR_PHRASES) != null -> NextKind.CAR
+    trainNumber(e) != null -> NextKind.TRAIN
+    flightNumber(e) != null -> NextKind.FLIGHT
     callUrl(e) != null -> NextKind.CALL
     isPlace(e) -> NextKind.PLACE
     else -> null
