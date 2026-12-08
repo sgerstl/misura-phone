@@ -56,7 +56,11 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -98,6 +102,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import com.misura.core.agent.Agent
+import com.misura.core.shortcut.pkg
 import com.misura.core.agent.Nav
 import com.misura.core.agent.ItemFact
 import com.misura.core.agent.Looking
@@ -208,7 +213,10 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
     navEpoch: java.util.concurrent.atomic.AtomicInteger? = null,
     /** Emits whenever the stored sessions, turns or tasks change (Room's invalidation flow; its first emission is the initial load).
      *  Home reads the store on these, not on a timer. Null = no such signal (fakes in tests, previews): Home reads every 250 ms as before. */
-    changes: kotlinx.coroutines.flow.Flow<*>? = null, openApp: (String) -> Unit = {}) {
+    changes: kotlinx.coroutines.flow.Flow<*>? = null,
+    /** The next-up tile's calendar reader, the packages its rules care about that are installed, the calendar's event view, and the swiped-off events; null = the real ones. */
+    nextUpCalendar: com.misura.phone.nextup.NextUpCalendar? = null, installedApps: (() -> Set<String>)? = null, openEvent: ((Long) -> Unit)? = null,
+    nextUpHidden: com.misura.phone.nextup.NextUpHidden? = null, openApp: (String) -> Unit = {}) {
     // Every shortcut mutation goes through the keeper; a Home built with only a store (tests, previews) gets one with no pin work.
     val keeper = shortcutKeeper ?: remember(shortcutStore) { shortcutStore?.let { com.misura.phone.shortcut.ShortcutKeeper(it, pins = null) } }
     var openId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -324,6 +332,27 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
     // in flight, at least READ_GAP_MS between reads, and a change that lands during a read is read right after (never dropped).
     // The clock ticks once a second without reading; anything that depends on the time is worked out from the last read.
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    // The next-up tile (8 Dec): read from the calendar while Home is resumed, on the minute and whenever the calendar changes; nothing is read in the background.
+    val appContext = androidx.compose.ui.platform.LocalContext.current
+    val calendar = nextUpCalendar ?: remember { com.misura.phone.nextup.NextUpCalendar(appContext) }
+    val hiddenStore = nextUpHidden ?: remember { com.misura.phone.nextup.NextUpHidden(appContext) }
+    val installedNow = installedApps ?: remember { { setOf(NEXT_UP_DB).filter { com.misura.phone.shortcut.ShortcutLauncher(appContext).installed(it) }.toSet() } }
+    val lifeState by lifecycle.currentStateFlow.collectAsState()
+    val resumed = lifeState.isAtLeast(Lifecycle.State.RESUMED)
+    var calendarTick by remember { mutableIntStateOf(0) }
+    var hiddenTick by remember { mutableIntStateOf(0) }
+    DisposableEffect(resumed, calendar) {
+        val stop = if (resumed) calendar.observe { calendarTick++ } else ({})
+        onDispose(stop)
+    }
+    val nextUp by produceState<com.misura.core.nextup.NextUp?>(null, now / 60_000, calendarTick, hiddenTick, resumed, calendar) {
+        if (!resumed) return@produceState
+        value = withContext(Dispatchers.IO) {
+            val hiddenKeys = hiddenStore.all()
+            val events = calendar.events(now).filterNot { com.misura.phone.nextup.NextUpHidden.key(it.id, it.begin) in hiddenKeys }
+            com.misura.core.nextup.nextUp(events, now, installedNow(), java.time.ZoneId.systemDefault())
+        }
+    }
     LaunchedEffect(openId, lifecycle) {
         openId?.let { id -> launch { runCatching { agent.restoreDraft(id).await() } } }
         var lastPlaces: List<String>? = null
@@ -437,6 +466,26 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
         val new = agent.start(t, com.misura.core.agent.TurnOrigin.SHORTCUT)
         if (navEpoch.get() == epoch && openId == null && !earlier && !notesOpen()) { openId = new; nav = Nav(); targetId = null; targetSession = null; cleared = false }
     }
+    // The tile's button only opens: the link, else the app that can show it, else the calendar's own view of the event.
+    fun openNextUp(n: com.misura.core.nextup.NextUp) {
+        if (startingShortcut || android.os.SystemClock.uptimeMillis() < directUntil || sheet.moving || sheet.engaged || sheet.searching || openId != null) return
+        startingShortcut = true
+        scope.launch {
+            try {
+                when (val o = n.open) {
+                    is com.misura.core.nextup.NextOpen.Event -> (openEvent ?: { id -> runCatching {
+                        appContext.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.content.ContentUris.withAppendedId(android.provider.CalendarContract.Events.CONTENT_URI, id))
+                            .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) } })(o.id)
+                    is com.misura.core.nextup.NextOpen.Link -> {
+                        suspend fun tryOpen(t: com.misura.core.shortcut.Target) =
+                            try { withContext(Dispatchers.IO) { openTarget(t) } } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { false }
+                        val opened = tryOpen(o.target) || (n.fallbackPkg?.let { tryOpen(com.misura.core.shortcut.Target.App(it)) } ?: false)
+                        if (opened) directUntil = android.os.SystemClock.uptimeMillis() + android.view.ViewConfiguration.getDoubleTapTimeout()
+                    }
+                }
+            } finally { startingShortcut = false }
+        }
+    }
     fun startShortcut(sc: com.misura.core.shortcut.Shortcut) {
         if (startingShortcut || android.os.SystemClock.uptimeMillis() < directUntil || sheet.moving || sheet.engaged || sheet.searching || openId != null) return
         startingShortcut = true; lineNote = null
@@ -522,7 +571,9 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
                     alpha = (1f - p / .45f).coerceIn(0f, 1f)
                     translationY = p * 130.dp.toPx()
                 }) {
-                    if (!requestKeyboard) Home(rows, now, Modifier.fillMaxSize(), shortcuts, onShortcut = { startShortcut(it) }, onRemoveShortcut = { sc ->
+                    if (!requestKeyboard) Home(rows, now, Modifier.fillMaxSize(), shortcuts, nextUp = nextUp, onNextUp = { nextUp?.let { openNextUp(it) } },
+                        onHideNextUp = { nextUp?.let { n -> withContext(Dispatchers.IO) { hiddenStore.hide(n.eventId, n.begin) }; hiddenTick++ } },
+                        onShortcut = { startShortcut(it) }, onRemoveShortcut = { sc ->
                         // A failed write throws: the line springs back (SwipeTaskLine) and the shortcut stays kept.
                         withContext(Dispatchers.IO) { keeper?.remove(sc.id) }
                         shortcuts = shortcuts.filter { it.id != sc.id }
@@ -960,6 +1011,7 @@ const val EARLIER = "Earlier ›"
 private fun Home(rows: List<Row>, now: Long, modifier: Modifier, shortcuts: List<com.misura.core.shortcut.Shortcut> = emptyList(),
     onShortcut: (com.misura.core.shortcut.Shortcut) -> Unit = {}, onRemoveShortcut: suspend (com.misura.core.shortcut.Shortcut) -> Unit = {},
     note: Pair<String, String>? = null, menuFor: String? = null, onMenu: (String?) -> Unit = {}, onNote: (Pair<String, String>?) -> Unit = {}, onEarlier: (() -> Unit)? = null, onNotes: (() -> Unit)? = null, onDismiss: suspend (List<String>) -> Unit = {},
+    nextUp: com.misura.core.nextup.NextUp? = null, onNextUp: () -> Unit = {}, onHideNextUp: suspend () -> Unit = {},
     hint: @Composable () -> Unit = {}, onOpen: (String) -> Unit) = androidx.compose.foundation.layout.BoxWithConstraints(modifier.fillMaxWidth()) {
     val density = LocalDensity.current
     val removeScope = androidx.compose.runtime.rememberCoroutineScope()
@@ -1022,9 +1074,30 @@ private fun Home(rows: List<Row>, now: Long, modifier: Modifier, shortcuts: List
         else shortcuts.filter { it !== noted }.take(fit.shortcuts)
     val hidden = allOpen - yours.size - failed.size - if (showRunning) running.size else 0
     val headlineFits = open.isEmpty() && shortcuts.isEmpty() && maxHeight - header - earlierReserve >= heightOf("What should we do?", ST.home) + 24.u + cueHeight
+    // The next-up tile gives way first: it shows only when what is left under the date still holds it plus 16 u, and it never moves the clock,
+    // the date or a line (none of the fit above reads it).
+    val tileShown = nextUp != null && onEarlier != null && run {
+        val n = nextUp
+        val button = maxOf(48.dp, heightOf(n.action, ST.step, 1) + 26.u)
+        val label = maxOf(16.u, heightOf(n.label, com.misura.phone.cards.T.src, 1))
+        val title = heightOf(n.title, com.misura.phone.cards.T.who, 1)
+        val detail = heightOf(n.detail, com.misura.phone.cards.T.msg, 1)
+        val body = if (n.progress != null) detail + 6.u + button + 12.u else 6.u + maxOf(detail, button) + 8.u
+        val tile = 12.u + 24.u + label + title + body
+        val lines = rowHeight * (yours.size + failed.size + (if (showRunning) 1 else 0) + shownShortcuts.size) + (if (noteShown) heightOf(note!!.second, ST.step) else 0.dp)
+        val tail = earlierReserve + lines + (if (open.isEmpty() && shortcuts.isEmpty()) cueHeight else 0.dp) +
+            (if (headlineFits) heightOf("What should we do?", ST.home) + 24.u else 0.dp)
+        maxHeight - header - tail - tile >= 16.u
+    }
     Column(Modifier.fillMaxSize().padding(horizontal = M.gutter - M.m)) {
         if (showClock) Text(time, style = ST.clock, modifier = Modifier.padding(top = 24.u))
         if (showDate) Text(date, style = ST.day)
+        if (tileShown && nextUp != null) Box(Modifier.padding(top = 12.u)) {
+            val markPkg = (nextUp.open as? com.misura.core.nextup.NextOpen.Link)?.target?.pkg ?: nextUp.fallbackPkg
+            com.misura.phone.screen.SwipeTaskLine("Hide", onHideNextUp) { m ->
+                com.misura.phone.screen.NextUpTile(nextUp, markPkg?.let { p -> { NextUpMark(p) } }, onNextUp, m)
+            }
+        }
         Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = androidx.compose.ui.Alignment.Center) { hint() }
         if (headlineFits) Text("What should we do?", style = ST.home, modifier = Modifier.padding(bottom = 24.u))
         if (onEarlier == null) rows.forEach { r -> TaskLine(r.line, maxLines = 2) { onOpen(r.id) } }
@@ -1062,6 +1135,15 @@ private fun Home(rows: List<Row>, now: Long, modifier: Modifier, shortcuts: List
             }
         }
     }
+}
+
+private const val NEXT_UP_DB = "de.hafas.android.db"
+
+/** The target app's one-colour mark on the tile, like a shortcut's sign; nothing until it loads. */
+@Composable
+private fun NextUpMark(pkg: String) {
+    val mark = com.misura.phone.screen.rememberAppMark(pkg)
+    if (mark != null) androidx.compose.foundation.Image(mark, null, Modifier.size(16.u), colorFilter = androidx.compose.ui.graphics.ColorFilter.tint(M.text2))
 }
 
 /** A shortcut's sign: its app's one-colour mark in text-2, else the line icon a step in that app shows. 16 u, centred on the 14 u sign column. */
