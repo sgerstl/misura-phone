@@ -466,21 +466,23 @@ fun HomeScreen(agent: Agent, sessions: SessionStore, photos: PhotoLoader?, openR
         val new = agent.start(t, com.misura.core.agent.TurnOrigin.SHORTCUT)
         if (navEpoch.get() == epoch && openId == null && !earlier && !notesOpen()) { openId = new; nav = Nav(); targetId = null; targetSession = null; cleared = false }
     }
-    // The tile's button only opens: the link, else the app that can show it, else the calendar's own view of the event.
+    // The tile's button only opens: the link, else the app that can show it, else (or when neither opens) the calendar's own view of the event.
+    fun viewEvent(id: Long) = (openEvent ?: { e -> runCatching {
+        appContext.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.content.ContentUris.withAppendedId(android.provider.CalendarContract.Events.CONTENT_URI, e))
+            .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) } })(id)
     fun openNextUp(n: com.misura.core.nextup.NextUp) {
         if (startingShortcut || android.os.SystemClock.uptimeMillis() < directUntil || sheet.moving || sheet.engaged || sheet.searching || openId != null) return
         startingShortcut = true
         scope.launch {
             try {
                 when (val o = n.open) {
-                    is com.misura.core.nextup.NextOpen.Event -> (openEvent ?: { id -> runCatching {
-                        appContext.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.content.ContentUris.withAppendedId(android.provider.CalendarContract.Events.CONTENT_URI, id))
-                            .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) } })(o.id)
+                    is com.misura.core.nextup.NextOpen.Event -> viewEvent(o.id)
                     is com.misura.core.nextup.NextOpen.Link -> {
                         suspend fun tryOpen(t: com.misura.core.shortcut.Target) =
                             try { withContext(Dispatchers.IO) { openTarget(t) } } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { false }
                         val opened = tryOpen(o.target) || (n.fallbackPkg?.let { tryOpen(com.misura.core.shortcut.Target.App(it)) } ?: false)
                         if (opened) directUntil = android.os.SystemClock.uptimeMillis() + android.view.ViewConfiguration.getDoubleTapTimeout()
+                        else viewEvent(n.eventId) // last resort: a tap never does nothing
                     }
                 }
             } finally { startingShortcut = false }
@@ -1094,8 +1096,11 @@ private fun Home(rows: List<Row>, now: Long, modifier: Modifier, shortcuts: List
         if (showDate) Text(date, style = ST.day)
         if (tileShown && nextUp != null) Box(Modifier.padding(top = 12.u)) {
             val markPkg = (nextUp.open as? com.misura.core.nextup.NextOpen.Link)?.target?.pkg ?: nextUp.fallbackPkg
-            com.misura.phone.screen.SwipeTaskLine("Hide", onHideNextUp) { m ->
-                com.misura.phone.screen.NextUpTile(nextUp, markPkg?.let { p -> { NextUpMark(p) } }, onNextUp, m)
+            // Keyed per event: a swiped-away tile's offset and zero height never carry over to the next event's tile.
+            key(nextUp.eventId, nextUp.begin) {
+                com.misura.phone.screen.SwipeTaskLine("Hide", onHideNextUp) { m ->
+                    com.misura.phone.screen.NextUpTile(nextUp, markPkg?.let { p -> { NextUpMark(p) } }, onNextUp, m)
+                }
             }
         }
         Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = androidx.compose.ui.Alignment.Center) { hint() }

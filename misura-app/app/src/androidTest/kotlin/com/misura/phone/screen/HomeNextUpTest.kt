@@ -182,6 +182,34 @@ class HomeNextUpTest {
         o.asked.toList() shouldBe listOf<Target>(Target.Link(LinkTemplate.CALL_JOIN, url))
     }
 
+    /** A link that will not open and has no app to fall back to: the calendar's own event view, never nothing. */
+    @Test fun callThatWillNotOpenFallsBackToTheEvent() {
+        val id = addEvent("Weekly sync", 5, location = "https://meet.google.com/abc-defg-hij")
+        val o = Opens { false }; home(o)
+        waitFor(hasText("Join")); rule.onNodeWithText("Join").performClick()
+        rule.waitUntil(5_000) { o.events.isNotEmpty() }
+        o.asked.toList() shouldBe listOf<Target>(Target.Link(LinkTemplate.CALL_JOIN, "https://meet.google.com/abc-defg-hij"))
+        o.events.toList() shouldBe listOf(id)
+    }
+
+    @Test fun navigateThatWillNotOpenFallsBackToTheEvent() {
+        val id = addEvent("Hair appointment", 30, location = "Example Street 12, Sample Town")
+        val o = Opens { false }; home(o)
+        waitFor(hasText("Navigate")); rule.onNodeWithText("Navigate").performClick()
+        rule.waitUntil(5_000) { o.events.isNotEmpty() }
+        o.asked.toList() shouldBe listOf<Target>(Target.Link(LinkTemplate.MAPS_NAV, "Example Street 12, Sample Town"))
+        o.events.toList() shouldBe listOf(id)
+    }
+
+    @Test fun trainWhereLinkAndAppBothFailOpensTheEvent() {
+        val id = addEvent("Train to Hamburg Hbf", 60)
+        val o = Opens { false }; home(o)
+        waitFor(hasText("Next · train")); rule.onNodeWithText("Open trip").performClick()
+        rule.waitUntil(5_000) { o.events.isNotEmpty() }
+        o.asked.toList() shouldBe listOf(Target.Link(LinkTemplate.DB_JOURNEYS, ""), Target.App(db_pkg))
+        o.events.toList() shouldBe listOf(id)
+    }
+
     @Test fun callMoreThanTenMinutesAwayShowsNothing() {
         addEvent("Weekly sync", 30, location = "https://meet.google.com/abc-defg-hij")
         home(Opens { true }); settle()
@@ -214,6 +242,12 @@ class HomeNextUpTest {
         rule.onAllNodes(hasText("Hamburg", substring = true)).assertCountEquals(0)
         rule.onAllNodes(hasText("Berlin", substring = true)).assertCountEquals(1)
         o.asked.toList() shouldBe emptyList() // a swipe never opens
+        // The replacement is really there: on screen, full height, and a tap on it opens (a swiped-away state must not carry over).
+        val rb = bounds(hasText("Open trip")); val tb = bounds(tileTitle)
+        check(rb.left >= 0f && rb.right <= root.right && rb.height > 20f && tb.height > 20f) { "replacement tile not displayed: title $tb button $rb root $root" }
+        rule.onNodeWithText("Open trip").performClick()
+        rule.waitUntil(5_000) { o.asked.isNotEmpty() }
+        o.asked.toList() shouldBe listOf<Target>(Target.Link(LinkTemplate.DB_JOURNEYS, ""))
         // Home recreated: the hidden one stays hidden, the other still shows.
         again(o)
         waitFor(hasText("Berlin", substring = true)); settle()
