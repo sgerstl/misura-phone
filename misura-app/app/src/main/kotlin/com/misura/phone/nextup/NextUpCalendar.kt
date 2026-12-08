@@ -27,12 +27,17 @@ class NextUpCalendar(private val ctx: Context) {
         }
     }
 
-    /** Calls [onChange] on the main thread whenever the calendar store changes; the returned function stops it. */
+    /** Calls [onChange] on the main thread whenever the calendar store changes; the returned function stops it. Without permission it does nothing. */
     fun observe(onChange: () -> Unit): () -> Unit {
+        if (ctx.checkSelfPermission(Manifest.permission.READ_CALENDAR) != PackageManager.PERMISSION_GRANTED) return {}
         val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
             override fun onChange(selfChange: Boolean) = onChange()
         }
-        ctx.contentResolver.registerContentObserver(CalendarContract.CONTENT_URI, true, observer)
+        try {
+            ctx.contentResolver.registerContentObserver(CalendarContract.CONTENT_URI, true, observer)
+        } catch (e: SecurityException) {
+            return {}
+        }
         return { ctx.contentResolver.unregisterContentObserver(observer) }
     }
 

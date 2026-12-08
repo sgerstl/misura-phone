@@ -4,7 +4,10 @@ import android.Manifest
 import android.app.Application
 import android.content.ContentProvider
 import android.content.ContentValues
+import android.content.ContentResolver
 import android.content.Context
+import android.database.ContentObserver
+import android.content.pm.PackageManager
 import android.database.Cursor
 import android.database.MatrixCursor
 import android.net.Uri
@@ -19,13 +22,18 @@ import com.misura.core.nextup.LOOK_AHEAD_MS
 import com.misura.core.nextup.LOOK_BACK_MS
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.After
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.Implementation
+import org.robolectric.annotation.Implements
+import org.robolectric.shadows.ShadowContentResolver
 
 private class Cal(val id: Long, val owner: String, val account: String, val visible: Int = 1)
 private class Inst(
@@ -129,5 +137,35 @@ class NextUpCalendarTest {
         ctx.contentResolver.notifyChange(CalendarContract.Events.CONTENT_URI, null)
         shadowOf(Looper.getMainLooper()).idle()
         assertEquals(1, n)
+    }
+}
+
+/** The calendar provider refuses observers without permission; Robolectric does not, so this shadow does. */
+@Implements(ContentResolver::class)
+class RefusingResolverShadow : ShadowContentResolver() {
+    @Implementation
+    override fun registerContentObserver(uri: Uri, descendants: Boolean, observer: ContentObserver) {
+        val denied = RuntimeEnvironment.getApplication().checkSelfPermission(Manifest.permission.READ_CALENDAR) != PackageManager.PERMISSION_GRANTED
+        if (denied || refuses) throw SecurityException("no calendar permission")
+        super.registerContentObserver(uri, descendants, observer)
+    }
+    companion object { var refuses = false }
+}
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], application = Application::class, shadows = [RefusingResolverShadow::class])
+class NextUpCalendarRefusedObserverTest {
+    private val app: Application = ApplicationProvider.getApplicationContext()
+    @After fun reset() { RefusingResolverShadow.refuses = false }
+
+    @Test fun observeWithDeniedPermissionDoesNotThrowAndGivesANoOp() {
+        shadowOf(app).denyPermissions(Manifest.permission.READ_CALENDAR)
+        NextUpCalendar(app).observe { }()
+    }
+
+    @Test fun observeWhenRegistrationThrowsSecurityExceptionGivesANoOp() {
+        shadowOf(app).grantPermissions(Manifest.permission.READ_CALENDAR)
+        RefusingResolverShadow.refuses = true
+        NextUpCalendar(app).observe { }()
     }
 }
