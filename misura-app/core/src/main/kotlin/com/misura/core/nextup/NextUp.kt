@@ -37,15 +37,18 @@ private val TRAIN_PHRASES = listOf("train to ", "zug nach ")
 private val FLIGHT_PHRASES = listOf("flight to ", "flug nach ")
 private val CAR_PHRASES = listOf("car rental", "rental car", "mietwagen")
 private val TRAIN_NUMBER = Regex("\\b(ICE|IC|EC|EN|RE|RB|IR|RJ|NJ|TGV|FR|EST)\\s?\\d{1,5}\\b")
+private val TRAIN_BRAND = Regex("\\b(ICE|TGV|EST)\\s?\\d{1,5}\\b")
 private val FLIGHT_NUMBER = Regex("\\b([A-Z]{2}|[A-Z][0-9]|[0-9][A-Z])\\s?\\d{1,4}\\b")
-private val FLIGHT_CONNECTORS = listOf("→", "->", " to ", " nach ")
+private val TRAIN_WORD = Regex("\\b(train|zug)\\b", RegexOption.IGNORE_CASE)
+private val FLIGHT_WORD = Regex("\\b(flight|flug)\\b", RegexOption.IGNORE_CASE)
 private val URL = Regex("https?://[^\\s<>\"]+")
 private val ARROW = Regex("→|->")
 
 private fun String.startsWithAny(phrases: List<String>) = phrases.firstOrNull { trimStart().startsWith(it, ignoreCase = true) }
 
 private fun trainNumber(e: CalEvent) = TRAIN_NUMBER.find(e.title)?.value ?: TRAIN_NUMBER.find(e.location)?.value
-private fun flightNumber(e: CalEvent) = if (FLIGHT_CONNECTORS.any { e.title.contains(it) }) FLIGHT_NUMBER.find(e.title)?.value else null
+private fun trainBrand(e: CalEvent) = TRAIN_BRAND.containsMatchIn(e.title) || TRAIN_BRAND.containsMatchIn(e.location)
+private fun flightNumber(e: CalEvent) = FLIGHT_NUMBER.find(e.title)?.value
 
 private fun callUrl(e: CalEvent): String? =
     listOf(e.location, e.description).asSequence()
@@ -57,13 +60,11 @@ private fun isPlace(e: CalEvent): Boolean {
     return !l.startsWith("http://", true) && !l.startsWith("https://", true) && l.any { it.isLetter() } && l.any { it.isDigit() }
 }
 
-/** The kind of thing this event is, or null when it is nothing the tile helps with. Explicit phrasings first (train, flight, car), then train number, flight number, call, place. */
+/** The kind of thing this event is, or null when it is nothing the tile helps with. Trip words/phrasings (train or a 3-letter rail brand + number, flight, car), then call, place. A 2-letter code + number never makes a trip alone. */
 fun classify(e: CalEvent): NextKind? = when {
-    e.title.startsWithAny(TRAIN_PHRASES) != null -> NextKind.TRAIN
-    e.title.startsWithAny(FLIGHT_PHRASES) != null -> NextKind.FLIGHT
+    e.title.startsWithAny(TRAIN_PHRASES) != null || TRAIN_WORD.containsMatchIn(e.title) || trainBrand(e) -> NextKind.TRAIN
+    e.title.startsWithAny(FLIGHT_PHRASES) != null || FLIGHT_WORD.containsMatchIn(e.title) -> NextKind.FLIGHT
     e.title.startsWithAny(CAR_PHRASES) != null -> NextKind.CAR
-    trainNumber(e) != null -> NextKind.TRAIN
-    flightNumber(e) != null -> NextKind.FLIGHT
     callUrl(e) != null -> NextKind.CALL
     isPlace(e) -> NextKind.PLACE
     else -> null

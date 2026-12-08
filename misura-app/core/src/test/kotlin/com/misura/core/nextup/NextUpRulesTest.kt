@@ -40,13 +40,29 @@ class NextUpRulesTest {
         classify(ev("Train to Hamburg Hbf")) shouldBe TRAIN; classify(ev("Zug nach Hamburg Hbf")) shouldBe TRAIN
         classify(ev("ICE 1007")) shouldBe TRAIN; classify(ev("TGV 6611 Paris → Lyon")) shouldBe TRAIN
         classify(ev("Flight to Lisbon (LH 1172)")) shouldBe FLIGHT; classify(ev("Flug nach Lissabon")) shouldBe FLIGHT
-        classify(ev("LH 1172 → Lisbon")) shouldBe FLIGHT; classify(ev("U2 5121 to Rome")) shouldBe FLIGHT
+        classify(ev("Flight LH 1172 → Lisbon")) shouldBe FLIGHT
         classify(ev("Car rental pickup")) shouldBe CAR; classify(ev("Mietwagen Abholung")) shouldBe CAR
     }
 
     @Test fun explicitPhrasingBeatsAmbiguousNumber() {
         classify(ev("Flight to Rome (FR 1234)")) shouldBe FLIGHT
-        classify(ev("FR 9512 Roma → Milano")) shouldBe TRAIN
+        classify(ev("FR 9512 Roma → Milano")) shouldBe null
+        classify(ev("Zug FR 9512 Roma → Milano")) shouldBe TRAIN
+    }
+
+    @Test fun ambiguousCodesAndArrowsStayQuiet() {
+        classify(ev("FR 1234 London → Dublin")) shouldBe null
+        classify(ev("Q4 2026 → Q1 2027 planning")) shouldBe null
+        classify(ev("LH 1172 → Lisbon")) shouldBe null
+        classify(ev("U2 5121 to Rome")) shouldBe null
+        classify(ev("ICE 1007")) shouldBe TRAIN
+    }
+
+    @Test fun tripWordsAnywhere() {
+        classify(ev("My train home")) shouldBe TRAIN
+        classify(ev("Return flight")) shouldBe FLIGHT
+        classify(ev("Training day")) shouldBe null
+        nextUp(listOf(flight(startsIn = 60.min, title = "Flight to Rome (FR 1234)")), now, none, zone)!!.title shouldBe "FR 1234 10:60 → Rome (FR 1234)".replace("10:60", "11:00")
     }
 
     @Test fun carWithLocationNavigates() {
