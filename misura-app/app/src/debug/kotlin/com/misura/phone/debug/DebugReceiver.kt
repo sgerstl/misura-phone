@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.util.Log
 import com.misura.phone.store.putPrivateString
+import com.misura.phone.store.putSecret
 import com.misura.core.exec.Attempt
 import com.misura.core.exec.AttemptStatus
 import com.misura.core.task.Payload
@@ -29,6 +30,7 @@ import kotlinx.coroutines.launch
  * `notes`: logs how many notes Misura keeps; with `clear` = "yes", forgets them all.
  * `export` + `task`: writes a spike report (markdown) to the app's external files, path in logcat.
  * `shot` + `app` [+ `w`, `h`, `dpi`, `scrolls`, `link` = a URL opened inside the app, `hold` = seconds to keep the display open afterwards]: opens the app on a hidden display of that size, writes shot-<pkg>-<w>.jpg and tree-<pkg>-<w>.txt (full node tree) to the app's files dir. Measurement spike.
+ * `nav` + `action` (start + `place`/`label`/`lat`/`lng`/`mode` | stop | sim + `speed` | anything else = ready?): pocket navigation checks.
  * `reset`: closes every open expectation and cancels every unfinished task that can be cancelled (manual testing).
  */
 class DebugReceiver : BroadcastReceiver() {
@@ -41,6 +43,29 @@ class DebugReceiver : BroadcastReceiver() {
                 when (i.getStringExtra("cmd")) {
                     "notifications" -> i.getStringExtra("app")?.let { pkg ->
                         com.misura.phone.notify.NotificationAccess(ctx).setBlocked(pkg, i.getBooleanExtra("blocked", false))
+                    }
+                    // Pocket navigation checks: `nav` + `action` start (+ `place` id, `label`, `lat`, `lng`, `mode`) | stop | sim (+ `speed`).
+                    // Icon checks: `alert` + `kind` result | needs | problem | working | idle (posts with the real code paths, sample text).
+                    // A session alert is skipped while you look at Home: open another app first.
+                    "alert" -> when (i.getStringExtra("kind")) {
+                        "result" -> com.misura.phone.notify.SessionAlerts.show(ctx, id, com.misura.phone.notify.Alert.Result("Sample result", "A sample line."))
+                        "needs" -> com.misura.phone.notify.SessionAlerts.show(ctx, id, com.misura.phone.notify.Alert.NeedsOk("A sample line."))
+                        "problem" -> com.misura.phone.notify.ProblemAlert.showSession(ctx, id, "A sample problem.")
+                        "working" -> com.misura.phone.work.WorkingService.start(ctx)
+                        "idle" -> com.misura.phone.work.WorkingService.idle(ctx)
+                    }
+                    // Lights checks: `glyph` + `action` done | needs (re-reads the shade) | working | idle.
+                    "glyph" -> com.misura.phone.glyph.Glyph.lights?.let { l -> when (i.getStringExtra("action")) {
+                        "done" -> l.done(); "needs" -> l.nudge(needsPosted = true); "working" -> l.working("debug", true); "idle" -> l.working("debug", false) } }
+                    "nav" -> when (i.getStringExtra("action")) {
+                        "start" -> Log.i("MisuraNav", "start: " + com.misura.phone.nav.Guides.start(com.misura.core.agent.PlaceFact(i.getStringExtra("place").orEmpty(), i.getStringExtra("label") ?: "place",
+                            lat = i.getStringExtra("lat")?.toDoubleOrNull(), lng = i.getStringExtra("lng")?.toDoubleOrNull()), i.getStringExtra("mode") ?: "walking"))
+                        "stop" -> Log.i("MisuraNav", "stop: " + com.misura.phone.nav.Guides.stop())
+                        "say" -> com.misura.phone.nav.PocketGuide.instance?.say(i.getStringExtra("text") ?: "In 200 metres, turn right.")
+                        "status" -> Log.i("MisuraNav", "status: " + com.misura.phone.nav.Guides.status())
+                        "at" -> Log.i("MisuraNav", "at: " + com.misura.phone.nav.PocketGuide.instance?.simulateAt(i.getStringExtra("lat")!!.toDouble(), i.getStringExtra("lng")!!.toDouble()))
+                        "sim" -> kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { com.misura.phone.nav.PocketGuide.instance?.simulate(i.getStringExtra("speed")?.toFloatOrNull() ?: 5f) }
+                        else -> Log.i("MisuraNav", "engine: " + (com.misura.phone.nav.Guides.engine != null))
                     }
                     "reset" -> {
                         val now = System.currentTimeMillis()
@@ -76,6 +101,8 @@ class DebugReceiver : BroadcastReceiver() {
                         Log.i("MisuraAgent", "switch $cmd = ${if (v.isEmpty() || v.equals("off", true)) "off (default)" else v}")
                     }
                     "exa" -> ctx.getSharedPreferences("brain", Context.MODE_PRIVATE).putPrivateString(EXA_KEY, i.getStringExtra("value").orEmpty())
+                    // An OpenAI key for the voice only: the model that does the work stays as it is. Fixed words in the log, never the value.
+                    "voicekey" -> Log.i("MisuraDebug", "voicekey: " + if (runCatching { com.misura.phone.setup.CredentialSettings(ctx.getSharedPreferences("brain", Context.MODE_PRIVATE)).importVoiceKey(i.getStringExtra("value").orEmpty()) }.isSuccess) "saved" else "rejected, nothing changed")
                     "apikey", "searchkey" -> {
                         val cmd = i.getStringExtra("cmd")!!
                         val name = i.getStringExtra("provider").orEmpty().uppercase()
@@ -88,6 +115,18 @@ class DebugReceiver : BroadcastReceiver() {
                         }.isSuccess
                         // Fixed words only: never the value, the intent or the exception (it could carry input).
                         Log.i("MisuraDebug", "$cmd $known: ${if (saved) "saved and selected" else "rejected, nothing changed"}")
+                    }
+                    // refs: repo, branch, token64 (base64: survives adb quoting), refresh=yes. Logs fixed words and counts only: never the token or URL.
+                    "refs" -> ctx.getSharedPreferences("brain", Context.MODE_PRIVATE).let { p ->
+                        i.getStringExtra("repo")?.let { r -> synchronized(p) { p.edit().putString(com.misura.phone.brain.REF_REPO, r).commit() } }
+                        i.getStringExtra("branch")?.let { b -> synchronized(p) { p.edit().putString(com.misura.phone.brain.REF_BRANCH, b).commit() } }
+                        i.getStringExtra("token64")?.let { t ->
+                            val ok = runCatching { p.putSecret(com.misura.phone.brain.REF_TOKEN, String(java.util.Base64.getDecoder().decode(t.trim()), Charsets.UTF_8).trim()) }.getOrDefault(false)
+                            Log.i("MisuraDebug", "refs token: ${if (ok) "saved" else "not saved"}")
+                        }
+                        val refs = MisuraGraph.references
+                        val status = if (i.getStringExtra("refresh") == "yes") refs?.refresh() else refs?.status()
+                        Log.i("MisuraDebug", "refs: ${status?.files ?: 0} files, ${status?.lastError ?: "ok"}")
                     }
                     "notes" -> ctx.getSharedPreferences("brain", Context.MODE_PRIVATE).let { p ->
                         if (i.getStringExtra("clear") == "yes") p.edit().remove(com.misura.phone.brain.NOTES_KEY).apply()
@@ -103,7 +142,7 @@ class DebugReceiver : BroadcastReceiver() {
                     "export" -> SpikeReport.write(ctx, id)
                     // Asks Misura as if typed, and opens the task: live runs without fighting the keyboard over adb.
                     "ask" -> i.getStringExtra("text")?.takeIf { it.isNotBlank() }?.let { t ->
-                        val session = MisuraGraph.agent.start(t)
+                        val session = MisuraGraph.agent.start(t, com.misura.core.agent.TurnOrigin.DEBUG) // diagnostic input, not the owner's words
                         ctx.startActivity(android.content.Intent(ctx, com.misura.phone.HomeActivity::class.java).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK).putExtra("session", session))
                     }
                     "seed" -> {

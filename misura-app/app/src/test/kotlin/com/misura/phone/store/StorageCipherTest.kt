@@ -88,4 +88,55 @@ class StorageCipherTest {
         assertEquals("keep", failing.privateString("credential", cipher))
         assertEquals("keep", disk.getString("credential", null))
     }
+
+    private val failing = StorageCipher({ throw IllegalStateException() }, { })
+
+    @Test fun strictEncryptReturnsNullWhenKeyFails() {
+        assertNull(failing.encryptStrict("x"))
+        assertNull(failing.encryptStrict(byteArrayOf(1, 2)))
+        val sealed = cipher.encryptStrict("x")!!
+        assertTrue(sealed.startsWith(StorageCipher.PREFIX))
+        assertEquals("x", cipher.decrypt(sealed))
+        assertArrayEquals(byteArrayOf(1, 2), cipher.decrypt(cipher.encryptStrict(byteArrayOf(1, 2))!!))
+    }
+
+    @Test fun putSecretWritesNothingWhenKeyFails() {
+        val prefs = newPrefs()
+        assertFalse(prefs.putSecret("credential", "synthetic value", failing))
+        assertFalse(prefs.contains("credential"))
+    }
+
+    @Test fun putSecretRoundTrips() {
+        val prefs = newPrefs()
+        assertTrue(prefs.putSecret("credential", "synthetic value", cipher))
+        assertFalse(prefs.getString("credential", null)!!.contains("synthetic value"))
+        assertEquals("synthetic value", prefs.privateString("credential", cipher))
+    }
+
+    @Test fun cachedKeyAsksTheProviderOnceForManyOperations() {
+        var calls = 0
+        val c = StorageCipher(CachedKey { calls++; key }, { })
+        val sealed = (1..5).map { c.encrypt("m$it") }
+        sealed.forEachIndexed { i, s -> assertEquals("m${i + 1}", c.decrypt(s)) }
+        assertEquals(1, calls)
+    }
+
+    @Test fun cachedKeyNeverCachesAFailure() {
+        var calls = 0
+        val c = StorageCipher(CachedKey { calls++; if (calls == 1) throw KeyStoreException("busy") else key }, { })
+        assertNull(c.encryptStrict("x"))
+        val sealed = c.encryptStrict("x")
+        assertNotNull(sealed)
+        assertEquals("x", c.decrypt(sealed!!))
+        assertEquals(2, calls)
+    }
+
+    @Test fun cachedKeyIsSafeUnderConcurrentFirstUse() {
+        val calls = java.util.concurrent.atomic.AtomicInteger()
+        val k = CachedKey { calls.incrementAndGet(); Thread.sleep(20); key }
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(8)
+        (1..8).map { pool.submit<Any> { k() } }.forEach { it.get() }
+        pool.shutdown()
+        assertEquals(1, calls.get())
+    }
 }

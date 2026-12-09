@@ -41,15 +41,20 @@ open class ShizukuHiddenScreen(private val ctx: Context) : HiddenScreen {
         class ActiveDisplay(val displayId: Int, var pkg: String? = null)
         val sessions = mutableMapOf<String, ActiveDisplay>()
         val lock = Mutex()
-        init { ShizukuBridge.onDeath = { synchronized(sessions) { sessions.clear() } } }
+        init { ShizukuBridge.onDeath = { synchronized(sessions) { sessions.clear() }; ScreenHold.closed() } }
     }
 
     override suspend fun open(widthPx: Int, heightPx: Int, dpi: Int): DisplaySession = io {
-        val id = ShizukuBridge.bind(ctx).createDisplay("misura-hidden", widthPx, heightPx, dpi)
-        check(id != 0) { "service returned the main display" }
+        val svc = ShizukuBridge.bind(ctx)
+        ScreenHold.opened(ctx) { svc.exec(arrayOf("input", "keyevent", "KEYCODE_WAKEUP")) }
+        val id = try { svc.createDisplay("misura-hidden", widthPx, heightPx, dpi).also { check(it != 0) { "service returned the main display" } } }
+            catch (e: Exception) { if (synchronized(sessions) { sessions.isEmpty() }) ScreenHold.closed(); throw e }
         DisplaySession(UUID.randomUUID().toString(), id, System.currentTimeMillis())
             .also { synchronized(sessions) { sessions[it.sessionId] = ActiveDisplay(it.displayId) } }
     }
+
+    /** A run carries on on a screen that was parked: the hold may be over and the phone dark again. */
+    suspend fun again(s: DisplaySession) = io { val svc = live(s); ScreenHold.opened(ctx) { svc.exec(arrayOf("input", "keyevent", "KEYCODE_WAKEUP")) } }
 
     override suspend fun launch(s: DisplaySession, pkg: String, activity: String?, deepLink: String?): Boolean = io {
         // Every hidden launch (first open, relaunch, scripted chat) passes here; a protected app is never started.
@@ -125,7 +130,7 @@ open class ShizukuHiddenScreen(private val ctx: Context) : HiddenScreen {
     private suspend fun closeLocked(s: DisplaySession) {
         val known = synchronized(sessions) { sessions[s.sessionId] } ?: return
         if (ShizukuBridge.alive()) runCatching { ShizukuBridge.bind(ctx).releaseDisplay(known.displayId) }
-        if (synchronized(sessions) { sessions.remove(s.sessionId); sessions.isEmpty() }) ShizukuBridge.unbind()
+        if (synchronized(sessions) { sessions.remove(s.sessionId); sessions.isEmpty() }) { ScreenHold.closed(); ShizukuBridge.unbind() }
     }
 
     private suspend fun live(s: DisplaySession): IShellService {

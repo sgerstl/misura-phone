@@ -33,8 +33,8 @@ class SessionAlertsTest {
     }
 
     @Test fun `a waiting draft needs your ok and never shows the words`() {
-        alertFor(s(Say.Approve("t1", "Lena", "WhatsApp")), "x") shouldBe Alert.NeedsOk("Message to Lena")
-        alertFor(s(Say.Approve("t1", "Lena", "WhatsApp", also = listOf(Say.Also("t2", "Ana")))), "x") shouldBe Alert.NeedsOk("Messages to 2 people")
+        alertFor(s(Say.Approve("t1", "Lena", "WhatsApp")), "x", draftWaits = true) shouldBe Alert.NeedsOk("Message to Lena")
+        alertFor(s(Say.Approve("t1", "Lena", "WhatsApp", also = listOf(Say.Also("t2", "Ana")))), "x", draftWaits = true) shouldBe Alert.NeedsOk("Messages to 2 people")
     }
 
     @Test fun `a tool's stopped tap is an approval showing its label, not its text`() {

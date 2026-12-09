@@ -23,7 +23,7 @@ object ProblemAlert {
         nm.createNotificationChannel(NotificationChannel(CHANNEL, "Problems", NotificationManager.IMPORTANCE_HIGH))
         val open = PendingIntent.getActivity(ctx, id(t.id), taskNotificationIntent(ctx, t.id)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        val n = Notification.Builder(ctx, CHANNEL).setSmallIcon(android.R.drawable.stat_notify_error)
+        val n = Notification.Builder(ctx, CHANNEL).setSmallIcon(com.misura.phone.R.drawable.ic_stat_problem).setColor(MISURA_ORANGE)
             .setVisibility(Notification.VISIBILITY_PRIVATE)
             .setContentTitle("${c.word} · ${c.title}").setContentText(c.line).setContentIntent(open).setAutoCancel(true).build()
         nm.notify(id(t.id), n)
@@ -36,7 +36,7 @@ object ProblemAlert {
         nm.createNotificationChannel(NotificationChannel(CHANNEL, "Problems", NotificationManager.IMPORTANCE_HIGH))
         val open = PendingIntent.getActivity(ctx, id(sessionId), Intent(ctx, com.misura.phone.HomeActivity::class.java).putExtra("session", sessionId)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        nm.notify(id(sessionId), Notification.Builder(ctx, CHANNEL).setSmallIcon(android.R.drawable.stat_notify_error)
+        nm.notify(id(sessionId), Notification.Builder(ctx, CHANNEL).setSmallIcon(com.misura.phone.R.drawable.ic_stat_problem).setColor(MISURA_ORANGE)
             .setVisibility(Notification.VISIBILITY_PRIVATE)
             .setContentTitle("Misura couldn't answer").setContentText(line).setContentIntent(open).setAutoCancel(true).build())
     }

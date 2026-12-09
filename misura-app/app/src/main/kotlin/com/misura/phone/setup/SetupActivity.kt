@@ -120,6 +120,11 @@ fun SetupScreen(activity: ComponentActivity, settings: CredentialSettings, onDon
         Column(Modifier.fillMaxSize().systemBarsPadding().imePadding().verticalScroll(rememberScrollState())
             .padding(M.gutter), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("Misura settings", style = ST.said, modifier = Modifier.semantics { heading() })
+            val looks = remember { com.misura.phone.cards.Looks.available() }
+            if (looks.size > 1) Picker("Look", com.misura.phone.cards.Looks.current.label, looks.map { it.label }, !saving) { label ->
+                com.misura.phone.cards.Looks.save(activity, looks.first { it.label == label })
+                activity.recreate()
+            }
             Picker("Model provider", provider?.label ?: "Unsupported selection", ModelProvider.entries.map { it.label }, !saving) { label ->
                 providerChoice = ModelProvider.entries.first { it.label == label }
             }
@@ -143,6 +148,14 @@ fun SetupScreen(activity: ComponentActivity, settings: CredentialSettings, onDon
             Text("An optional search service receives the question first. If it fails, your selected model provider can search. If direct search is unavailable, Misura may use your browser. Providers may charge for searches.", style = ST.nav)
             if (search != null && search != SearchProvider.NATIVE) SecretField(searchKey, { searchKey = it }, "${search.label} key",
                 if (search in saved.searchKeys) "Saved; leave blank to keep" else "Enter ${search.label} key", !saving)
+            // Debug builds only, like the voice itself (debug manifest).
+            if (com.misura.phone.BuildConfig.DEBUG && saved.voices.size > 1) Picker("Voice", saved.voice?.label ?: "choose", saved.voices.map { it.label }, !saving) { label ->
+                val v = saved.voices.first { it.label == label }
+                scope.launch {
+                    try { credentialStatus = withContext(Dispatchers.IO) { settings.saveVoice(v); settings.status() } }
+                    catch (e: IllegalArgumentException) { message = e.message } catch (e: IllegalStateException) { message = e.message }
+                }
+            }
             if (provider == null || search == null) Text("Choose a supported model provider and search service to save.", style = ST.nav)
             MButton("Save keys", Kind.Commit, Modifier.fillMaxWidth(), enabled = provider != null && search != null, working = saving) {
                 if (provider == null || search == null) return@MButton
@@ -186,6 +199,9 @@ fun SetupScreen(activity: ComponentActivity, settings: CredentialSettings, onDon
             MButton(if (phone.homeOn) "Home app · On" else "Use Misura as home", Kind.Forward, Modifier.fillMaxWidth()) {
                 val roles = activity.getSystemService(RoleManager::class.java)
                 open(if (roles.isRoleAvailable(RoleManager.ROLE_HOME)) roles.createRequestRoleIntent(RoleManager.ROLE_HOME) else Intent(Settings.ACTION_HOME_SETTINGS))
+            }
+            if (com.misura.phone.BuildConfig.DEBUG) MButton("Allow headphone conversations", Kind.Forward, Modifier.fillMaxWidth()) {
+                permissions.launch(com.misura.phone.voice.live.VoiceWork.NEEDED.toTypedArray())
             }
             MButton(if (phone.voiceAlerts) "Voice and alerts · On" else "Allow voice and alerts", Kind.Forward, Modifier.fillMaxWidth()) {
                 permissions.launch(arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.POST_NOTIFICATIONS))
@@ -263,12 +279,14 @@ private data class CredentialStatus(
     val provider: ModelProvider?, val search: SearchProvider?, val models: Map<ModelProvider, String>,
     val project: String, val configured: Boolean, val serviceAccount: Boolean,
     val apiKeys: Set<ModelProvider>, val searchKeys: Set<SearchProvider>,
+    val voices: List<VoiceProvider> = emptyList(), val voice: VoiceProvider? = null,
 )
 
 private fun CredentialSettings.status() = CredentialStatus(
     providerSelection(), searchSelection(), ModelProvider.entries.associateWith { model(it) }, project(), configured(),
     hasServiceAccount(), ModelProvider.entries.filter { it != ModelProvider.VERTEX && hasApiKey(it) }.toSet(),
     SearchProvider.entries.filter { it != SearchProvider.NATIVE && hasSearchKey(it) }.toSet(),
+    voiceOptions(), voice(),
 )
 
 private data class PhoneStatus(

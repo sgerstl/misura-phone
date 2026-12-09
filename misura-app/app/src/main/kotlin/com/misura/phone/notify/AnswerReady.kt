@@ -72,7 +72,7 @@ object AnswerReady {
         nm.createNotificationChannel(NotificationChannel(CHANNEL, "Answers", NotificationManager.IMPORTANCE_HIGH))
         val open = PendingIntent.getActivity(ctx, taskId.hashCode(), taskNotificationIntent(ctx, taskId)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        val n = Notification.Builder(ctx, CHANNEL).setSmallIcon(android.R.drawable.ic_dialog_info)
+        val n = Notification.Builder(ctx, CHANNEL).setSmallIcon(com.misura.phone.R.drawable.ic_stat_done).setColor(MISURA_ORANGE)
             .setVisibility(Notification.VISIBILITY_PRIVATE)
             .setContentTitle("Answer ready").setContentText(parts.first().text).setContentIntent(open)
             .setOnlyAlertOnce(true).setAutoCancel(true).build()

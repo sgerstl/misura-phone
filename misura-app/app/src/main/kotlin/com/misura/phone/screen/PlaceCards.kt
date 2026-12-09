@@ -59,8 +59,12 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.withLink
 import com.misura.core.agent.Photo
 import com.misura.core.agent.PlaceFact
+import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.style.LineHeightStyle
+import androidx.compose.ui.unit.em
 import com.misura.phone.cards.Kind
 import com.misura.phone.cards.LocalRadii
+import com.misura.phone.cards.Looks
 import com.misura.phone.cards.M
 import com.misura.phone.cards.MButton
 import com.misura.phone.cards.T
@@ -133,7 +137,8 @@ fun PlaceCard(p: PlaceFact, isPick: Boolean, photos: PhotoLoader?, onOpen: () ->
     verticalArrangement = Arrangement.spacedBy(M.p),
 ) {
     Mosaic(p, photos, big = false, isPick = isPick)
-    Column(Modifier.padding(horizontal = 6.u).padding(bottom = 6.u), verticalArrangement = Arrangement.spacedBy(3.u)) {
+    // Nothing look (§13): a little more air between name, facts and reason.
+    Column(Modifier.padding(horizontal = 6.u).padding(bottom = 6.u), verticalArrangement = Arrangement.spacedBy(if (Looks.nothing) 5.u else 3.u)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.u)) {
             Text(p.label, style = T.who, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
             if (photos == null && isPick) PickTag()
@@ -144,7 +149,13 @@ fun PlaceCard(p: PlaceFact, isPick: Boolean, photos: PhotoLoader?, onOpen: () ->
 }
 
 @Composable
-fun PickTag(modifier: Modifier = Modifier) = Text("PICK", style = T.src.copy(color = M.ink), maxLines = 1, modifier = modifier.background(M.paper, RoundedCornerShape(3.u)).padding(horizontal = 4.u, vertical = 1.u))
+fun PickTag(modifier: Modifier = Modifier) = if (Looks.nothing) Text("PICK",
+    // Nothing look (§13): a black pill; the dot font carries extra room above its capitals, so the line is trimmed and centred.
+    style = T.src.copy(color = M.text, lineHeight = 1.em, platformStyle = PlatformTextStyle(includeFontPadding = false),
+        lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.Both)),
+    maxLines = 1, modifier = modifier.background(M.screen, RoundedCornerShape(50)).padding(horizontal = 6.u, vertical = 2.u))
+// ponytail: vertical 2 u keeps the pill within a title line, so a pick without a photo (tag beside the name) keeps the card's height.
+else Text("PICK", style = T.src.copy(color = M.ink), maxLines = 1, modifier = modifier.background(M.paper, RoundedCornerShape(3.u)).padding(horizontal = 4.u, vertical = 1.u))
 
 /** Under the name: ★ rating (count), then kind · price. The name has its own row and PICK sits on the photo, so neither line is cut short by a tag. */
 @Composable
@@ -198,7 +209,7 @@ private fun Mosaic(p: PlaceFact, photos: PhotoLoader?, big: Boolean, isPick: Boo
 }
 
 /** An empty photo slot: a shade darker than the card, no icon (it's waiting, not an error). */
-private val PHOTO_EMPTY = androidx.compose.ui.graphics.Color(0xFF2A2826)
+private val PHOTO_EMPTY get() = if (Looks.nothing) M.chip else androidx.compose.ui.graphics.Color(0xFF2A2826)
 
 @Composable private fun Img(b: ImageBitmap, m: Modifier) = Image(b, null, m, contentScale = ContentScale.Crop)
 
@@ -214,13 +225,16 @@ private fun Attribution(authors: List<Pair<String, String?>>, modifier: Modifier
         }
     }
     Text(text, style = T.line.copy(fontSize = 10.sp, lineHeight = 12.sp, color = M.paper),
-        modifier = modifier.background(M.ink.copy(alpha = .82f), RoundedCornerShape(4.dp))
-            .verticalScroll(rememberScrollState()).padding(horizontal = 4.dp, vertical = 2.dp))
+        // Nothing look (§13): a black pill at one line (a fixed 10 dp corner stays a rounded box if large text wraps it).
+        modifier = modifier.background(if (Looks.nothing) M.screen else M.ink.copy(alpha = .82f), RoundedCornerShape(if (Looks.nothing) 10.dp else 4.dp))
+            .verticalScroll(rememberScrollState()).padding(horizontal = if (Looks.nothing) 7.dp else 4.dp, vertical = 2.dp))
 }
 
 /** One place, full card under the nav line: bigger mosaic, title + rating, kind · price, hours today (week on tap), Directions. */
 @Composable
-fun PlaceDetail(p: PlaceFact, photos: PhotoLoader?, modifier: Modifier = Modifier) {
+fun PlaceDetail(p: PlaceFact, photos: PhotoLoader?, modifier: Modifier = Modifier,
+    /** Today, from the screen's clock: a detail left open past midnight moves on to the new day's hours without a new read. */
+    today: LocalDate = LocalDate.now()) {
     val ctx = LocalContext.current
     var week by remember { mutableStateOf(false) }
     Column(modifier.fillMaxWidth().background(M.surface, RoundedCornerShape(LocalRadii.current.card)).padding(M.p), verticalArrangement = Arrangement.spacedBy(M.p)) {
@@ -228,16 +242,15 @@ fun PlaceDetail(p: PlaceFact, photos: PhotoLoader?, modifier: Modifier = Modifie
         Column(Modifier.padding(horizontal = 6.u), verticalArrangement = Arrangement.spacedBy(4.u)) {
             Text(p.label, style = T.who)
             // Today's hours come from the week; find_places' "hours" may be for the searched day, so it never says "today".
-            val today = LocalDate.now().dayOfWeek.getDisplayName(TextStyle.FULL, Locale.ENGLISH)
-            val todayHours = p.week.firstOrNull { it.startsWith("$today:", ignoreCase = true) }?.substringAfter(":")?.trim()
+            val dayName = today.dayOfWeek.getDisplayName(TextStyle.FULL, Locale.ENGLISH)
+            val todayHours = p.week.firstOrNull { it.startsWith("$dayName:", ignoreCase = true) }?.substringAfter(":")?.trim()
             FactsRow(p, listOfNotNull(facts(p), todayHours?.let { "open today $it" }).joinToString(" · ").ifEmpty { null })
             p.why?.let { Why(it) }
             if (p.week.isNotEmpty()) {
                 Text(if (week) "Hours this week ▴" else "Hours this week ▾", style = T.src.copy(color = M.text),
                     modifier = Modifier.heightIn(min = 48.dp).clickable(role = Role.Button) { week = !week }.padding(vertical = 8.u))
                 if (week) {
-                    val today = LocalDate.now().dayOfWeek.getDisplayName(TextStyle.FULL, Locale.ENGLISH)
-                    p.week.forEach { d -> Text(d, style = if (d.startsWith(today)) T.msg else T.msg.copy(color = M.text2)) }
+                    p.week.forEach { d -> Text(d, style = if (d.startsWith(dayName)) T.msg else T.msg.copy(color = M.text2)) }
                 }
             }
         }

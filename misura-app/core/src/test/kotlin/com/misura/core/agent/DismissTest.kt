@@ -45,7 +45,7 @@ class DismissTest {
     @Test fun dismissBeforeWorkerStartsDoesNotStartTheModel() = runTest {
         val store = InMemorySessionStore()
         val agent = Agent(store, ScriptedBrain(), emptyList(), { 5L }, this)
-        val id = agent.start("work")
+        val id = agent.start("work", TurnOrigin.OWNER)
         agent.dismiss(id).await()
         store.load(id)!!.say shouldBe Say.Answer("Stopped.")
         store.load(id)!!.dismissedAt shouldBe 5L
@@ -62,7 +62,7 @@ class DismissTest {
             override suspend fun run(args: JsonObject): JsonObject { entered.complete(Unit); awaitCancellation() }
         }
         val agent = Agent(store, ScriptedBrain(call("working"), text("New answer")), listOf(tool), { testScheduler.currentTime }, this)
-        val id = agent.start("work"); runCurrent(); entered.await()
+        val id = agent.start("work", TurnOrigin.OWNER); runCurrent(); entered.await()
         agent.dismiss(id).await()
         store.load(id)!!.let { s ->
             s.status shouldBe SessionStatus.IDLE
@@ -94,7 +94,7 @@ class DismissTest {
         val discarded = mutableListOf<String>()
         val drafter = object : Drafter {
             override suspend fun draft(to: String, text: String): Draft = error("unused")
-            override suspend fun discard(taskId: String) { discarded += taskId }
+            override suspend fun discard(taskId: String): com.misura.core.task.Task? { discarded += taskId; return null }
         }
         val agent = Agent(store, ScriptedBrain(text("unused")), emptyList(), { 5L }, this, drafter = drafter)
         val s = Session("s", SessionStatus.IDLE, 0, 1, say = Say.Approve("t", "Person", "Chat", also = listOf(Say.Also("t2", "Other"))))

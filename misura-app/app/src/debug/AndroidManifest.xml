@@ -2,11 +2,31 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <!-- Instrumented contacts fixture only; the production tool never writes. -->
     <uses-permission android:name="android.permission.WRITE_CONTACTS" />
+    <!-- Voice conversation on headphones: debug builds only until it has run on a phone with M0. -->
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" /> <!-- voice: which network a dropped conversation was on -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
+    <uses-permission android:name="com.nothing.ketchum.permission.ENABLE" />
     <application>
+        <meta-data android:name="NothingKey" android:value="test" />
         <!-- Only adb shell/system callers may open diagnostic or provisioning entry points. -->
         <receiver android:name=".debug.DebugReceiver" android:exported="true" android:permission="android.permission.DUMP" />
         <activity android:name=".debug.ProbeActivity" android:exported="true" android:permission="android.permission.DUMP" android:label="Misura probe" />
         <activity android:name=".debug.ExperimentActivity" android:exported="true" android:permission="android.permission.DUMP" android:label="Misura experiment" />
         <activity android:name=".debug.HiddenScreenProbeActivity" android:exported="true" android:permission="android.permission.DUMP" android:label="Misura hidden screen" />
+        <!-- Opened by the Bluetooth stack on the headset button; the permission keeps every ordinary app from starting a conversation. -->
+        <activity android:name=".voice.live.VoiceEntry" android:exported="true" android:permission="android.permission.BLUETOOTH_PRIVILEGED" android:launchMode="singleInstance" android:showWhenLocked="true"
+            android:excludeFromRecents="true" android:taskAffinity="com.misura.phone.voice" android:label="Misura voice" android:theme="@android:style/Theme.Black.NoTitleBar">
+            <intent-filter><action android:name="android.intent.action.VOICE_COMMAND" /><category android:name="android.intent.category.DEFAULT" /></intent-filter>
+        </activity>
+        <!-- Pocket navigation: Google's Navigation SDK. Key from local.properties (MISURA_NAV_KEY), never in git; empty = Maps takes over. -->
+        <meta-data android:name="com.google.android.geo.API_KEY" android:value="${navKey}" />
+        <provider android:name=".nav.PocketGuideInit" android:authorities="${applicationId}.pocketguide" android:exported="false" />
+        <service android:name=".nav.NavFeedService" android:exported="false" />
+        <activity android:name=".nav.NavTermsActivity" android:exported="true" android:permission="android.permission.DUMP" android:label="Misura navigation terms" />
+        <service android:name=".voice.live.VoiceService" android:exported="false" android:foregroundServiceType="microphone|mediaPlayback|location" />
     </application>
 </manifest>

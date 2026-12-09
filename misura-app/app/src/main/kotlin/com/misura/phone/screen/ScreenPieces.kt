@@ -1,5 +1,8 @@
 package com.misura.phone.screen
 
+import kotlinx.coroutines.flow.first
+import androidx.lifecycle.repeatOnLifecycle
+
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableStateOf
@@ -178,7 +181,32 @@ private const val QUIET_BARS = 0.22f
  */
 @Composable
 fun YourGo(modifier: Modifier = Modifier, size: androidx.compose.ui.unit.Dp = 14.u) {
-    val beat by rememberInfiniteTransition(label = "your go").animateFloat(0f, 1f, infiniteRepeatable(tween(2000, easing = M.ease)), label = "beat")
+    // Steps at the Home texture's 15 fps, not every display frame (3 Dec: at ~90 fps this ring alone added ~30% CPU on an idle Home).
+    var beat by remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
+    // Rests with Home's texture: REST_AFTER_MS after the last touch it ends its beat and stays a plain ring until the next touch
+    // (owner, 3 Dec: an idle Home redraws nothing; any beat redrew the whole screen ~12 times a second).
+    // Like the texture: still with system animations off, and a resume (Home key, unlock) counts as a touch (Codex P2/P3, 3 Dec).
+    val touchedAt = LocalTouchedAt.current
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    androidx.compose.runtime.LaunchedEffect(lifecycle) {
+        lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
+            // Read on every resume: the setting is changed in Settings, i.e. away from here. ponytail: a change while Home stays in
+            // front (adb) shows at the next resume; the texture's ContentObserver is the upgrade path if that ever matters.
+            if (android.provider.Settings.Global.getFloat(context.contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f) { beat = 1f; kotlinx.coroutines.awaitCancellation() }
+            val since = android.os.SystemClock.uptimeMillis()
+            var start = -1L
+            while (true) {
+                if (android.os.SystemClock.uptimeMillis() - maxOf(since, touchedAt()) > REST_AFTER_MS && beat > .97f) {
+                    val seen = touchedAt()
+                    androidx.compose.runtime.snapshotFlow { touchedAt() }.first { it != seen }
+                    start = -1L
+                }
+                androidx.compose.animation.core.withInfiniteAnimationFrameMillis { now -> if (start < 0) start = now; beat = M.ease.transform(((now - start) % 2000) / 2000f) }
+                kotlinx.coroutines.delay(TEXTURE_FRAME_MS)
+            }
+        }
+    }
     androidx.compose.foundation.Canvas(modifier.size(size).testTag(YOUR_GO_TAG)) {
         val w = this.size.width; val r = w * 0.27f; val stroke = w * 0.1f
         drawCircle(M.orange, r, style = androidx.compose.ui.graphics.drawscope.Stroke(stroke))
@@ -198,7 +226,7 @@ fun Thinking(modifier: Modifier = Modifier) = Box(modifier.fillMaxWidth().testTa
  * "n steps ›" opens the history. Both targets are at least 48 dp tall.
  */
 @Composable
-fun NavLine(back: String?, here: String, stepCount: Int, onBack: () -> Unit, onSteps: () -> Unit, modifier: Modifier = Modifier) {
+fun NavLine(back: String?, here: String, stepCount: Int, onBack: () -> Unit, onSteps: () -> Unit, modifier: Modifier = Modifier, title: Boolean = false) {
     Row(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
         if (back != null) Text("‹ $back", style = ST.nav, color = M.text, maxLines = 1,
             modifier = Modifier.heightIn(min = 48.dp).clickable(role = Role.Button, onClickLabel = "Back", onClick = onBack).padding(end = 12.u).wrapCenter())
@@ -210,7 +238,8 @@ fun NavLine(back: String?, here: String, stepCount: Int, onBack: () -> Unit, onS
         if (words != null || count != null) Row((if (back != null) Modifier.weight(1f) else Modifier).heightIn(min = 48.dp)
             .clickable(enabled = stepCount > 0, role = Role.Button, onClickLabel = "History", onClick = onSteps).padding(start = 12.u).wrapCenter(),
             horizontalArrangement = Arrangement.End) {
-            if (words != null) Text(words, style = ST.nav, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+            // [title]: a fixed screen name (Earlier, Notes), in small dot capitals in the Nothing look (§13).
+            if (words != null) Text(words, style = if (title && com.misura.phone.cards.Looks.nothing) ST.day else ST.nav, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
             if (count != null) {
                 // Large text on a narrow phone: "‹ Home" and "12 steps ›" can't share one line, so the count drops the word.
                 val full = if (words != null) " · $count" else count
@@ -271,3 +300,6 @@ fun AnswerText(line: String, modifier: Modifier = Modifier, cited: Say.Answer? =
     }
     sheet?.let { SourceDetails(it, sources, onPick = { s -> sheet = SourceSheet.One(s) }, onClose = { sheet = null }) }
 }
+
+/** When Home was last touched (uptime ms); outside Home it is always "now", so nothing there rests. */
+val LocalTouchedAt = androidx.compose.runtime.staticCompositionLocalOf<() -> Long> { { android.os.SystemClock.uptimeMillis() } }

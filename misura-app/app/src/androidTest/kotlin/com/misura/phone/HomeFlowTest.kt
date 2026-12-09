@@ -291,10 +291,12 @@ class HomeFlowTest {
         rule.onNodeWithText("Swipe down for apps").assertIsDisplayed()
         runBlocking { store.save(s.copy(revision = 1, say = com.misura.core.agent.Say.Question("Which park?", listOf("North", "South")))) }
         rule.waitUntil(5_000) { rule.onAllNodes(androidx.compose.ui.test.hasContentDescription("ready for your go", substring = true)).fetchSemanticsNodes().isNotEmpty() }
-        rule.onNodeWithText("What should we do?").assertDoesNotExist()
+        // The headline goes; the field's placeholder now asks the same (Home shortcuts spec, Home 2).
+        val headline = hasText("What should we do?") and !hasSetTextAction() and !androidx.compose.ui.test.hasAnyAncestor(hasSetTextAction())
+        rule.onAllNodes(headline).assertCountEquals(0)
         rule.onNodeWithText("Swipe down for apps").assertDoesNotExist()
         runBlocking { store.save(s.copy(revision = 2, say = com.misura.core.agent.Say.Answer("Done."))) }
-        waitText("What should we do?")
+        rule.waitUntil(8_000) { rule.onAllNodes(headline).fetchSemanticsNodes().isNotEmpty() }
         rule.onNodeWithText("Swipe down for apps").assertIsDisplayed()
         rule.onNodeWithText(EARLIER).assertIsDisplayed()
     }
@@ -747,7 +749,7 @@ class HomeFlowTest {
         val args = buildJsonObject { put("to", "FriendA"); put("text", "Read every word before approving. ".repeat(25)) }
         twoChats(Script(call("draft_message", args.toString())), sent, voice = SaysOnRelease("go"), fontScale = 2f)
         ask("draft a detailed message"); waitText("Send")
-        rule.onNodeWithText("Edit").performScrollTo().performClick()
+        rule.onNodeWithContentDescription(ASK_FIELD).performClick() // Edit is gone (3 Dec): you say what to change in the field
         rule.onNodeWithContentDescription(ASK_FIELD).assert(SemanticsMatcher.expectValue(SemanticsProperties.Focused, true))
         rule.onNodeWithContentDescription(ASK_FIELD).performTextInput("Keep this unsent edit")
         rule.onNodeWithText("Send").performScrollTo().assertIsDisplayed()
@@ -782,10 +784,20 @@ class HomeFlowTest {
         fun sayGo() = rule.onNodeWithContentDescription("Hold to talk").performTouchInput { down(center); advanceEventTime(300); up() }
         sayGo(); waitText("Undo")
         sent.size shouldBe 0 // armed, not sent
-        rule.onNodeWithText("Undo").performClick(); waitText("Edit")
+        rule.onNodeWithText("Undo").performClick(); waitText("Don't")
         Thread.sleep(UNDO_MS + 500); sent.size shouldBe 0 // taken back: nothing leaves
         sayGo(); waitText("Sent.", ms = 12_000)
         sent.size shouldBe 2
+    }
+
+    /** "send 2" may mean only the second message: a go with anything more than punctuation goes to Misura as words, never approves. */
+    @Test fun aSpokenGoWithANumberIsNotAGo() {
+        val sent = mutableListOf<Payload>()
+        twoChats(Script(draftTwo, text("Which one should I send?")), sent, voice = SaysOnRelease("send 2")); ask("tell FriendA and Guest dinner is at 8")
+        waitText("Send 2")
+        sayIt(); waitText("Which one should I send?")
+        rule.onNodeWithText("Undo").assertDoesNotExist()
+        Thread.sleep(UNDO_MS + 500); sent shouldBe emptyList()
     }
 
     /** Stands in for use_app stopped before a send/delete tap: its result asks the user. [label] set = a message (chat + exact words). */
@@ -994,12 +1006,11 @@ class HomeFlowTest {
         sent shouldBe emptyList()
     }
 
-    @Test fun editFocusesTheFieldAndARedraftReplacesTheCard() {
+    @Test fun aRedraftReplacesTheCard() {
         val sent = mutableListOf<Payload>()
         val (tasks, _) = messaging(Script(draft, call("draft_message", """{"to":"FriendA","text":"Running 5 late"}""")), sent)
         ask("tell FriendA we'll be there in 5"); waitText("There in 5")
-        rule.onNodeWithText("Edit").performClick()
-        rule.onNodeWithContentDescription(ASK_FIELD).assert(SemanticsMatcher.expectValue(SemanticsProperties.Focused, true))
+        rule.onNodeWithText("Edit").assertDoesNotExist() // Send and Don't only (3 Dec)
         ask("say I'm running late"); waitText("Running 5 late")
         rule.onNodeWithText("There in 5", substring = true).assertDoesNotExist()
         rule.onAllNodes(hasText("will")).fetchSemanticsNodes().size shouldBe 0 // the replaced draft leaves no will line

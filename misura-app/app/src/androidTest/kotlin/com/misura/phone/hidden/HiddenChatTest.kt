@@ -1,5 +1,6 @@
 package com.misura.phone.hidden
 
+import com.misura.core.agent.TurnOrigin
 import android.app.UiAutomation
 import android.os.ParcelFileDescriptor
 import android.view.accessibility.AccessibilityWindowInfo
@@ -24,6 +25,7 @@ import org.junit.After
 import org.junit.Before
 import org.junit.Test
 import kotlin.concurrent.thread
+import com.misura.phone.hands.CommitGate
 import org.junit.runner.RunWith
 
 /** Needs Shizuku running with Misura granted. Enables Misura's accessibility service itself. */
@@ -483,6 +485,25 @@ class HiddenChatTest {
         }
     }
 
+    /** The model records a cut-off thing by the first words of its title (long shop titles): the repair finds the tile by the same rule recording uses and records it, no extra model call. */
+    @Test fun aCutOffItemNamedByTheStartOfItsTitleIsStillRepaired(): Unit = runBlocking {
+        var calls = 0
+        val brain = object : com.misura.core.agent.Brain {
+            override suspend fun next(system: String, turns: List<com.misura.core.agent.Turn>, tools: List<com.misura.core.agent.ToolSpec>): com.misura.core.agent.BrainReply {
+                val t = turns.last().content.toString()
+                val list = when (calls++) {
+                    0 -> listOf("tap" to args("i" to at(t, "Tall shop")))
+                    1 -> listOf("item" to args("i" to at(t, "Gold lamp"), "title" to "Gold", "price" to "50 €"))
+                    else -> { listOf("done" to args("result" to "model said done")) }
+                }
+                return com.misura.core.agent.BrainReply.Calls(kotlinx.serialization.json.buildJsonObject {}, list.map { (name, a) -> com.misura.core.agent.ToolCall(null, name, a) })
+            }
+        }
+        val r = mk(brain, maxActions = 6, filesDir = ctx.filesDir).run(goal("count" to 1))
+        calls shouldBe 2
+        itemsOf(r).map { prim(it, "price") } shouldBe listOf("50 €")
+    }
+
     /** The title is on two tiles after the scroll would be needed: nothing is scrolled or guessed, the model gets the usual message. */
     @Test fun anAmbiguousCutOffTitleIsLeftToTheModel(): Unit = runBlocking {
         var told = ""; var calls = 0
@@ -789,6 +810,21 @@ class HiddenChatTest {
         hand.parkedSession shouldBe null
     }
 
+    /** A voice conversation's light is for work: while a screen waits for your yes nothing keeps the phone lit (Codex second re-check). */
+    @Test fun aParkedScreenLetsTheLightGo(): Unit = runBlocking {
+        seedChat()
+        val before = ScreenHold.wanted
+        try {
+            ScreenHold.wanted = { true }
+            var lit = false
+            val hand = parkHand(openFriend, { t -> lit = ScreenHold.held; typeText("hello there")(t) }, tapSend)
+            hand.run(parkGoal("send hello there to FriendB"))["askUser"].shouldNotBeNull()
+            lit shouldBe true
+            hand.parkedSession.shouldNotBeNull()
+            ScreenHold.held shouldBe false
+        } finally { ScreenHold.wanted = before; ScreenHold.closed() }
+    }
+
     /** After your yes the follow-up run goes on on the same screen: no second launch, the typed words are there, one tap, one message. */
     @Test fun afterYesTheSendRunGoesOnWhereItStopped(): Unit = runBlocking {
         seedChat()
@@ -953,6 +989,52 @@ class HiddenChatTest {
         // The parked task was moved over, not killed: the app is on the main screen, in front, and the user can read it.
         waitFor { ScreenReader.userIsInApp(TEST_PKG) } shouldBe true
         screen.taskDisplayOf(TEST_PKG) shouldBe 0
+        shell("am force-stop $TEST_PKG")
+    }
+
+    /**
+     * Home's route for a shortcut: the hand owns the fixture with a send card pending; openTarget brings the app to the real display, then the
+     * fixture's shortcut opens there, and the pending card is still pending (opening never answers or consumes it).
+     */
+    @Test fun parkedFixtureIsBroughtBackThenShortcutOpens(): Unit = runBlocking {
+        seedChat()
+        shell("am broadcast --include-stopped-packages -a com.misura.testapp.SHORTCUTS -p $TEST_PKG --es op publish")
+        shell("run-as $TEST_PKG rm -f files/opened.txt")
+        val hand = parkHand(openFriend, typeText("hello there"), tapSend)
+        val first = hand.run(parkGoal("send hello there to FriendB"))
+        val id = askId(first)
+        hand.parkedSession.shouldNotBeNull()
+        val asked = CommitGate::class.java.getDeclaredField("asked").also { it.isAccessible = true }
+        val pending = { (asked.get(hand.gate) as Map<*, *>).containsKey(id) }
+        pending() shouldBe true
+        val prior = com.misura.phone.MisuraGraph.bringParked
+        com.misura.phone.MisuraGraph.bringParked = hand::bringParked
+        try {
+            com.misura.phone.MisuraGraph.openTarget(ctx, com.misura.core.shortcut.Target.AppShortcut(TEST_PKG, "fx_a")) shouldBe true
+        } finally { com.misura.phone.MisuraGraph.bringParked = prior }
+        hand.parkedSession shouldBe null                  // the hand let go: the task moved
+        screen.taskDisplayOf(TEST_PKG) shouldBe 0         // and it lives on the real display
+        waitFor { shell("run-as $TEST_PKG cat files/opened.txt").trim() == "opened=fx_a" } shouldBe true
+        pending() shouldBe true                           // the approval card was neither consumed nor answered
+        shell("am broadcast --include-stopped-packages -a com.misura.testapp.SHORTCUTS -p $TEST_PKG --es op remove")
+        shell("am force-stop $TEST_PKG")
+    }
+
+    /** A shortcut that is gone is refused before the handoff: the parked screen stays held, not moved to the main display. */
+    @Test fun missingShortcutLeavesTheParkedScreenHeld(): Unit = runBlocking {
+        seedChat()
+        shell("am broadcast --include-stopped-packages -a com.misura.testapp.SHORTCUTS -p $TEST_PKG --es op publish")
+        val hand = parkHand(openFriend, typeText("hello there"), tapSend)
+        askId(hand.run(parkGoal("send hello there to FriendB")))
+        hand.parkedSession.shouldNotBeNull()
+        val prior = com.misura.phone.MisuraGraph.bringParked
+        com.misura.phone.MisuraGraph.bringParked = hand::bringParked
+        try {
+            com.misura.phone.MisuraGraph.openTarget(ctx, com.misura.core.shortcut.Target.AppShortcut(TEST_PKG, "fx_none")) shouldBe false
+        } finally { com.misura.phone.MisuraGraph.bringParked = prior }
+        hand.parkedSession.shouldNotBeNull()
+        screen.taskDisplayOf(TEST_PKG) shouldNotBe 0
+        shell("am broadcast --include-stopped-packages -a com.misura.testapp.SHORTCUTS -p $TEST_PKG --es op remove")
         shell("am force-stop $TEST_PKG")
     }
 
@@ -1198,17 +1280,55 @@ class HiddenChatTest {
         wordless.stopped(); gone() shouldBe true
     }
 
-    /** The list puts another item under the approved Delete while the screen waits: the yes does not cover it (Codex review). */
-    @Test fun aYesDoesNotCoverAnotherItemMovedUnderTheSameButton(): Unit = runBlocking {
+    /** Spotify 4 Dec: its play button's node lies outside its parent's box; every tap was refused as "the screen changed". */
+    @Test fun aControlOutsideItsParentsBoxIsTapped(): Unit = runBlocking {
+        val hand = parkHand(page("Header page"), { t -> "tap" to args("i" to at(t, "Shuffle")) }, finish)
+        hand.run(parkGoal("shuffle"))
+        // What the hand saw after its tap: the press landed, no "screen changed" refusal.
+        ("Status: shuffled" in shown.last()) shouldBe true
+        ("screen changed" in shown.last()) shouldBe false
+        hand.stopped(); gone() shouldBe true
+    }
+
+    /** Deleting stays on the phone: it needs no card (owner, 1 Dec 2026). Red before: the Delete tap stopped for a yes and nothing was deleted. */
+    @Test fun aDeleteGoesThroughWithoutACard(): Unit = runBlocking {
+        val hand = parkHand(page("Gate page"), { t -> "tap" to args("i" to nth(t, "Delete", 0)) }, { _ -> "done" to args("result" to "ok") })
+        val r = hand.run(parkGoal("delete item a"))
+        r["askUser"] shouldBe null
+        check("Status: deleted A" in shown[2]) { shown[2] }
+        hand.stopped()
+    }
+
+    /** One request deletes one thing without a card; a second delete in it asks and names its row (phone, 1 Dec: "delete the timer" took three). Red before: both went. */
+    @Test fun aSecondDeleteInOneRequestAsksAndNamesTheItem(): Unit = runBlocking {
         val del = { t: String -> "tap" to args("i" to nth(t, "Delete", 0)) }
         val hand = parkHand(page("Gate page"), del, del)
-        val first = hand.run(parkGoal("delete item a"))
-        prim(first["askUser"] as JsonObject, "line") shouldBe "testapp: tap “Delete” beside “Item A”?" // the card says which Delete
+        val r = hand.run(parkGoal("delete item a"))
+        prim(r["askUser"] as JsonObject, "line") shouldBe "testapp: tap “Delete”? · Item B"
+        statusOnScreen() shouldBe "Status: deleted A"
+        hand.stopped(); gone() shouldBe true
+    }
+
+    /** "Keep it" said while the model chose a Delete: no card guards a delete any more, so the new words must stop the tap (Codex review, 1 Dec). */
+    @Test fun newWordsStopADeleteThatNeedsNoCard(): Unit = runBlocking {
+        lateinit var hand: com.misura.phone.hands.UseApp
+        hand = parkHand(page("Gate page"), { t -> hand.steer("no, keep it"); "tap" to args("i" to nth(t, "Delete", 0)) }, { _ -> "done" to args("result" to "ok") })
+        hand.run(parkGoal("delete item a"))
+        check("the user said something new" in shown[2]) { shown[2] }
+        check("Status: deleted A" !in shown.joinToString("\n")) { shown.last() }
+        hand.stopped()
+    }
+
+    /** The list puts another item under the approved Pay while the screen waits: the yes does not cover it (Codex review). */
+    @Test fun aYesDoesNotCoverAnotherItemMovedUnderTheSameButton(): Unit = runBlocking {
+        val del = { t: String -> "tap" to args("i" to nth(t, "Pay", 0)) }
+        val hand = parkHand(page("Gate page"), del, del)
+        val first = hand.run(parkGoal("pay item a"))
         hand.answered(askId(first), yes = true)
         shell("am broadcast -a com.misura.testapp.FLIP -p $TEST_PKG --ez swap true")
         val d = screen.taskDisplayOf(TEST_PKG).shouldNotBeNull()
         check(waitFor { ScreenReader.root(d)?.findAccessibilityNodeInfosByText("Item C")?.isNotEmpty() == true })
-        hand.run(parkGoal("delete item a"))["askUser"].shouldNotBeNull()
+        hand.run(parkGoal("pay item a"))["askUser"].shouldNotBeNull()
         statusOnScreen() shouldBe "Status: none"
         hand.stopped(); gone() shouldBe true
     }
@@ -1276,14 +1396,14 @@ class HiddenChatTest {
 
     /** Record 101 approved; the table puts 202 under the same Delete: the yes does not cover it. */
     @Test fun aNumberedRecordKeepsItsIdentity(): Unit = runBlocking {
-        val del = { t: String -> "tap" to args("i" to nth(t, "Delete", 0)) }
+        val del = { t: String -> "tap" to args("i" to nth(t, "Pay", 0)) }
         val hand = parkHand(page("Records"), del, del)
-        val first = hand.run(parkGoal("delete record 101"))
+        val first = hand.run(parkGoal("pay record 101"))
         hand.answered(askId(first), yes = true)
         shell("am broadcast -a com.misura.testapp.FLIP -p $TEST_PKG --ez swap true")
         val d = screen.taskDisplayOf(TEST_PKG).shouldNotBeNull()
         check(waitFor { ScreenReader.root(d)?.findAccessibilityNodeInfosByText("202")?.isNotEmpty() == true })
-        hand.run(parkGoal("delete record 101"))["askUser"].shouldNotBeNull()
+        hand.run(parkGoal("pay record 101"))["askUser"].shouldNotBeNull()
         statusOnScreen() shouldBe "Status: none"
         hand.stopped(); gone() shouldBe true
     }
@@ -1296,15 +1416,15 @@ class HiddenChatTest {
         check("Status: searched lamps" in shown[3]) { shown[3] }
     }
 
-    /** A yes for Delete on row A neither deletes row B in the same goal nor carries over to another goal. */
+    /** A yes for Pay on row A neither pays row B in the same goal nor carries over to another goal. */
     @Test fun aYesForOneRowCoversNeitherAnotherRowNorAnotherGoal(): Unit = runBlocking {
-        val hand = parkHand(page("Gate page"), { t -> "tap" to args("i" to nth(t, "Delete", 0)) }, { t -> "tap" to args("i" to nth(t, "Delete", 1)) },
-            page("Gate page"), { t -> "tap" to args("i" to nth(t, "Delete", 0)) })
-        val first = hand.run(parkGoal("delete item a"))
+        val hand = parkHand(page("Gate page"), { t -> "tap" to args("i" to nth(t, "Pay", 0)) }, { t -> "tap" to args("i" to nth(t, "Pay", 1)) },
+            page("Gate page"), { t -> "tap" to args("i" to nth(t, "Pay", 0)) })
+        val first = hand.run(parkGoal("pay item a"))
         hand.answered(askId(first), yes = true)
-        hand.run(parkGoal("delete item a"))["askUser"].shouldNotBeNull() // resumed, row B: asks again
+        hand.run(parkGoal("pay item a"))["askUser"].shouldNotBeNull() // resumed, row B: asks again
         statusOnScreen() shouldBe "Status: none"
-        hand.run(parkGoal("delete item b"))["askUser"].shouldNotBeNull() // another goal, fresh screen, row A: asks again
+        hand.run(parkGoal("pay item b"))["askUser"].shouldNotBeNull() // another goal, fresh screen, row A: asks again
         statusOnScreen() shouldBe "Status: none"
         hand.stopped(); gone() shouldBe true
     }
@@ -1693,7 +1813,7 @@ class HiddenChatTest {
                 }
                 val agent = com.misura.core.agent.Agent(store, main, listOf(hand), System::currentTimeMillis, scope, turnTimeoutMs = 300_000)
                 shell("logcat -c")
-                val id = agent.start("gyms near me")
+                val id = agent.start("gyms near me", TurnOrigin.OWNER)
                 var ended = false
                 repeat(900) { if (!ended) { ended = store.load(id)?.status != com.misura.core.agent.SessionStatus.THINKING; if (!ended) delay(200) } }
                 check(ended) { "turn never ended" }

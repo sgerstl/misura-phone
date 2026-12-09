@@ -1,10 +1,14 @@
 package com.misura.phone.hands
 
-/** Words on a button that mean the tap does something you can't take back, or that goes out to someone. English and German. */
+/** Words on a button that mean the tap goes out to someone or costs money. English and German. Deleting stays on the phone and needs no card (owner, 1 Dec 2026). */
 private val COMMIT = setOf(
-    "send", "pay", "buy", "purchase", "order", "book", "delete", "remove", "submit", "post", "publish", "checkout", "transfer", "call", "share", "unsubscribe", "uninstall",
-    "senden", "absenden", "bezahlen", "zahlen", "kaufen", "bestellen", "buchen", "löschen", "entfernen", "posten", "veröffentlichen", "überweisen", "anrufen", "teilen",
+    "send", "pay", "buy", "purchase", "order", "book", "submit", "post", "publish", "checkout", "transfer", "call", "share", "unsubscribe", "uninstall",
+    "senden", "absenden", "bezahlen", "zahlen", "kaufen", "bestellen", "buchen", "posten", "veröffentlichen", "überweisen", "anrufen", "teilen",
 )
+
+/** Deleting stays on the phone: the first delete of a request needs no card, a second one in it asks (owner, 1 Dec 2026). */
+private val DELETE = setOf("delete", "remove", "löschen", "entfernen")
+fun deleteWord(words: String): String? = Regex("[\\p{L}]+").findAll(words.lowercase()).map { it.value }.firstOrNull { it in DELETE }
 
 /** The commit word on a button, or null. Whole words only ("Sender" and "Bookmarks" don't count). Reads the visible text and the hidden label, so an arrow-only send button counts. */
 fun commitWord(words: String): String? = Regex("[\\p{L}]+").findAll(words.lowercase()).map { it.value }.firstOrNull { it in COMMIT }

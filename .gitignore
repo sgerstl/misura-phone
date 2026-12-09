@@ -26,3 +26,6 @@ probe/
 *.log
 *.hprof
 __pycache__/
+
+# Nothing Glyph SDK (no licence file): local only, never committed
+misura-app/app/libs-local/

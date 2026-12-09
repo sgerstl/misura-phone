@@ -35,10 +35,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.dp
 import com.misura.core.agent.Citation
-import com.misura.phone.cards.Hanken
-import com.misura.phone.cards.Jost
+import com.misura.phone.cards.Label
+import com.misura.phone.cards.Sans
+import com.misura.phone.cards.Title
 import com.misura.phone.cards.M
-import com.misura.phone.cards.Plex
 import com.misura.phone.cards.T
 import com.misura.phone.cards.s
 import com.misura.phone.cards.u
@@ -68,7 +68,7 @@ fun hostOf(url: String): String = runCatching { URI(url).host }.getOrNull()?.rem
 
 const val SHOWN_SOURCES = 3
 const val SOURCE_TAGS_TAG = "sourceTags"
-private val tagText = TextStyle(fontFamily = Plex, fontSize = 8.s, color = M.text)
+private val tagText get() = TextStyle(fontFamily = Label, fontSize = 8.s, color = M.text)
 
 /** One line of tags under a sourced answer: "1 site" for the first three sources, then "+N" for the rest. */
 @OptIn(ExperimentalLayoutApi::class)
@@ -108,7 +108,7 @@ fun SourceDetails(sheet: SourceSheet, sources: List<Source>, onPick: (Source) ->
                 is SourceSheet.One -> {
                     val s = sheet.source
                     Text("${s.n}", style = tagText, color = M.orange)
-                    Text(s.title, style = TextStyle(fontFamily = Jost, fontSize = 17.s, fontWeight = FontWeight(500), color = M.text),
+                    Text(s.title, style = TextStyle(fontFamily = Title, fontSize = 17.s, fontWeight = FontWeight(500), color = M.text),
                         modifier = Modifier.padding(top = 3.u, bottom = 3.u))
                     Text(s.url, style = tagText.copy(color = M.text2, textDirection = TextDirection.Ltr))
                     Row(Modifier.padding(top = 11.u), horizontalArrangement = Arrangement.spacedBy(6.u)) {
@@ -130,5 +130,5 @@ fun SourceDetails(sheet: SourceSheet, sources: List<Source>, onPick: (Source) ->
 private fun Pill(label: String, edge: Color, ink: Color, onClick: () -> Unit, modifier: Modifier) =
     Box(modifier.heightIn(min = 48.dp).border(1.5.dp, edge, RoundedCornerShape(50)).clickable(role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center) {
-        Text(label, style = TextStyle(fontFamily = Hanken, fontSize = 9.5.s, fontWeight = FontWeight(500)), color = ink)
+        Text(label, style = TextStyle(fontFamily = Sans, fontSize = 9.5.s, fontWeight = FontWeight(500)), color = ink)
     }

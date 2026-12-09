@@ -25,8 +25,9 @@ Status: rewritten 11 Nov 2026 for the "screen talks, cards ask" model. Sits unde
 | `text-2` | #adaaa8 | Labels, steps in progress, line icons |
 | `paper` | #efeeec | Option tiles, light controls |
 | `ink` | #110f0e | Text on paper and on orange |
-| `orange` | #f47b30 | Commit fill, forward outline + label, active pin, selected edge, Misura's dot, failed ✕ |
+| `orange` | #f47b30 | Commit fill, forward outline + label, active pin, selected edge, Misura's dot, failed ✕, the current position on a progress strip (the next-up tile's "now" segment) |
 | `outline` | #82807e | Grey outline button edge |
+| `tile-label` | #adaaa8 (Misura) / #d71921 (Nothing) | The next-up tile's label: text-2 in Misura's look, the accent red in Nothing's (a widget header, §13) |
 | `you` | #4285f4 | Your location on maps, nothing else |
 | `star` | #fbbc04 | Rating star, nothing else |
 
@@ -86,7 +87,9 @@ Plain text on `screen`. Tappable only to open or show more (nav line, steps → 
 
 Bars: a smooth 4–6 px bar is allowed for a quantity against a goal (steps of 10,000). Task progress is never a bar or meter; it's steps.
 
-App marks: a step that works through an app shows **that app's own one-colour mark** (the themed-icon layer apps ship for Android 13+, read from the installed app), tinted `text-2`, 16 px. If the app has none, or the step isn't one app, it falls back to a line icon. Line icons: thin single-colour (1.4 stroke, 16 px) in `text-2`: pin (maps), search (web look-up), bookmark (a note kept or forgotten), star (reviews), bowl (restaurant), calendar, chat (messages), heart (health), grid+ (widget), car (rides). No coloured app badges. Misura itself is the orange dot.
+**Misura's own mark** (6 Dec, owner pick): the **orbit** frozen: the orange core dot with two orbs on one orbit, opposite (core r .19 of the box; orbs r .105 at 75% and .085 at 50%, orbit .37, at −55° and 125°). The orbs are larger than in the moving sign so they hold at status-bar size. App icon: orange on `#0A0908` (adaptive, mark 45 dp in the 108 dp canvas), monochrome layer for themed icons. Notifications show the state, never the bare mark: ✓ result or done, empty ring needs you, ✕ problem, the orbit while working, the listening bars during a voice conversation; accent orange. The plain dot stays the site favicon and Misura's voice on cards; it is never a status-bar icon (Android's overflow sign is a dot).
+
+App marks: a step that works through an app shows **that app's own one-colour mark** (the themed-icon layer apps ship for Android 13+, read from the installed app), tinted `text-2`, 16 px. If the app has no such layer, the solid shape of its icon's foreground is the mark when it covers 2–60% of the 72 dp safe zone (a small logo on a background, not a picture filling the icon; occupancy only). Otherwise, or when the step isn't one app, it falls back to a line icon. Line icons: thin single-colour (1.4 stroke, 16 px) in `text-2`: pin (maps), search (web look-up), bookmark (a note kept or forgotten), star (reviews), bowl (restaurant), calendar, chat (messages), heart (health), grid+ (widget), car (rides). No coloured app badges. Misura itself is the orange dot.
 
 ## 4. Cards
 
@@ -114,7 +117,7 @@ Problem = question card after a ✕ step: what failed, whether anything went out
 |---|---|---|
 | Commit | solid `orange`, `ink` label, trailing → | Sends, books, creates. Label names every effect ("Book & send", "Add to home"). At most one per screen |
 | Forward | `orange` 1.5 px outline and label | Moves forward, nothing sent (Reserve, Draft a nudge) |
-| Secondary | `outline` 1.5 px edge, `text` label | Anything else (Edit, Change, Directions, Not now) |
+| Secondary | `outline` 1.5 px edge, `text` label | Anything else (Don't, Change, Directions, Not now) |
 | Option | `paper` tile, `ink` label | One of several to pick |
 
 ### States (every tappable element)
@@ -137,7 +140,7 @@ Long-press a card (and a TalkBack action with the same items): Open in app (e.g.
 
 Only a horizontal drag starting on the line counts; the line follows the finger 1:1. Keep mandatory system gesture edge zones for Android, vertical scrolling and tap-to-open. Behind the line a `surface` band grows from the right, inset 3 u top/bottom and 6 u right, with 8 u corners, and it runs out to the screen edge (the lines sit inside the side padding). Right aligned at 18 u: an 11 u drawn cross (1.6 u stroke), 6 u gap, and Dismiss in task-line size, weight 600. Cross and word fade from 14 to 40 u travel, `text-2` until past half the line width, then `text`. No orange or new colour.
 
-Release past halfway: slide out in 200 ms, then collapse height in 180 ms; the bottom-anchored home lines above settle. Shorter swipe returns in 180 ms with the mockup’s spring-like ease. System animator scale applies; disabled animations remove without movement. TalkBack offers Dismiss on the same line that opens the task.
+Release past halfway: slide out in 200 ms, then collapse height in 180 ms; the bottom-anchored home lines above settle. Shorter swipe returns in 180 ms with the mockup’s spring-like ease. System animator scale applies; disabled animations remove without movement. TalkBack offers Dismiss on the same line that opens the task. The waiting message card takes the same swipe with the word Don't (3 Dec): it leaves the messages unsent ("Left it."), never while Undo counts down or a send runs.
 
 Dismiss stops running agent work, keeps a waiting draft, and persists into Earlier across restart; a grouped working line dismisses its represented tasks. In Earlier, the same gesture and TalkBack action say Delete: permanently remove the conversation, saved turns and item photos, with no undo. Discard waiting drafts first; nothing is sent by either action. Already approved sends keep their controller evidence and cannot be recalled. Opening alone keeps dismissal; new words follow the existing old-task rules, and a fresh go on the reopened draft lets its list continue.
 
@@ -156,7 +159,8 @@ Dismiss stops running agent work, keeps a waiting draft, and persists into Earli
 | Detail | Nav line (‹ back) · place detail filling the screen |
 | Approve | Nav line · echo (+ *will* steps if the tap does several things) · question card at the bottom |
 | Done | Nav line · outcome + ✓ steps; no card |
-| Home | "Now" group on top (clock left, compact widgets right) · at the bottom: open tasks as lines (ring = ready for your go, ✕ = failed, orbit = running; one running task by name, several as "Working on 3 things"), then "Earlier ›" (all tasks) · cards above them only for what comes to you or runs on a clock |
+| Home | "Now" group on top (clock left, compact widgets right) · at the bottom: open tasks as lines (ring = ready for your go, ✕ = failed, orbit = running; one running task by name, several as "Working on 3 things"), then kept shortcuts as lines (app's one-colour mark in `text-2`, 16 u, line-icon fallback; all white, no highlight; tap = opens its target straight away; with no target, a new task with the saved words; a target that will not open falls back to the saved words, or, with none, shows "Couldn't open. Try again." under the line and the line stays; swipe = Remove; long-press opens a menu with one item, "Remove from Home", on shortcut lines only), then "Earlier ›" (all tasks) · **at most 4 lines above Earlier, tasks included** (yours → failed → running → shortcuts, at most 3 shortcuts; "Earlier · n still open" counts tasks only) · with any line on Home the headline goes and the field's one-line placeholder asks "What should we do?" · cards above them only for what comes to you or runs on a clock |
+| App list menu | Long-press on an app row: one rounded popup above the row. Each published shortcut is a **split row**: its name (opens, flex) · hairline divider (`outline` at 20%) · "+ Home" (14 sp, `text-2`; "On Home" in `text` once kept), both parts at least 48 dp and separate accessible nodes ("Open X", "Add X to Home" / "Remove X from Home"). Then a divider, "Add to Home" / "On Home · remove" for the app (not for Misura-made items), Pin, App info. **Home full:** the popup switches to "Home is full. Replace one:", the three kept (mark + title) and Cancel; no least-recently-used guess. The menu stays open in every outcome, no toast: the row flips and "Added to Home" is announced politely; a storage failure shows its message inline in the menu. |
 | Locked | Sleep screen: redacted compact cards (no message text, names per setting); any control opens unlock, then the review |
 
 **Form factors** (same pieces, same rules): 3a 1080×2392 (build, demo): taller map, bigger photo mosaic, more empty screen on approve/done with cards kept at thumb height. Square 584×706 (landing page): map is a strip, steps fit one row.
@@ -197,6 +201,8 @@ Working (steps ●) → needs you (card rises, one buzz) → committing (steps �
 10. **Accessibility:** TalkBack label and role per piece; reading order nav → said/echo → steps → card (label, title, body, actions); step changes announced without stealing focus; accessible actions instead of swipe and long-press; 48 dp targets; reduced motion.
 
 ## 10. Decisions
+
+- 3 Dec (night): message card = **Send** (Commit) + **Don't** (Secondary, grey outline); Edit is gone (say the change in the field; tap-into-text editing comes later with its own mockup and owner go). After a spoken go Undo takes Don't's place for 3 s. Swipe left on the waiting card = Don't (task-line swipe, variant C), TalkBack action "Don't". Every decline (Don't, swipe, spoken no, "don't send") ends on "Left it.". No mockup: button copy + the existing swipe (owner).
 
 - 16 Nov (afternoon): task swipe uses variant C: grey surface band, cross + word, brightens past half width; Dismiss keeps the task in Earlier, Delete there is permanent. No undo; TalkBack actions and system gesture edges included.
 
@@ -257,3 +263,35 @@ SYSTEM §5 owns completion/evidence. Physical voice calibration, daylight/frame 
 Owner approved compact required author credits inside photos. Use a 10 sp reading-face tag with 12 sp line height, paper text on a dark 82% backing, 4 dp / 2 dp inner padding, and preserved author links. Full names wrap and remain scroll-accessible at large font scales; credit only displayed photos. No separate metadata line under the image. This scoped metadata-size exception leaves global native roles/tokens unchanged. Google Places requires supplied author attribution wherever its image is displayed (https://developers.google.com/maps/documentation/places/web-service/place-photos).
 
 Place previews reserve the same media/title/facts/reason slots, including missing media; the photo-free PICK shares the title row. Bound card scrolling on short/large-font screens rather than clipping text. Map expansion resizes the existing native map in place and preserves camera/selection. Misura settings uses the normal app row; accepted app-list motion, lighting and keyboard ownership remain frozen. Home task rows have transparent foregrounds over ASCII; reveal cue and swipe/TalkBack actions remain.
+
+## 13. Looks (7 Dec 2026)
+
+Misura draws in one of two looks. Layout, motion, states and every rule above stay the same; only type, colour and the Home texture change. Picked in Misura settings (**Look**); the choice is stored on the phone and open screens redraw.
+
+- **Misura** (everywhere): the tokens and type in §2.
+- **Nothing** (only offered where Nothing OS's fonts are on the phone; the default there until the owner picks): for people who chose a Nothing phone for its design.
+  - **Colour:** screen #000000, surface #1c1c1c, sunk #141414, text #ffffff, text-2 #9b9b9b, outline #7a7a7a; the one accent is Nothing red #d71921 (orange's role, same rules: solid commits, outline moves forward).
+  - **Type:** Geist (OFL, shipped) for everything read; weights that are 300 in Misura draw at 400. Ndot only for small labels (card label, Home's date as "MON, 7 DEC") and the clock (Ndot 57, 40 at K); small labels use Nothing's caps cut (NDot55Caps), always capitals as in Nothing OS. NType82 serif only for big numbers and short result words (the big word on a card, a short outcome); never for card titles or names. Ndot and NType82 are read from Nothing OS at runtime and never shipped (no licence to redistribute).
+  - **Lines (Earlier, open tasks):** what you asked in text, the dot in red, the task's state in text-2; screen names (Earlier, Notes) in small dot capitals.
+  - **Cards:** rounder (card corner at least 20 u, like Nothing's widgets; inner tiles stay concentric). Buttons are pills: commit = white with black text (Nothing's "on"), forward = white outline, secondary = grey pill (#2a2a2a); red is no longer a button colour, it stays for the selected pin, the reason dot, "needs you" and failures. Card titles in Geist semibold (17 at K): the serif breaks on names written in capitals, which places often are, and Nothing OS sets it only in mixed case and big numbers. Place facts stay one quiet line as in Misura's look (7 Dec: grey chips were tried and dropped, too crowded). A little more air between name, facts and reason (5 u). PICK and the photo credit are small black pills; the dot font's extra room above its capitals is trimmed so PICK sits centred. Same limits as Misura's cards: one-line title, one-line facts, three-line reason, every carousel card one height (checked at 130 % text).
+  - **Texture:** the same Home atmosphere field and states (rest, listening, working, quiet, fades), drawn as a dot-matrix display: square 8 dp grid, each cell's strength picks a dot size instead of a character, no wobble, white at 55 % of the cell's alpha, red only in the densest cells.
+  - Reference: NOS 5 lock screen, Quick Settings and Home (private design folder); the owner accepted the HTML mockup on 7 Dec.
+  - **Accent jobs added 8 Dec:** the current position on a progress strip (both looks: orange in Misura's, red in Nothing's); a widget's header label (Nothing look only: red, as Nothing's own widgets; in Misura's look the same label is text-2, token `tile-label`).
+
+### Next-up tile (8 Dec 2026)
+
+One temporary tile on Home under the clock and date, full card width, filled from the calendar (rules and windows: SYSTEM decisions log 8 Dec). Anatomy: top row = label (left) and the target app's one-colour mark (right); title; bottom row = detail (left) and one verb button (right): Open trip, Join, Navigate, Open event. While a trip is under way, a 14-segment strip (8 u high, 3 u gaps, 2 u corners) sits in the button row: done = `text`, now = `orange` (red in Nothing), remaining = `bar-off`. One line each for label, title and detail; the tile never wraps and within each state, short and long copy keep one height at 130 % text (the on-the-way tile has the extra strip row).
+
+| | Misura | Nothing |
+|---|---|---|
+| Surface, corner | `surface`, card radius | #1c1c1c, at least 20 u |
+| Label | Hanken 11.5, text-2 | NDot55Caps, red, capitals |
+| Title | Jost 17/700 | Geist 600 17 |
+| Detail | Hanken 14/400, text-2 | Geist 400, text-2 |
+| Button | forward: orange outline | forward: white outline pill |
+
+The tile is not tappable as a whole (only its button opens), swipes away like a task line (Hide), and yields first when Home is short of space.
+
+### Two looks: how UI changes are made (rule, 8 Dec)
+
+Every UI change covers both looks. New UI is built once through the tokens (`M`, `T`, `ST` in `cards/CardViews.kt`; the look in `cards/Look.kt`), never with a literal colour or font. A look-specific difference is either a token or an in-component branch on `Looks.nothing`, and every branch is listed in this section (current branches: Nothing's capitals and dot font on small labels, including the tile label; the Nothing split of task lines at the first " · "; the Nothing texture drawn as dots; Nothing's pill buttons and rounder cards). Every mockup shows both looks, and every component test renders both.

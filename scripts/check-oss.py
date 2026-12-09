@@ -22,7 +22,13 @@ DEBUG_EXPORTED = {
     ("activity", ".debug.ProbeActivity"): "android.permission.DUMP",
     ("activity", ".debug.ExperimentActivity"): "android.permission.DUMP",
     ("activity", ".debug.HiddenScreenProbeActivity"): "android.permission.DUMP",
+    # Opened by the Bluetooth stack on a headset's button; no ordinary app holds this permission.
+    ("activity", ".voice.live.VoiceEntry"): "android.permission.BLUETOOTH_PRIVILEGED",
+    # Shows Google's navigation terms once, opened over adb.
+    ("activity", ".nav.NavTermsActivity"): "android.permission.DUMP",
 }
+# Debug components nothing outside the app can reach.
+DEBUG_INTERNAL = {("service", ".voice.live.VoiceService"), ("provider", ".nav.PocketGuideInit"), ("service", ".nav.NavFeedService")}
 
 # SHA-256 of NFKC/casefolded ASCII words joined by one space. Known values only;
 # this cannot discover arbitrary names or certify private Git history.
@@ -39,6 +45,12 @@ IDENTIFIER_WORD_LIMIT = 8
 # Reviewed complete source lines, including DEBUG guards for content-bearing logs.
 # New/changed logging needs review; this is a finite sink check, not Kotlin dataflow analysis.
 REVIEWED_LOG_LINES = {
+    # Pin changes of the shortcut keeper: fixed sentences and an exception class name, no shortcut or app names (27 Nov).
+    "misura-app/app/src/main/kotlin/com/misura/phone/shortcut/ShortcutKeeper.kt": {
+        "493d68c23518890b991ba4082eda7ab894791c735707732635ebcf867c86640e",
+        "a86302ee2165717f0edb49bbf3456e70c09ff516fbbfcde62ad14ca8c7fef6fe",
+        "a9ebeb379e369f73da587dbf821b1349889e841737adad5d808b0ae506849b11",
+    },
     # A lost gesture answer: a fixed sentence and a duration, no screen words (26 Nov).
     "misura-app/app/src/main/kotlin/com/misura/phone/hidden/HiddenInput.kt": {
         "2498a05851b5b30cd4c56717d2bc217adad8a105a459b4d61b78010efb9ddef1",
@@ -129,7 +141,7 @@ def check_exported_components(manifest, expected, exact=False):
                 assert component.find("path-permission") is None, "provider permission override"
             exported[identity] = component.get(ANDROID + "permission", application.get(ANDROID + "permission"))
     assert exported == expected, "exported component/permission allowlist changed"
-    assert not exact or len(components) == len(expected), "unexpected debug component"
+    assert not exact or set(identities) == set(expected) | DEBUG_INTERNAL, "unexpected debug component"
 
 
 def check_main_logging(path, source):
@@ -187,7 +199,7 @@ def main():
     for attr in ("allowBackup", "fullBackupContent", "usesCleartextTraffic"):
         assert app.get(ANDROID + attr) == "false", f"main manifest must deny {attr}"
     assert app.get(ANDROID + "dataExtractionRules") == "@xml/data_extraction_rules"
-    assert all(".debug." not in c.get(ANDROID + "name", "") for c in app)
+    assert all(".debug." not in c.get(ANDROID + "name", "") and ".voice.live." not in c.get(ANDROID + "name", "") for c in app)
     assert "android.permission.WRITE_CONTACTS" not in {p.get(ANDROID + "name") for p in main.findall("uses-permission")}
     check_exported_components(main, MAIN_EXPORTED)
     check_exported_components(debug, DEBUG_EXPORTED, exact=True)

@@ -6,6 +6,9 @@ sealed interface Screen {
     data class Detail(val placeId: String) : Screen
     data object FullMap : Screen
     data object History : Screen
+    /** Debug builds only: the owner's notes, opened from Home beside Earlier (no task is open). */
+    data object Notes : Screen
+    data class Note(val id: String) : Screen
 }
 
 /** Immutable so the UI can hold it in Compose state; [index] = the carousel card you're on (kept across detail and back). */
@@ -89,6 +92,8 @@ fun backLabel(s: Session, facts: Map<String, PlaceFact>, nav: Nav): String {
         is Screen.Detail -> facts[under.placeId]?.label ?: "Back"
         Screen.FullMap -> "Map"
         Screen.History -> "Steps"
+        Screen.Notes -> "Notes"
+        is Screen.Note -> "Note"
     }
 }
 

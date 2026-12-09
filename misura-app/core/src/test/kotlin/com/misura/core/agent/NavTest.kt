@@ -55,6 +55,12 @@ class NavTest {
         listOf("no", "go ahead and tell her I'm late", "don't send", "", "going", "send it to Guest instead").forEach { isGo(it) shouldBe false }
     }
 
+    /** Only punctuation is dropped before matching: a number, a symbol or any other word qualifies the go, so it is no go. */
+    @Test fun aQualifiedGoIsNoGo() {
+        listOf("send 2", "Send 2.", "send #2", "yes 1", "go 3", "send ²", "send 👍").forEach { isGo(it) shouldBe false }
+        listOf("Yes—send it.", "“Send it!”", "yes-send", "Yes,\tsend them", "send\uD800\uDD00", "send\u00A0it").forEach { isGo(it) shouldBe true }
+    }
+
     @Test fun aCardOfSeveralMessagesHasOneStateForHome() {
         cardState(listOf(T.NEEDS_APPROVAL, T.NEEDS_APPROVAL)) shouldBe T.NEEDS_APPROVAL
         cardState(listOf(T.DONE, T.EXECUTING)) shouldBe T.EXECUTING
@@ -74,6 +80,14 @@ class NavTest {
         backLabel(session, facts, Nav().open(Screen.FullMap)) shouldBe "3 places"
         backLabel(session, facts, Nav().open(Screen.Detail("A")).open(Screen.FullMap)) shouldBe "Namsan"
         backLabel(s(), facts, Nav().open(Screen.History)) shouldBe "Back"
+    }
+
+    @Test fun backLabelNamesTheNotesScreens() {
+        // Notes sit on Home (no task): the label under the top screen is what back returns to.
+        val nav = Nav().open(Screen.Notes).open(Screen.Note("n1"))
+        backLabel(s(), emptyMap(), nav) shouldBe "Notes"
+        backLabel(s(), emptyMap(), nav.back()!!) shouldBe "Back"
+        backLabel(s(), emptyMap(), Nav().open(Screen.Notes).open(Screen.Note("n1")).open(Screen.History)) shouldBe "Note"
     }
 
     @Test fun homeLineHidesOldAnswers() {

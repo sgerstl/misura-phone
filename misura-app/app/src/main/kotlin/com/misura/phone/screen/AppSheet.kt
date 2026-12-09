@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.Process
 import android.provider.Settings
 import android.widget.Toast
+import kotlinx.coroutines.launch
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -51,13 +52,13 @@ import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.layout
-import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalConfiguration
@@ -81,6 +82,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.unit.toSize
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
@@ -89,17 +91,24 @@ import com.misura.phone.cards.ST
 
 /** Keep query and stored-row reads out of HomeScreen's composition scope. */
 @Composable
-fun AppSheet(state: AppSheetState, apps: List<Pair<String, String>>, openApp: (String) -> Unit, modifier: Modifier = Modifier, onSettings: (() -> Unit)? = null) {
+fun AppSheet(state: AppSheetState, apps: List<Pair<String, String>>, openApp: (String) -> Unit, modifier: Modifier = Modifier, onSettings: (() -> Unit)? = null,
+    home: SheetHome? = null) {
     val rows = remember(apps, state.pins, state.counts, state.typed) { sheetRows(apps, state.pins, state.counts, state.typed) }
-    AppSheet(state, rows, openApp, modifier, onSettings)
+    AppSheet(state, rows, openApp, modifier, onSettings, home)
 }
 
 /** Reverse list: first pin is closest to the shared field, most-used app closest to Pinned. */
 @Composable
-fun AppSheet(state: AppSheetState, rows: SheetRows, openApp: (String) -> Unit, modifier: Modifier = Modifier, onSettings: (() -> Unit)? = null) {
+fun AppSheet(state: AppSheetState, rows: SheetRows, openApp: (String) -> Unit, modifier: Modifier = Modifier, onSettings: (() -> Unit)? = null,
+    home: SheetHome? = null) {
     val context = LocalContext.current
     var held by remember { mutableStateOf<String?>(null) }
-    var shortcuts by remember { mutableStateOf<List<ShortcutInfo>>(emptyList()) }
+    var shortcuts by remember { mutableStateOf<List<MenuShortcut>>(emptyList()) }
+    var keptAtOpen by remember { mutableStateOf<List<com.misura.core.shortcut.Shortcut>>(emptyList()) }
+    // A long-press reads the launcher and the kept list off the main thread (the store shares its lock with synchronous writes,
+    // Codex final P2); the menu opens on Main only if the same row is still held by the newest hold.
+    val holdScope = androidx.compose.runtime.rememberCoroutineScope { kotlinx.coroutines.Dispatchers.Main }
+    val holdCount = remember { object { var n = 0 } }
     val entries = rows.entries
     val highlightedKey = entries.firstOrNull()?.key.takeIf { state.typed.isNotBlank() }
     val config = LocalViewConfiguration.current
@@ -107,7 +116,7 @@ fun AppSheet(state: AppSheetState, rows: SheetRows, openApp: (String) -> Unit, m
     val statusBars = WindowInsets.statusBars
     val windowTop = remember { object { var y = 0f } }
     BackHandler(state.engaged || state.searching) { state.close() }
-    LaunchedEffect(state.typed, state.searching) { held = null; state.menuOpen = false }
+    LaunchedEffect(state.typed, state.searching) { holdCount.n++; held = null; state.menuOpen = false }
     LaunchedEffect(state.typed) { state.list.scrollToItem(0) }
     val keyboardScroll = remember(state) { object : NestedScrollConnection {
         override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
@@ -122,12 +131,14 @@ fun AppSheet(state: AppSheetState, rows: SheetRows, openApp: (String) -> Unit, m
     } else Modifier.clearAndSetSemantics { hideFromAccessibility() }
     // Fixed window-space mask outside the moving layer: rows never cross into the clock.
     Box(modifier.fillMaxSize().then(interaction)
-        .onGloballyPositioned { windowTop.y = it.positionInWindow().y }
+        .onGloballyPositioned { windowTop.y = it.positionInWindow().y + state.applied }
         .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
         .drawWithCache {
             val fade = Brush.verticalGradient(listOf(Color.Transparent, Color.Black), 0f, 24.dp.toPx())
             onDrawWithContent {
-                val top = (statusBars.getTop(this) - windowTop.y).coerceIn(0f, size.height)
+                // The status bar line or the box's own top, whichever is lower, at rest; then into this box, which slides up by
+                // the keyboard while it moves (and is taller by as much, so its own top is no limit then).
+                val top = ((statusBars.getTop(this) - windowTop.y).coerceAtLeast(0f) + state.applied).coerceIn(0f, size.height)
                 clipRect(top = top) {
                     this@onDrawWithContent.drawContent()
                     translate(top = top) {
@@ -148,7 +159,7 @@ fun AppSheet(state: AppSheetState, rows: SheetRows, openApp: (String) -> Unit, m
         }) {
             CompositionLocalProvider(LocalViewConfiguration provides holdConfig) {
                 LazyColumn(state = state.list, reverseLayout = true, userScrollEnabled = state.searching, modifier = Modifier.fillMaxSize()
-                    .onGloballyPositioned { state.listBounds = it.boundsInWindow() }.nestedScroll(keyboardScroll)) {
+                    .onGloballyPositioned { state.listBounds = Rect(it.positionInWindow() + Offset(0f, state.applied), it.size.toSize()) }.nestedScroll(keyboardScroll)) {
                     fun androidx.compose.foundation.lazy.LazyListScope.appRows(entries: List<SheetEntry>) {
                         items(entries, key = { it.key }) { entry ->
                             Box {
@@ -156,14 +167,20 @@ fun AppSheet(state: AppSheetState, rows: SheetRows, openApp: (String) -> Unit, m
                                     held = state.menuOpen && held == entry.key,
                                     onOpen = { launchSheetEntry(context, state, entry, openApp) },
                                     onHold = {
-                                        held = entry.key; shortcuts = appShortcuts(context, entry.pkg); state.menuOpen = true
+                                        val key = entry.key; val n = ++holdCount.n; held = key
+                                        holdScope.launch {
+                                            val (found, kept) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                                appShortcuts(context, entry.pkg, home) to home?.let { runCatching { it.store.all() }.getOrDefault(emptyList()) }.orEmpty()
+                                            }
+                                            if (holdCount.n == n && held == key) { shortcuts = found; keptAtOpen = kept; state.menuOpen = true }
+                                        }
                                     })
                                 if (state.menuOpen && held == entry.key) {
                                     val pinned = state.pins.any { it.key == entry.key }
-                                    AppMenu(entry, shortcuts, pinned, onDismiss = { state.menuOpen = false },
+                                    AppMenu(entry, shortcuts, pinned, home, keptAtOpen, onDismiss = { state.menuOpen = false },
                                         onShortcut = { shortcut ->
                                             launchSheetEntry(context, state, entry.copy(shortcutId = shortcut.id,
-                                                shortcutLabel = shortcut.shortLabel?.toString()), openApp)
+                                                shortcutLabel = shortcut.label), openApp)
                                         }, onPin = { state.togglePin(entry); state.menuOpen = false })
                                 }
                             }
@@ -205,16 +222,19 @@ private fun sheetLight(state: AppSheetState): Modifier {
     val travelPx = with(LocalDensity.current) { 200.dp.toPx() }
     val edgePx = with(LocalDensity.current) { 120.dp.toPx() }
     return Modifier.onGloballyPositioned {
-        position.top = it.positionInWindow().y
+        position.top = it.positionInWindow().y + state.applied
         position.translation = -(1f - state.progress.value) * travelPx
     }.graphicsLayer {
         val p = state.progress.value
         // Layer translation need not dispatch onGloballyPositioned; account for it here.
-        val centerY = position.top + size.height / 2f - (1f - p) * travelPx - position.translation
+        // Positions are kept as at rest; the slide (Home following the keyboard) brings them to the screen, where the finger is.
+        val slide = state.applied
+        val centerY = position.top - slide + size.height / 2f - (1f - p) * travelPx - position.translation
         // While dragging open, the light rises from the field (most-used apps first) and reaches the list top at p = .8,
-        // moving up with the field and keyboard. Mirrored coordinates reuse the same edge function.
+        // moving up with the field and keyboard. Mirrored coordinates reuse the same edge function. While sliding the list is
+        // taller by the slide, hidden under the status bar: the light travels the padded height, as at rest.
         val b = state.listBounds
-        val line = if (state.thumbY.isFinite() && b != null) b.bottom - (p / .8f) * b.height else null
+        val line = if (state.thumbY.isFinite() && b != null) b.bottom - slide - (p / .8f) * (b.height - slide) else null
         alpha = if (line == null) sheetRowAlpha(p, state.thumbY, centerY, edgePx, state.lit.value)
             else sheetRowAlpha(p, -line, -centerY, edgePx, state.lit.value)
     }
@@ -249,45 +269,58 @@ private fun AppSheetRow(entry: SheetEntry, highlighted: Boolean, held: Boolean, 
     }
 }
 
-private fun appShortcuts(context: Context, pkg: String): List<ShortcutInfo> = runCatching {
-    val launcher = context.getSystemService(LauncherApps::class.java) ?: return@runCatching emptyList()
-    if (!launcher.hasShortcutHostPermission()) return@runCatching emptyList()
-    val query = LauncherApps.ShortcutQuery().setPackage(pkg).setQueryFlags(
-        LauncherApps.ShortcutQuery.FLAG_MATCH_DYNAMIC or LauncherApps.ShortcutQuery.FLAG_MATCH_MANIFEST or LauncherApps.ShortcutQuery.FLAG_MATCH_PINNED)
-    launcher.getShortcuts(query, Process.myUserHandle()).orEmpty().filter { it.isEnabled }.distinctBy { it.id }.sortedBy { it.rank }
-}.getOrDefault(emptyList())
+/** The app's own shortcuts for its menu. With Home injected they come from the launcher's published list (sanitized labels, enabled only), the same list "+ Home" validates against. */
+private fun appShortcuts(context: Context, pkg: String, home: SheetHome?): List<MenuShortcut> =
+    if (home != null) home.publishedFor(pkg) else runCatching {
+        val launcher = context.getSystemService(LauncherApps::class.java) ?: return@runCatching emptyList()
+        if (!launcher.hasShortcutHostPermission()) return@runCatching emptyList()
+        val query = LauncherApps.ShortcutQuery().setPackage(pkg).setQueryFlags(
+            LauncherApps.ShortcutQuery.FLAG_MATCH_DYNAMIC or LauncherApps.ShortcutQuery.FLAG_MATCH_MANIFEST or LauncherApps.ShortcutQuery.FLAG_MATCH_PINNED)
+        launcher.getShortcuts(query, Process.myUserHandle()).orEmpty().filter { it.isEnabled }.distinctBy { it.id }.sortedBy { it.rank }
+            .map { MenuShortcut(it.id, it.shortLabel?.toString() ?: it.id) }
+    }.getOrDefault(emptyList())
 
 fun launchSheetEntry(context: Context, state: AppSheetState, entry: SheetEntry, openApp: (String) -> Unit) {
     if (state.closing) return
     runCatching {
         if (entry.shortcutId == null) openApp(entry.pkg)
         else {
-            val launcher = checkNotNull(context.getSystemService(LauncherApps::class.java))
-            launcher.startShortcut(entry.pkg, entry.shortcutId, null, null, Process.myUserHandle())
-            state.store.launched(entry.pkg)
+            // The same handoff as Home's app tap: a screen parked on this app comes back first, then the shortcut opens (it counts as a launch there).
+            val toast = { Toast.makeText(context, "Couldn't open ${entry.name}", Toast.LENGTH_SHORT).show() }
+            com.misura.phone.MisuraGraph.scope.launch {
+                val opened = runCatching { com.misura.phone.MisuraGraph.openTarget(context, com.misura.core.shortcut.Target.AppShortcut(entry.pkg, entry.shortcutId)) }.getOrDefault(false)
+                if (!opened) kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { toast() }
+            }
         }
     }.onFailure { Toast.makeText(context, "Couldn't open ${entry.name}", Toast.LENGTH_SHORT).show() }
     state.close()
 }
 
 @Composable
-private fun AppMenu(entry: SheetEntry, shortcuts: List<ShortcutInfo>, pinned: Boolean, onDismiss: () -> Unit,
-    onShortcut: (ShortcutInfo) -> Unit, onPin: () -> Unit) {
+private fun AppMenu(entry: SheetEntry, shortcuts: List<MenuShortcut>, pinned: Boolean, home: SheetHome?, keptAtOpen: List<com.misura.core.shortcut.Shortcut>,
+    onDismiss: () -> Unit, onShortcut: (MenuShortcut) -> Unit, onPin: () -> Unit) {
     val context = LocalContext.current
-    val margin = with(LocalDensity.current) { 16.dp.roundToPx() }
-    val gap = with(LocalDensity.current) { 8.dp.roundToPx() }
-    val position = remember(margin, gap) { object : PopupPositionProvider {
-        override fun calculatePosition(anchorBounds: IntRect, windowSize: IntSize, layoutDirection: LayoutDirection, popupContentSize: IntSize): IntOffset =
-            IntOffset(margin, (anchorBounds.top - popupContentSize.height - gap)
-                .coerceIn(margin, maxOf(margin, windowSize.height - popupContentSize.height - margin)))
-    } }
-    val scroll = androidx.compose.foundation.rememberScrollState()
-    Popup(popupPositionProvider = position, onDismissRequest = onDismiss, properties = PopupProperties(focusable = true)) {
-        Column(Modifier.width((LocalConfiguration.current.screenWidthDp.dp - 88.dp).coerceAtLeast(160.dp))
-            .heightIn(max = 360.dp).shadow(18.dp, RoundedCornerShape(14.dp)).background(M.surface, RoundedCornerShape(14.dp))
-            .verticalScroll(scroll).padding(vertical = 6.dp)) {
-            shortcuts.forEach { shortcut -> MenuItem(shortcut.shortLabel?.toString() ?: shortcut.id) { onShortcut(shortcut) } }
-            if (shortcuts.isNotEmpty()) Box(Modifier.fillMaxWidth().padding(vertical = 4.dp).height(1.dp).background(M.outline.copy(alpha = .2f)))
+    // Pinned to Main: after the IO work the state writes must never resume on the IO thread (the compose test interceptor would let them).
+    val scope = androidx.compose.runtime.rememberCoroutineScope { kotlinx.coroutines.Dispatchers.Main }
+    val menu = remember(home, entry.key) { home?.let { HomeMenuState(it, scope, entry.pkg, entry.name, shortcuts, keptAtOpen) } }
+    MenuPopup(onDismiss, footer = menu?.let { m -> { HomeMenuStatus(m) } }) {
+        if (menu?.picking != null) HomePicker(menu)
+        else {
+            val list = menu?.shortcuts ?: shortcuts
+            list.forEach { shortcut ->
+                if (menu == null) MenuItem(shortcut.label) { onShortcut(shortcut) }
+                else {
+                    val target = com.misura.core.shortcut.Target.AppShortcut(entry.pkg, shortcut.id)
+                    val on = menu.keptFor(target) != null
+                    SplitMenuRow(shortcut.label, on, onOpen = { onShortcut(shortcut) }, onToggle = { if (on) menu.remove(target) else menu.addShortcut(shortcut) })
+                }
+            }
+            if (list.isNotEmpty()) Box(Modifier.fillMaxWidth().padding(vertical = 4.dp).height(1.dp).background(M.outline.copy(alpha = .2f)))
+            if (menu != null && !entry.made) {
+                val app = com.misura.core.shortcut.Target.App(entry.pkg)
+                val on = menu.keptFor(app) != null
+                MenuItem(if (on) "On Home · remove" else "Add to Home") { if (on) menu.remove(app) else menu.addApp() }
+            }
             MenuItem(if (pinned) "Unpin" else "Pin", secondary = true, onClick = onPin)
             MenuItem("App info", secondary = true) {
                 runCatching { context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
@@ -299,8 +332,34 @@ private fun AppMenu(entry: SheetEntry, shortcuts: List<ShortcutInfo>, pinned: Bo
     }
 }
 
+/** The menu's popup: above its anchor, one rounded surface (the app menu's look); Home's line menu reuses it. */
 @Composable
-private fun MenuItem(label: String, secondary: Boolean = false, onClick: () -> Unit) {
+internal fun MenuPopup(onDismiss: () -> Unit, footer: (@Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit)? = null,
+    content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit) {
+    val margin = with(LocalDensity.current) { 16.dp.roundToPx() }
+    val gap = with(LocalDensity.current) { 8.dp.roundToPx() }
+    val position = remember(margin, gap) { object : PopupPositionProvider {
+        override fun calculatePosition(anchorBounds: IntRect, windowSize: IntSize, layoutDirection: LayoutDirection, popupContentSize: IntSize): IntOffset =
+            IntOffset(margin, (anchorBounds.top - popupContentSize.height - gap)
+                .coerceIn(margin, maxOf(margin, windowSize.height - popupContentSize.height - margin)))
+    } }
+    val scroll = androidx.compose.foundation.rememberScrollState()
+    Popup(popupPositionProvider = position, onDismissRequest = onDismiss, properties = PopupProperties(focusable = true)) {
+        val frame = Modifier.width((LocalConfiguration.current.screenWidthDp.dp - 88.dp).coerceAtLeast(160.dp))
+            .heightIn(max = 360.dp).shadow(18.dp, RoundedCornerShape(14.dp)).background(M.surface, RoundedCornerShape(14.dp))
+        if (footer == null) {
+            // The frozen legacy menu: scroll first, padding inside it (unchanged since before the Home shortcuts menu).
+            Column(frame.verticalScroll(scroll).padding(vertical = 6.dp), content = content)
+        } else Column(frame.padding(vertical = 6.dp)) {
+            // Rows scroll; the footer (status) stays outside them, so it is never clipped out of the accessibility tree.
+            Column(Modifier.weight(1f, fill = false).verticalScroll(scroll), content = content)
+            footer.invoke(this)
+        }
+    }
+}
+
+@Composable
+internal fun MenuItem(label: String, secondary: Boolean = false, onClick: () -> Unit) {
     Text(label, style = ST.step.copy(fontSize = 16.sp), color = if (secondary) M.text2 else M.text,
         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = Role.Button, onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 10.dp))

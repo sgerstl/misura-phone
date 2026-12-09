@@ -23,7 +23,7 @@ class LookUpTest {
     }
 
     @Test fun nativeRequestsPreserveMainThinkingPolicy() = runBlocking<Unit> {
-        for (provider in ModelProvider.entries) for (level in listOf(null,"LOW","MEDIUM","HIGH")) {
+        for (provider in ModelProvider.entries - ModelProvider.CLAUDE_CODE) for (level in listOf(null,"LOW","MEDIUM","HIGH")) {
             TinyHttp { 403 to "{}" }.use { http ->
                 lookup(http, provider, googleAvailable = true, thinking = level).run(q)
                 val body = Json.parseToJsonElement(http.requests.single().body).jsonObject
@@ -90,7 +90,7 @@ class LookUpTest {
     }
 
     @Test fun selectionAndGoogleAvailabilityMatrixDoesNotCrossAccounts() = runBlocking<Unit> {
-        for (provider in ModelProvider.entries) for (available in listOf(false,true)) for (external in listOf(false,true)) {
+        for (provider in ModelProvider.entries - ModelProvider.CLAUDE_CODE) for (available in listOf(false,true)) for (external in listOf(false,true)) {
             TinyHttp { req -> 200 to when (req.path) {
                 "/answer" -> exa
                 "/v1/responses" -> openai

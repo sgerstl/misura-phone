@@ -34,6 +34,8 @@ class ChatActivity : Activity() {
     private var flip: (() -> Unit)? = null
     /** Renames row A in place ([FlipReceiver] with swap=true), as a list can move another item under the same Delete. */
     private var swap: (() -> Unit)? = null
+    /** Hides the open chat's status line in place ([FlipReceiver] with hush=true): the title re-centres in its bar, as WhatsApp's does. */
+    private var hush: (() -> Unit)? = null
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); setIntent(intent); render(intent) }
 
     private fun render(i: Intent) {
@@ -55,6 +57,8 @@ class ChatActivity : Activity() {
         col.addView(TextView(this).apply { text = "Tall shop twin"; textSize = 18f; setPadding(0, 24, 0, 24); setOnClickListener { showTall(true) } })
         // The approval gate's cases: buttons whose words change or run long, forms that act on Enter, two rows with the same Delete.
         col.addView(TextView(this).apply { text = "Gate page"; textSize = 18f; setPadding(0, 24, 0, 24); setOnClickListener { showGate() } })
+        // A control whose node sits outside its parent's box, as Compose apps report (Spotify's play button under a 211 px top bar, 4 Dec).
+        col.addView(TextView(this).apply { text = "Header page"; textSize = 18f; setPadding(0, 24, 0, 24); setOnClickListener { showHeader() } })
         col.addView(TextView(this).apply { text = "Note form"; textSize = 18f; setPadding(0, 24, 0, 24); setOnClickListener { showForm(search = false) } })
         col.addView(TextView(this).apply { text = "Search form"; textSize = 18f; setPadding(0, 24, 0, 24); setOnClickListener { showForm(search = true) } })
         // Browser-like cases: a field after 160 small labels, two forms with typed words, a table of numbered records.
@@ -69,6 +73,39 @@ class ChatActivity : Activity() {
 
     /** "Status: …" says what the last effect was, so a test reads off the screen whether anything went out. */
     private fun status() = TextView(this).apply { id = R.id.status; text = "Status: none"; textSize = 16f; setPadding(0, 24, 0, 24) }
+
+    /**
+     * A short header whose node provider reports a "Shuffle" child far below the header's own box, like a Compose node outside its
+     * parent's bounds. The finger lands on a plain view drawn there (kept out of the accessibility tree), which sets the status.
+     */
+    private fun showHeader() {
+        val frame = android.widget.FrameLayout(this)
+        val st = status()
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(32, 300, 32, 32); addView(st) }
+        val pad = View(this).apply {
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            setOnClickListener { st.text = "Status: shuffled" }
+        }
+        val header = View(this)
+        header.accessibilityDelegate = object : View.AccessibilityDelegate() {
+            override fun getAccessibilityNodeProvider(host: View) = object : android.view.accessibility.AccessibilityNodeProvider() {
+                override fun createAccessibilityNodeInfo(id: Int): android.view.accessibility.AccessibilityNodeInfo? {
+                    if (id == HOST_VIEW_ID) return android.view.accessibility.AccessibilityNodeInfo(host).also { host.onInitializeAccessibilityNodeInfo(it); it.addChild(host, 1) }
+                    if (id != 1) return null
+                    val at = IntArray(2).also { pad.getLocationOnScreen(it) }
+                    return android.view.accessibility.AccessibilityNodeInfo(host, 1).apply {
+                        setParent(host); packageName = this@ChatActivity.packageName; className = "android.view.View"
+                        contentDescription = "Shuffle"; isClickable = true; isEnabled = true; isVisibleToUser = true
+                        setBoundsInScreen(android.graphics.Rect(at[0], at[1], at[0] + pad.width, at[1] + pad.height))
+                    }
+                }
+            }
+        }
+        frame.addView(header, android.widget.FrameLayout.LayoutParams(MATCH_PARENT, 150))
+        frame.addView(col, android.widget.FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        frame.addView(pad, android.widget.FrameLayout.LayoutParams(400, 200).apply { topMargin = 900; leftMargin = 300 })
+        setContentView(frame)
+    }
 
     private fun showGate() {
         val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(32, 96, 32, 32) }
@@ -95,6 +132,8 @@ class ChatActivity : Activity() {
             col.addView(LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 addView(TextView(context).apply { text = "Item $name"; textSize = 16f; if (name == "A") swap = { text = "Item C" } }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+                // Pay goes out (asks first); Delete stays on the phone (no card since 1 Dec 2026).
+                addView(Button(context).apply { text = "Pay"; isAllCaps = false; setOnClickListener { st.text = "Status: paid $name" } })
                 addView(Button(context).apply { text = "Delete"; isAllCaps = false; setOnClickListener { st.text = "Status: deleted $name"; (parent as View).visibility = View.GONE } })
             })
         }
@@ -146,7 +185,7 @@ class ChatActivity : Activity() {
                 val label = TextView(context).apply { text = n; textSize = 16f }
                 if (n == "101") swap = { label.text = "202" }
                 addView(label, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
-                addView(Button(context).apply { text = "Delete"; isAllCaps = false; setOnClickListener { st.text = "Status: deleted ${label.text}" } })
+                addView(Button(context).apply { text = "Pay"; isAllCaps = false; setOnClickListener { st.text = "Status: paid ${label.text}" } })
             })
         }
         col.addView(st)
@@ -303,18 +342,34 @@ class ChatActivity : Activity() {
         private val GYM_METRES = mapOf("Fitness · 2.6 km" to 2600.0, "Fitness · 1.8 km" to 1800.0, "Fitness · 3.4 km" to 3400.0, "Fitness · 400 m" to 400.0,
             "Fitness · 2,1 km" to 2100.0, "Fitness · 4.4 km" to 4400.0, "Fitness · 0.9 km" to 900.0, "Fitness · 5 km" to 5000.0, "Fitness · 6.2 km" to 6200.0,
             "Fitness · 0.6 km" to 600.0, "Fitness · 7 km" to 7000.0, "Fitness · 0.2 km" to 200.0)
-        @Volatile var current: ChatActivity? = null; fun flipNow(rows: Boolean = false) { current?.let { a -> a.runOnUiThread { (if (rows) a.swap else a.flip)?.invoke() } } } }
+        @Volatile var current: ChatActivity? = null; fun flipNow(rows: Boolean = false) { current?.let { a -> a.runOnUiThread { (if (rows) a.swap else a.flip)?.invoke() } } }
+        fun hushNow() { current?.let { a -> a.runOnUiThread { a.hush?.invoke() } } } }
 
     private fun showChat(name: String) {
         onEnter = null; flip = null
         val conv = Chat.convs.values.firstOrNull { it.sender == name } ?: Chat.Conv(name, name).also { Chat.convs[name] = it }
         val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(32, 96, 32, 32) }
-        col.addView(TextView(this).apply { id = R.id.conversation_title; text = name; textSize = 22f })
+        val title = TextView(this).apply { id = R.id.conversation_title; text = name; textSize = 22f }
+        hush = null
+        val status = conv.status
+        if (status == null) col.addView(title) else {
+            // A title bar of fixed height, contents centred: when the status line goes, the title moves down to the middle.
+            val sub = TextView(this).apply { text = status; textSize = 14f }
+            col.addView(LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = android.view.Gravity.CENTER_VERTICAL; addView(title); addView(sub) },
+                LinearLayout.LayoutParams(MATCH_PARENT, (64 * resources.displayMetrics.density).toInt()))
+            hush = { conv.status = null; sub.visibility = View.GONE }
+        }
         val msgs = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         fun fill() { msgs.removeAllViews(); conv.lines.forEach { l -> msgs.addView(TextView(this).apply { id = R.id.message_text; text = l.text; textSize = 16f }) } }
         fill()
         col.addView(ScrollView(this).apply { addView(msgs) }, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
-        val entry = EditText(this).apply { id = R.id.entry; hint = "Message" }
+        // The unsent draft survives leaving the chat, as in WhatsApp: words left in the field are there next time.
+        val entry = EditText(this).apply { id = R.id.entry; hint = "Message"; setText(conv.draft)
+            addTextChangedListener(object : android.text.TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun afterTextChanged(s: android.text.Editable?) { conv.draft = s?.toString().orEmpty() }
+            }) }
         val send = ImageButton(this).apply {
             id = R.id.send; contentDescription = "Send"; setImageResource(android.R.drawable.ic_menu_send)
             setOnClickListener {

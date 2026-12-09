@@ -53,6 +53,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.onFocusChanged
@@ -81,12 +82,25 @@ import kotlinx.coroutines.delay
 import java.text.DateFormat
 import java.util.Date
 
-/** Tokens from docs/design/design-system.md §2. Dark only, one orange. */
+private fun look(misura: Color, nothing: Color) = if (Looks.nothing) nothing else misura
+
+/** Tokens from docs/design/design-system.md §2. Dark only, one accent: Misura's orange, or Nothing's red in the Nothing look (§13). */
 object M {
-    val screen = Color(0xFF080706); val surface = Color(0xFF262423); val sunk = Color(0xFF1C1A19)
-    val text = Color(0xFFEFEEEC); val text2 = Color(0xFFADAAA8); val paper = text; val ink = Color(0xFF110F0E)
-    val orange = Color(0xFFF47B30); val outline = Color(0xFF82807E)
-    val barOff = Color(0xFF504E4C); val rowMeta = Color(0xFF5F5D5B)
+    val screen get() = look(Color(0xFF080706), Color(0xFF000000))
+    val surface get() = look(Color(0xFF262423), Color(0xFF1C1C1C))
+    val sunk get() = look(Color(0xFF1C1A19), Color(0xFF141414))
+    val text get() = look(Color(0xFFEFEEEC), Color(0xFFFFFFFF))
+    val text2 get() = look(Color(0xFFADAAA8), Color(0xFF9B9B9B))
+    val paper get() = text
+    val ink get() = look(Color(0xFF110F0E), Color(0xFF0D0D0D))
+    val orange get() = look(Color(0xFFF47B30), Color(0xFFD71921))
+    val outline get() = look(Color(0xFF82807E), Color(0xFF7A7A7A))
+    /** The next-up tile's label: text-2 in Misura's look, the accent red in Nothing's (its widget header, §13). */
+    val tileLabel get() = look(Color(0xFFADAAA8), Color(0xFFD71921))
+    val barOff get() = look(Color(0xFF504E4C), Color(0xFF4A4A4A))
+    val rowMeta get() = look(Color(0xFF5F5D5B), Color(0xFF5E5E5E))
+    /** Nothing look only: grey pills (secondary buttons) and empty photo slots on a card's surface. */
+    val chip get() = look(Color(0xFF262423), Color(0xFF2A2A2A))
     val you = Color(0xFF4285F4); val star = Color(0xFFFBBC04)
     val gutter = 16.u
     val m = 6.u; val p = 6.u; val gap = 4.u
@@ -105,29 +119,46 @@ val Jost = FontFamily(listOf(300, 400, 500, 600, 700, 800).map { w ->
     Font(R.font.jost, FontWeight(w), variationSettings = FontVariation.Settings(FontVariation.weight(w)))
 })
 val Plex = FontFamily(Font(R.font.ibm_plex_mono_medium, FontWeight.Medium))
+val Geist = FontFamily(listOf(300, 400, 500, 600, 700, 800).map { w ->
+    Font(R.font.geist, FontWeight(w), variationSettings = FontVariation.Settings(FontVariation.weight(w)))
+})
+
+// Font roles per look (§13). Nothing look: Geist for everything read, Ndot only for small labels and the clock, NType82 serif
+// only for the one big word or outcome on a screen; light weights read thin in Geist, so they draw at 400.
+val Sans get() = if (Looks.nothing) Geist else Hanken
+val Title get() = if (Looks.nothing) Geist else Jost
+val Label get() = if (Looks.nothing) Looks.ndot55 else Plex
+private fun light() = FontWeight(if (Looks.nothing) 400 else 300)
 
 /** Card roles (design-system §2): label = src, title = who, body = msg, big = word; plus button and option-row styles. */
 object T {
-    val src = TextStyle(fontFamily = Plex, fontSize = 11.5.s, fontWeight = FontWeight.Medium, color = M.text2)
-    val who = TextStyle(fontFamily = Jost, fontSize = 17.s, fontWeight = FontWeight(700), color = M.text)
-    val msg = TextStyle(fontFamily = Hanken, fontSize = 14.s, fontWeight = FontWeight(400), lineHeight = 1.35.em, color = M.text)
-    val word = TextStyle(fontFamily = Jost, fontSize = 28.s, fontWeight = FontWeight(800), letterSpacing = (-0.045).em, lineHeight = 0.9.em, color = M.text)
-    val line = TextStyle(fontFamily = Hanken, fontSize = 13.s, fontWeight = FontWeight(400), color = M.text2)
-    val btn = TextStyle(fontFamily = Hanken, fontSize = 14.s, fontWeight = FontWeight(700))
-    val row = TextStyle(fontFamily = Hanken, fontSize = 14.s, fontWeight = FontWeight(600), color = M.ink)
-    val rowMeta = TextStyle(fontFamily = Hanken, fontSize = 12.s, fontWeight = FontWeight(500), color = M.rowMeta)
+    val src get() = TextStyle(fontFamily = Label, fontSize = 11.5.s, fontWeight = FontWeight.Medium, color = M.text2)
+    // Nothing look: titles in Geist; the serif breaks on names written in capitals, which places often are (§13).
+    val who get() = if (Looks.nothing) TextStyle(fontFamily = Geist, fontSize = 17.s, fontWeight = FontWeight(600), color = M.text)
+        else TextStyle(fontFamily = Jost, fontSize = 17.s, fontWeight = FontWeight(700), color = M.text)
+    val msg get() = TextStyle(fontFamily = Sans, fontSize = 14.s, fontWeight = FontWeight(400), lineHeight = 1.35.em, color = M.text)
+    val word get() = if (Looks.nothing) TextStyle(fontFamily = Looks.ntypeHeadline, fontSize = 30.s, lineHeight = 0.95.em, color = M.text)
+        else TextStyle(fontFamily = Jost, fontSize = 28.s, fontWeight = FontWeight(800), letterSpacing = (-0.045).em, lineHeight = 0.9.em, color = M.text)
+    val line get() = TextStyle(fontFamily = Sans, fontSize = 13.s, fontWeight = FontWeight(400), color = M.text2)
+    val btn get() = TextStyle(fontFamily = Sans, fontSize = 14.s, fontWeight = FontWeight(if (Looks.nothing) 600 else 700))
+    val row get() = TextStyle(fontFamily = Sans, fontSize = 14.s, fontWeight = FontWeight(if (Looks.nothing) 500 else 600), color = M.ink)
+    val rowMeta get() = TextStyle(fontFamily = Sans, fontSize = 12.s, fontWeight = FontWeight(500), color = M.rowMeta)
 }
 
 /** Screen roles (design-system §2): plain text on the screen layer, never in a card. */
 object ST {
-    val said = TextStyle(fontFamily = Hanken, fontSize = 19.s, fontWeight = FontWeight(300), lineHeight = 1.3.em, color = M.text)
-    val echo = TextStyle(fontFamily = Hanken, fontSize = 16.s, fontWeight = FontWeight(300), lineHeight = 1.3.em, color = M.text2)
-    val outcome = TextStyle(fontFamily = Jost, fontSize = 34.s, fontWeight = FontWeight(300), lineHeight = 1.1.em, color = M.text)
-    val step = TextStyle(fontFamily = Hanken, fontSize = 13.5.s, fontWeight = FontWeight(400), lineHeight = 1.3.em, color = M.text)
-    val nav = TextStyle(fontFamily = Hanken, fontSize = 12.s, fontWeight = FontWeight(600), color = M.text2)
-    val clock = TextStyle(fontFamily = Plex, fontSize = 46.s, fontWeight = FontWeight.Medium, color = M.text)
-    val home = TextStyle(fontFamily = Jost, fontSize = 30.s, fontWeight = FontWeight.Medium, lineHeight = 1.1.em, color = M.text)
-    val date = TextStyle(fontFamily = Hanken, fontSize = 12.s, fontWeight = FontWeight.Medium, color = M.text2)
+    val said get() = TextStyle(fontFamily = Sans, fontSize = 19.s, fontWeight = light(), lineHeight = 1.3.em, color = M.text)
+    val echo get() = TextStyle(fontFamily = Sans, fontSize = 16.s, fontWeight = light(), lineHeight = 1.3.em, color = M.text2)
+    val outcome get() = if (Looks.nothing) TextStyle(fontFamily = Looks.ntype, fontSize = 32.s, lineHeight = 1.1.em, color = M.text)
+        else TextStyle(fontFamily = Jost, fontSize = 34.s, fontWeight = FontWeight(300), lineHeight = 1.1.em, color = M.text)
+    val step get() = TextStyle(fontFamily = Sans, fontSize = 13.5.s, fontWeight = FontWeight(400), lineHeight = 1.3.em, color = M.text)
+    val nav get() = TextStyle(fontFamily = Sans, fontSize = 12.s, fontWeight = FontWeight(if (Looks.nothing) 500 else 600), color = M.text2)
+    val clock get() = if (Looks.nothing) TextStyle(fontFamily = Looks.ndot57, fontSize = 40.s, color = M.text)
+        else TextStyle(fontFamily = Plex, fontSize = 46.s, fontWeight = FontWeight.Medium, color = M.text)
+    val home get() = TextStyle(fontFamily = Title, fontSize = 30.s, fontWeight = FontWeight.Medium, lineHeight = 1.1.em, color = M.text)
+    val date get() = TextStyle(fontFamily = Sans, fontSize = 12.s, fontWeight = FontWeight.Medium, color = M.text2)
+    /** Home's date under the clock: [date] in Misura's look, small dot type in Nothing's (its lock-screen date). */
+    val day get() = if (Looks.nothing) TextStyle(fontFamily = Looks.ndot55, fontSize = 12.s, letterSpacing = 0.04.em, color = M.text2) else date
 }
 
 /** Card and tile corners, concentric with the real screen corner (§2). */
@@ -142,7 +173,8 @@ fun MisuraSurface(content: @Composable () -> Unit) {
         ?.let { with(density) { it.toDp() } }
         // ponytail: floor at the mockup's 3a corner; the emulator reports a smaller one. Drop the floor once tuned on the 3a.
         .let { maxOf(it ?: 0.dp, 17.u) }
-    val card = maxOf(screenR - M.m, 8.dp)
+    // Nothing look: rounder, like Nothing's widgets; inner tiles stay concentric (card minus the inner gap).
+    val card = maxOf(screenR - M.m, 8.dp).let { if (Looks.nothing) maxOf(it, 20.u) else it }
     CompositionLocalProvider(LocalRadii provides Radii(card, maxOf(card - M.p, 4.dp))) {
         Box(Modifier.background(M.screen)) { content() }
     }
@@ -158,12 +190,18 @@ enum class Kind { Commit, Forward, Secondary }
  */
 @Composable
 fun MButton(label: String, kind: Kind, modifier: Modifier = Modifier, enabled: Boolean = true, working: Boolean = false, padV: Dp = 13.u, onClick: () -> Unit) {
-    val shape = RoundedCornerShape(LocalRadii.current.tile)
+    // Nothing look (§13): pills; commit is white with black text (Nothing's "on"), forward a white outline, secondary a grey pill.
+    val nothing = Looks.nothing
+    val shape = if (nothing) RoundedCornerShape(50) else RoundedCornerShape(LocalRadii.current.tile)
     val src = remember { MutableInteractionSource() }
     val pressed by src.collectIsPressedAsState()
     val sc by animateFloatAsState(if (pressed) 0.97f else 1f, tween(120, easing = M.ease), label = "press")
-    val fg = when (kind) { Kind.Commit -> M.ink; Kind.Forward -> M.orange; Kind.Secondary -> M.text }
-    val base = when (kind) {
+    val fg = when (kind) { Kind.Commit -> M.ink; Kind.Forward -> if (nothing) M.text else M.orange; Kind.Secondary -> M.text }
+    val base = if (nothing) when (kind) {
+        Kind.Commit -> Modifier.background(M.text, shape)
+        Kind.Forward -> Modifier.border(1.5.dp, M.text, shape)
+        Kind.Secondary -> Modifier.background(M.chip, shape)
+    } else when (kind) {
         Kind.Commit -> Modifier.background(M.orange, shape)
         Kind.Forward -> Modifier.border(1.5.dp, M.orange, shape)
         Kind.Secondary -> Modifier.border(1.5.dp, M.outline, shape)
@@ -223,16 +261,22 @@ fun Field(value: String, onChange: (String) -> Unit, hint: String, modifier: Mod
     leading: (@Composable () -> Unit)? = null, keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
     keyboardActions: KeyboardActions = KeyboardActions.Default, singleLine: Boolean = false,
     useStateField: Boolean = false, label: String = hint, acceptInput: Boolean = true, onKeyboardAction: (() -> Unit)? = null) {
-    val shape: Shape = RoundedCornerShape(LocalRadii.current.tile)
+    // A fixed 24 dp corner: a pill at one line, a rounded box (not a stadium) when the text grows to several lines.
+    val shape: Shape = if (Looks.nothing) RoundedCornerShape(24.dp) else RoundedCornerShape(LocalRadii.current.tile)
     var fieldFocused by remember { mutableStateOf(false) }
-    val fieldModifier = modifier.fillMaxWidth().heightIn(min = 48.dp).background(M.sunk, shape)
+    // Nothing look (§13): a filled grey pill like its search bar; only focus draws a thin grey ring.
+    // Only the surface differs by look; focus, padding and the label are shared. The pill's round ends need more side room.
+    val surface = if (Looks.nothing) Modifier.background(M.surface, shape)
+        .then(if (fieldFocused) Modifier.border(1.5.dp, M.text2, shape) else Modifier)
+    else Modifier.background(M.sunk, shape)
         .border(if (fieldFocused) 2.dp else 1.dp, if (fieldFocused) Color(0xFFAAA49B) else Color(0xFF4C4640), shape)
+    val fieldModifier = modifier.fillMaxWidth().heightIn(min = 48.dp).then(surface)
         .onFocusChanged { fieldFocused = it.isFocused }
-        .padding(horizontal = 10.u, vertical = 8.u).semantics { contentDescription = label }
+        .padding(horizontal = if (Looks.nothing) 14.u else 10.u, vertical = 8.u).semantics { contentDescription = label }
     val decoration: @Composable (@Composable () -> Unit) -> Unit = { inner ->
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             leading?.invoke()
-            Box(Modifier.weight(1f)) { if (value.isEmpty()) Text(hint, style = T.msg, color = M.text2); inner() }
+            Box(Modifier.weight(1f)) { if (value.isEmpty()) Text(hint, style = T.msg, color = M.text2, maxLines = 1, overflow = TextOverflow.Ellipsis); inner() }
         }
     }
     if (useStateField) {

@@ -22,7 +22,7 @@ class WorkingService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(NotificationChannel(CHANNEL, "Misura working", NotificationManager.IMPORTANCE_MIN))
-        val n = Notification.Builder(this, CHANNEL).setSmallIcon(android.R.drawable.ic_popup_sync).setContentTitle("Misura is working").setOngoing(true).build()
+        val n = Notification.Builder(this, CHANNEL).setSmallIcon(com.misura.phone.R.drawable.ic_stat_working).setColor(com.misura.phone.notify.MISURA_ORANGE).setContentTitle("Misura is working").setOngoing(true).build()
         startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         instance = this; lastStartId = startId
         val sleeping = SleepMode.get(this) != Variant.OFF

@@ -20,6 +20,9 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 
+/** Who speaks in a voice conversation. Separate from the model that does the work. */
+enum class VoiceProvider(val label: String) { OPENAI("GPT Realtime"), GEMINI("Gemini Live") }
+
 /** Local setup only: keys are never returned to the screen or passed through the agent. */
 class CredentialSettings(private val prefs: SharedPreferences, private val cipher: StorageCipher = StorageCipher.shared) {
     private fun raw(key: String) = prefs.getString(key, null)
@@ -113,6 +116,27 @@ class CredentialSettings(private val prefs: SharedPreferences, private val ciphe
         }
     }
 
+    /** Voices that can speak with the keys stored here, the default first. Gemini needs the service account: an API key would have to go into a URL. */
+    fun voiceOptions(): List<VoiceProvider> = synchronized(prefs) { listOfNotNull(
+        VoiceProvider.OPENAI.takeIf { readSecret(apiKey(ModelProvider.OPENAI)) != null },
+        VoiceProvider.GEMINI.takeIf { readSecret(SA_KEY) != null && project().isNotBlank() }) }
+
+    /** The chosen voice while its key exists, else the first that can speak; null = none. */
+    fun voice(): VoiceProvider? = voiceOptions().let { o -> o.firstOrNull { it.name == raw(VOICE) } ?: o.firstOrNull() }
+
+    fun saveVoice(v: VoiceProvider) = synchronized(prefs) {
+        require(v in voiceOptions()) { "Add that voice's key first." }
+        check(prefs.edit().putString(VOICE, v.name).commit()) { "Could not save the voice. Try again." }
+    }
+
+    internal fun voiceKey(): String? = synchronized(prefs) { readSecret(apiKey(ModelProvider.OPENAI)) }
+
+    /** Debug adb import: an OpenAI key for the voice only. Unlike [importApiKey] the model that does the work is not touched. */
+    fun importVoiceKey(value: String) = synchronized(prefs) {
+        require(value.isNotEmpty() && value.length <= 2048 && value.all { it.code in 33..126 }) { "Keys must be a single line without spaces." }
+        check(prefs.edit().putString(apiKey(ModelProvider.OPENAI), cipher.encrypt(value)).commit()) { "Could not save credentials. Try again." }
+    }
+
     fun saveConfiguration(input: CredentialInput): Unit = synchronized(prefs) {
         val p = input.provider
         val search = input.searchProvider
@@ -163,5 +187,5 @@ class CredentialSettings(private val prefs: SharedPreferences, private val ciphe
         catch (_: Exception) { throw IllegalArgumentException("Service-account private key is invalid.") }
     }
 
-    companion object { const val PROJECT = "setup_project" }
+    companion object { const val PROJECT = "setup_project"; private const val VOICE = "voice_provider" }
 }

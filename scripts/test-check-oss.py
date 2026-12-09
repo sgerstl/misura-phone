@@ -64,6 +64,16 @@ class SecurityMutations(unittest.TestCase):
             del protected.attrib[checker.ANDROID + "permission"]
             self.execute(mode, ET.tostring(manifest, encoding="unicode"), error="allowlist changed")
 
+    def test_voice_entry_keeps_its_permission_and_no_debug_component_slips_in(self):
+        source = self.tracked_source("misura-app/app/src/debug/AndroidManifest.xml")
+        manifest = ET.fromstring(source)
+        entry = next(c for c in manifest.find("application") if c.get(checker.ANDROID + "name") == ".voice.live.VoiceEntry")
+        del entry.attrib[checker.ANDROID + "permission"]
+        self.execute("debug", ET.tostring(manifest, encoding="unicode"), error="allowlist changed")
+        manifest = ET.fromstring(source)
+        ET.SubElement(manifest.find("application"), "service", {checker.ANDROID + "name": ".FixtureService", checker.ANDROID + "exported": "false"})
+        self.execute("debug", ET.tostring(manifest, encoding="unicode"), error="unexpected debug component")
+
     def test_provider_permission_overrides_rejected(self):
         source = self.tracked_source("misura-app/app/src/main/AndroidManifest.xml")
         for attr in ("readPermission", "writePermission", "path-permission"):

@@ -31,6 +31,9 @@ import kotlinx.serialization.json.JsonPrimitive
 import java.util.concurrent.ConcurrentHashMap
 
 /** What a settled session or a finished list tells the user (SYSTEM §5 M3). Navigation only: no notification approves or sends. */
+/** Misura's orange as the notification accent: the shade and heads-up tint the small icon with it. */
+const val MISURA_ORANGE = 0xFFF47B30.toInt()
+
 sealed interface Alert {
     val title: String; val line: String
     data class Result(override val title: String, override val line: String) : Alert
@@ -39,13 +42,13 @@ sealed interface Alert {
 }
 
 /** [allSent] = every message on a finished card went out. [asked] = the user's latest words (the result's title). Null = say nothing. */
-fun alertFor(s: Session, asked: String?, allSent: Boolean = false): Alert? {
+fun alertFor(s: Session, asked: String?, allSent: Boolean = false, draftWaits: Boolean = false): Alert? {
     val title = asked?.trim()?.takeIf { it.isNotEmpty() } ?: "Misura"
     if (allSent) return Alert.Result(title, "Sent.")
     return when (val say = s.say) {
         // A tool's own stopped tap is an approval: its label ("WhatsApp · FriendA"), never the exact words it would type.
         is Say.Question -> if (say.gate != null) Alert.NeedsOk(say.label ?: "A step is waiting for your OK") else Alert.NeedsInput(say.line)
-        is Say.Approve -> Alert.NeedsOk(if (say.also.isEmpty()) "Message to ${say.name}" else "Messages to ${say.also.size + 1} people")
+        is Say.Approve -> if (draftWaits) Alert.NeedsOk(if (say.also.isEmpty()) "Message to ${say.name}" else "Messages to ${say.also.size + 1} people") else null
         is Say.Problem -> null // the existing Problems alert speaks for failures
         is Say.Answer -> if (say.line == NO_RESULT_LINE) null else Alert.Result(title, say.line)
         null -> s.places?.placeIds?.size?.takeIf { it > 0 }?.let { Alert.Result(title, "Found $it ${if (it == 1) "place" else "places"}") }
@@ -76,7 +79,7 @@ object SessionAlerts {
     /**
      * The Agent's two hooks. Each event is only a nudge: the session is read again here and must still be the one the event
      * saw (same revision and status, not dismissed, not deleted), so a stale event never posts or brings an alert back.
-     * [waiting] = every listed send task still waits for its tap (a draft that went out, failed or expired needs nobody).
+     * [waiting] = at least one listed send task still waits for its tap (a draft that went out, failed or expired needs nobody).
      */
     fun hooks(ctx: Context, store: SessionStore, scope: CoroutineScope, waiting: suspend (List<String>) -> Boolean = { true }): Pair<(Session) -> Unit, (Session) -> Unit> {
         val app = ctx.applicationContext
@@ -91,7 +94,7 @@ object SessionAlerts {
             val alert = when {
                 now.status == SessionStatus.FAILED -> null
                 !allSent && now.say is Say.Approve && !draftWaits -> null // sent, failed or expired since: not "needs your OK"
-                else -> alertFor(now, asked, allSent)
+                else -> alertFor(now, asked, allSent, draftWaits)
             }
             show(app, seen.id, alert)
         }.onFailure { Log.w("Misura", "session alert failed: ${it.javaClass.simpleName}") } } } }
@@ -128,6 +131,7 @@ object SessionAlerts {
         val nm = ctx.getSystemService(NotificationManager::class.java) ?: return
         nm.cancel(needsTag(sessionId), ID)
         if (dropResult) nm.cancel(resultTag(sessionId), ID)
+        com.misura.phone.glyph.Glyph.lights?.nudge() // the lights follow the shade: a needs-you just cancelled may end them
         if (alert == null || userIsLooking(ctx)) return
         if (ctx.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED || !nm.areNotificationsEnabled()) return
         val needs = alert !is Alert.Result
@@ -135,19 +139,22 @@ object SessionAlerts {
         // Existing channel ids keep the user's settings; creating again only renames.
         nm.createNotificationChannel(if (needs) NotificationChannel(NEEDS, "Needs you", NotificationManager.IMPORTANCE_HIGH)
             else NotificationChannel(RESULTS, "Results", NotificationManager.IMPORTANCE_DEFAULT))
-        val icon = if (needs) android.R.drawable.ic_dialog_alert else android.R.drawable.ic_dialog_info
+        val icon = if (needs) com.misura.phone.R.drawable.ic_stat_needs else com.misura.phone.R.drawable.ic_stat_done
         // The lock screen's version when content is hidden there: no request, answer or names.
-        val public = Notification.Builder(ctx, channel).setSmallIcon(icon)
+        val public = Notification.Builder(ctx, channel).setSmallIcon(icon).setColor(MISURA_ORANGE)
             .setContentTitle(if (needs) "Misura needs you" else "Result ready").setContentText("Open Misura to view").build()
-        val n = Notification.Builder(ctx, channel).setSmallIcon(icon)
+        val n = Notification.Builder(ctx, channel).setSmallIcon(icon).setColor(MISURA_ORANGE)
             .setContentTitle(alert.title).setContentText(alert.line.lineSequence().first())
             .setStyle(Notification.BigTextStyle().bigText(alert.line.take(600)))
             .setVisibility(Notification.VISIBILITY_PRIVATE).setPublicVersion(public)
             .setCategory(if (needs) Notification.CATEGORY_REMINDER else Notification.CATEGORY_STATUS)
             .setContentIntent(open(ctx, sessionId)).setAutoCancel(true).build()
-        try { nm.notify(if (needs) needsTag(sessionId) else resultTag(sessionId), ID, n) }
+        try { nm.notify(if (needs) needsTag(sessionId) else resultTag(sessionId), ID, n); lit(needs) }
         catch (e: SecurityException) { Log.w("Misura", "session alert refused") }
     }
+
+    /** The back lights follow what was just posted (debug builds with the vendor SDK). */
+    private fun lit(needs: Boolean) { com.misura.phone.glyph.Glyph.lights?.let { if (needs) it.nudge(needsPosted = true) else it.done() } }
 
     /** Opens Home on that session. Its own data URI, so two sessions never share one PendingIntent. */
     fun open(ctx: Context, sessionId: String): PendingIntent = PendingIntent.getActivity(ctx, 0,
@@ -158,5 +165,6 @@ object SessionAlerts {
     fun clearAll(ctx: Context) {
         val nm = ctx.getSystemService(NotificationManager::class.java) ?: return
         runCatching { nm.activeNotifications.filter { it.tag?.startsWith("result:") == true || it.tag?.startsWith("needs:") == true }.forEach { nm.cancel(it.tag, it.id) } }
+        com.misura.phone.glyph.Glyph.lights?.nudge()
     }
 }
